@@ -29,6 +29,7 @@ class EmulatorCore
     static constexpr std::chrono::microseconds frameDuration{16743};
     static constexpr unsigned screenWidth = 240;
     static constexpr unsigned screenHeight = 160;
+    static constexpr unsigned audioSampleRate = 44100U;
 
     EmulatorCore() = default;
     ~EmulatorCore();
@@ -41,6 +42,7 @@ class EmulatorCore
     void RunInstructions(std::uint32_t instructionCount);
     void SetKeys(std::uint32_t keys);
     [[nodiscard]] const memory::Vector<std::uint32_t>& Pixels() const;
+    [[nodiscard]] const memory::Vector<std::int16_t>& AudioSamples() const;
     [[nodiscard]] unsigned Width() const;
     [[nodiscard]] unsigned Height() const;
     [[nodiscard]] EmulatorCoreDiagnostics Diagnostics() const;
@@ -67,9 +69,11 @@ class EmulatorCore
     void TriggerDma(std::uint32_t channel);
     void Render();
     void RenderObjects();
+    void MixAudioFrame();
 
     memory::Vector<std::uint8_t> rom_;
     memory::Vector<std::uint32_t> pixels_;
+    memory::Vector<std::int16_t> audioSamples_;
     memory::Vector<std::uint8_t> ewram_;
     memory::Vector<std::uint8_t> iwram_;
     memory::Vector<std::uint8_t> vram_;
@@ -79,6 +83,14 @@ class EmulatorCore
     memory::Vector<std::uint8_t> saveData_;
     memory::Vector<std::uint8_t> eepromCommand_;
     memory::Vector<std::uint8_t> eepromReadBits_;
+    std::array<double, 4U> soundPhase_{};
+    std::array<std::array<std::int8_t, 32U>, 2U> soundFifo_{};
+    std::array<std::size_t, 2U> soundFifoRead_{};
+    std::array<std::size_t, 2U> soundFifoWrite_{};
+    std::array<std::size_t, 2U> soundFifoCount_{};
+    std::array<double, 2U> directSoundPhase_{};
+    std::uint16_t noiseLfsr_{0x7FFFU};
+    std::uint64_t audioSampleRemainder_{0U};
     std::string savePath_;
     std::uint8_t saveType_{0};
     std::uint8_t flashCommandState_{0};
@@ -87,6 +99,7 @@ class EmulatorCore
     std::uint8_t eepromAddressBits_{6};
     mutable std::size_t eepromReadPosition_{0};
     bool saveDirty_{false};
+    std::array<bool, 4U> soundChannelEnabled_{};
     std::uint32_t registers_[16]{};
     std::uint32_t userStackPointer_{0};
     std::uint32_t userLinkRegister_{0};

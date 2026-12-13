@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AudioOutput.hpp"
 #include "Config.hpp"
 #include "EmulatorCore.hpp"
 #include "Localization.hpp"
@@ -47,6 +48,7 @@ class EmulatorApp
     UI ui_;
     Localization localization_;
     EmulatorCore emulator_;
+    AudioOutput audioOutput_;
     memory::String configPath_;
     memory::String localeDirectory_;
     GLuint badge_{0};

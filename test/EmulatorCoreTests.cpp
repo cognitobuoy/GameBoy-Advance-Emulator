@@ -2,6 +2,7 @@
 
 #include "EmulatorCore.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -1153,4 +1154,107 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
     const auto pixels = RunRom(builder, "gba-emulator-eeprom-dma.gba");
     REQUIRE(pixels[0] == ExpandedColor(0U));
     REQUIRE(pixels[1] == ExpandedColor(1U));
+}
+
+TEST_CASE("Square wave channel produces routed stereo audio samples")
+{
+    constexpr std::uint32_t soundControl = 0x04000080U;
+    constexpr std::uint32_t soundMaster = 0x04000084U;
+    constexpr std::uint32_t squareControl = 0x04000062U;
+    constexpr std::uint32_t squareFrequency = 0x04000064U;
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, soundMaster);
+    builder.LoadLiteral(1U, 0x0080U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, soundControl);
+    builder.LoadLiteral(1U, 0x1177U); // Full volume and route channel 1 to both speakers.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, squareControl);
+    builder.LoadLiteral(1U, 0xF080U); // 50% duty, maximum initial envelope volume.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, squareFrequency);
+    builder.LoadLiteral(1U, 0x8700U); // Trigger channel 1 at 512 Hz.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-square-audio.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto& samples = emulator.AudioSamples();
+    REQUIRE(samples.size() >= 1476U);
+    REQUIRE(std::any_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample > 0; }));
+    REQUIRE(std::any_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample < 0; }));
+}
+
+TEST_CASE("Direct Sound FIFO bytes are mixed into the stereo output")
+{
+    constexpr std::uint32_t soundMaster = 0x04000084U;
+    constexpr std::uint32_t directSoundControl = 0x04000082U;
+    constexpr std::uint32_t soundFifoA = 0x040000A0U;
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, soundMaster);
+    builder.LoadLiteral(1U, 0x0080U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, directSoundControl);
+    builder.LoadLiteral(1U, 0x0300U); // Route FIFO A to both speakers.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, soundFifoA);
+    builder.LoadLiteral(1U, 0x007F80FFU);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-direct-sound-audio.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto& samples = emulator.AudioSamples();
+    REQUIRE(std::any_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample < 0; }));
+    REQUIRE(std::any_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample > 0; }));
+}
+
+TEST_CASE("Repeating timed DMA feeds Direct Sound FIFO output")
+{
+    constexpr std::uint32_t soundMaster = 0x04000084U;
+    constexpr std::uint32_t directSoundControl = 0x04000082U;
+    constexpr std::uint32_t dma1Source = 0x040000BCU;
+    constexpr std::uint32_t dma1CountControl = 0x040000C4U;
+    constexpr std::uint32_t soundFifoA = 0x040000A0U;
+    constexpr std::uint32_t dmaControl = 0xB640U;
+    constexpr std::size_t sampleDataOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.WriteWord(sampleDataOffset, 0x807F80FFU);
+    builder.WriteWord(sampleDataOffset + 4U, 0x7F00807FU);
+    builder.WriteWord(sampleDataOffset + 8U, 0x807F80FFU);
+    builder.WriteWord(sampleDataOffset + 12U, 0x7F00807FU);
+    builder.LoadLiteral(0U, soundMaster);
+    builder.LoadLiteral(1U, 0x0080U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, directSoundControl);
+    builder.LoadLiteral(1U, 0x0300U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, dma1Source);
+    builder.LoadLiteral(1U, 0x08000000U + static_cast<std::uint32_t>(sampleDataOffset));
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+    builder.LoadLiteral(1U, soundFifoA);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma1CountControl);
+    builder.LoadLiteral(1U, (static_cast<std::uint32_t>(dmaControl) << 16U) | 4U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-direct-sound-dma.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto& samples = emulator.AudioSamples();
+    REQUIRE(std::any_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample < 0; }));
+    REQUIRE(std::any_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample > 0; }));
 }

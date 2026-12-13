@@ -407,6 +407,7 @@ void EmulatorApp::DrawFrame()
             now - lastEmulatorFrame_ >= EmulatorCore::frameDuration)
         {
             emulator_.RunFrame();
+            audioOutput_.Submit(emulator_.AudioSamples());
             renderer_.UpdateImage(gameFrameTexture_, static_cast<int>(emulator_.Width()),
                                   static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
             lastEmulatorFrame_ = now;

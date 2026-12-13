@@ -22,8 +22,8 @@ struct Usage
     std::size_t totalAllocations;
 };
 
-Usage GetUsage() noexcept;
-void* Allocate(std::size_t size, std::size_t alignment);
+[[nodiscard]] Usage GetUsage() noexcept;
+[[nodiscard]] void* Allocate(std::size_t size, std::size_t alignment);
 void Deallocate(void* allocation) noexcept;
 
 template <typename T>
@@ -57,13 +57,13 @@ class Allocator
 };
 
 template <typename T, typename U>
-constexpr bool operator==(const Allocator<T>&, const Allocator<U>&) noexcept
+[[nodiscard]] constexpr bool operator==(const Allocator<T>&, const Allocator<U>&) noexcept
 {
     return true;
 }
 
 template <typename T, typename U>
-constexpr bool operator!=(const Allocator<T>&, const Allocator<U>&) noexcept
+[[nodiscard]] constexpr bool operator!=(const Allocator<T>&, const Allocator<U>&) noexcept
 {
     return false;
 }
@@ -77,7 +77,7 @@ struct StringHash
     using is_transparent = void;
 
     template <typename T>
-    std::size_t operator()(const T& value) const noexcept
+    [[nodiscard]] std::size_t operator()(const T& value) const noexcept
     {
         return std::hash<StringView>{}(StringView(value));
     }
@@ -88,13 +88,13 @@ struct StringEqual
     using is_transparent = void;
 
     template <typename Left, typename Right>
-    bool operator()(const Left& left, const Right& right) const noexcept
+    [[nodiscard]] bool operator()(const Left& left, const Right& right) const noexcept
     {
         return StringView(left) == StringView(right);
     }
 };
 
-inline String Concatenate(StringView left, StringView right)
+[[nodiscard]] inline String Concatenate(StringView left, StringView right)
 {
     String result;
     result.reserve(left.size() + right.size());
@@ -128,7 +128,7 @@ template <typename T>
 using UniquePtr = std::unique_ptr<T, Deleter<T>>;
 
 template <typename T, typename... Arguments>
-UniquePtr<T> MakeUnique(Arguments&&... arguments)
+[[nodiscard]] UniquePtr<T> MakeUnique(Arguments&&... arguments)
 {
     void* storage = Allocate(sizeof(T), alignof(T));
     try

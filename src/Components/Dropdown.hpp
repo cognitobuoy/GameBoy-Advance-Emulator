@@ -11,7 +11,7 @@ struct UITheme;
 
 namespace components
 {
-bool Dropdown(UI& ui, std::span<const std::string_view> options, std::size_t& selectedIndex,
+[[nodiscard]] bool Dropdown(UI& ui, std::span<const std::string_view> options, std::size_t& selectedIndex,
               bool& expanded, const UITheme& theme);
 } // namespace components
 } // namespace gba

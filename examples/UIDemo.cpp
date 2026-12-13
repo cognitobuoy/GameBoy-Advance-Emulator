@@ -193,7 +193,8 @@ int RunUIDemo(int argc, char** argv)
                                   theme.radius, 0.0F, {}, theme.border, theme.borderWidth);
             gba::components::SectionLabel(ui, locale.Text("demo.ui.scroll_section"), 0.9F * scale,
                                           theme);
-            ui.BeginScrollArea(scrollHeight, scaledScrollContentHeight, scrollOffset);
+            [[maybe_unused]] const float scrollAreaY =
+                ui.BeginScrollArea(scrollHeight, scaledScrollContentHeight, scrollOffset);
             ui.Text(locale.Text("demo.ui.scroll_intro"), 42.0F * scale, 0.95F * theme.textScale,
                     theme.text);
             ui.Text(locale.Text("demo.ui.theme_dropdown_intro"), 24.0F * scale,

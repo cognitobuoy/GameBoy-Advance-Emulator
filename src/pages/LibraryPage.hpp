@@ -10,7 +10,7 @@
 
 namespace gba::pages
 {
-PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& theme, float width,
+[[nodiscard]] PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& theme, float width,
                            float height, float scale, GLuint badge,
                            const std::array<const char*, 6>& gameKeys, int& selected,
                            bool& launchRequested, float& scrollOffset, std::string_view appVersion);

@@ -13,7 +13,7 @@
 
 namespace gba::detail
 {
-inline std::optional<memory::String> ReadEnvironmentVariable(const char* name)
+[[nodiscard]] inline std::optional<memory::String> ReadEnvironmentVariable(const char* name)
 {
 #if defined(_WIN32)
     SetLastError(ERROR_SUCCESS);

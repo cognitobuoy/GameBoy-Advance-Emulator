@@ -10,7 +10,7 @@
 
 namespace gba::pages
 {
-PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
+[[nodiscard]] PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                             const memory::String& configPath, const memory::String& localeDirectory,
                             std::string_view appVersion, float scale, const UITheme& theme,
                             bool& themeDropdownOpen, bool& localeDropdownOpen);

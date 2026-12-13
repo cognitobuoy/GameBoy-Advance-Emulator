@@ -12,8 +12,8 @@ namespace gba
 class Localization
 {
   public:
-    std::string_view Text(std::string_view key) const;
-    const memory::String& Language() const
+    [[nodiscard]] std::string_view Text(std::string_view key) const;
+    [[nodiscard]] const memory::String& Language() const
     {
         return language_;
     }
@@ -26,8 +26,8 @@ class Localization
         strings_;
 };
 
-Localization LoadLocalization(const memory::String& language, const memory::String& directory);
-std::optional<memory::String> LocaleFromArgs(int argc, char* const argv[]);
-memory::String SystemLanguageFromEnvironment();
-memory::String SelectedLanguageFromArgs(int argc, char* const argv[]);
+[[nodiscard]] Localization LoadLocalization(const memory::String& language, const memory::String& directory);
+[[nodiscard]] std::optional<memory::String> LocaleFromArgs(int argc, char* const argv[]);
+[[nodiscard]] memory::String SystemLanguageFromEnvironment();
+[[nodiscard]] memory::String SelectedLanguageFromArgs(int argc, char* const argv[]);
 } // namespace gba

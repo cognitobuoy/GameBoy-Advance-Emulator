@@ -9,6 +9,6 @@ struct UITheme;
 
 namespace components
 {
-bool TonalButton(UI& ui, std::string_view label, const UITheme& theme, bool selected = false);
+[[nodiscard]] bool TonalButton(UI& ui, std::string_view label, const UITheme& theme, bool selected = false);
 } // namespace components
 } // namespace gba

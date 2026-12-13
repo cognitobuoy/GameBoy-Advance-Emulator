@@ -42,7 +42,7 @@ class Renderer2D
     void DrawCircle(float x, float y, float radius, Color color);
     void DrawText(float x, float y, float scale, std::string_view text, Color color);
     void DrawBitmapIcon(BitmapIcon icon, float x, float y, float size, Color color);
-    GLuint LoadImage(std::string_view path);
+    [[nodiscard]] GLuint LoadImage(std::string_view path);
     void DrawImage(GLuint image, float x, float y, float width, float height);
     void Flush();
     void EndFrame();
@@ -75,7 +75,7 @@ class Renderer2D
         RoundedQuad,
         Line
     };
-    Vertex MakeVertex(float x, float y, Color color, float u, float v, float textureSlot,
+    [[nodiscard]] Vertex MakeVertex(float x, float y, Color color, float u, float v, float textureSlot,
                       float localX, float localY, float shapeWidth, float shapeHeight, float radius,
                       ShapeType shapeType) const;
     void AppendQuad(float x, float y, float width, float height, Color color);
@@ -84,7 +84,7 @@ class Renderer2D
     void AppendTexturedQuad(float x, float y, float width, float height, Color color,
                             GLuint texture, float u0, float v0, float u1, float v1);
     void EnsureBatchCapacity();
-    std::size_t TextureSlot(GLuint texture);
+    [[nodiscard]] std::size_t TextureSlot(GLuint texture);
     void StoreQuad(const std::array<Vertex, 4>& vertices);
     void Triangle(float ax, float ay, float bx, float by, float cx, float cy, Color color);
     void Quad(float x, float y, float width, float height, Color color);

@@ -39,7 +39,7 @@ void UI::BeginContainer(float x, float y, float width, float height, FlexDirecti
     float boxHeight = std::max(0.0F, height - margin.top - margin.bottom);
     if (!stack_.empty())
     {
-        NextRect(width, height, margin, boxX, boxY);
+        [[maybe_unused]] const bool hasSpace = NextRect(width, height, margin, boxX, boxY);
     }
     if (borderWidth > 0.0F && borderColor.a > 0.0F)
     {

@@ -56,6 +56,7 @@ class Window
     using KeyCallback = std::function<void(KeyCode, KeyAction)>;
     using ScrollCallback = std::function<void(double)>;
 
+    Window() = delete;
     Window(int width, int height, std::string_view title,
            WindowDecoration decoration = WindowDecoration::Native);
     ~Window();
@@ -65,14 +66,14 @@ class Window
     void SetKeyCallback(KeyCallback callback);
     void SetScrollCallback(ScrollCallback callback);
     void SetTitle(std::string_view title);
-    bool ShouldClose() const;
-    bool LeftMousePressed() const;
+    [[nodiscard]] bool ShouldClose() const;
+    [[nodiscard]] bool LeftMousePressed() const;
     void Close();
     void Minimize();
     void ToggleMaximize();
-    bool IsMaximized() const;
-    bool IsWindows() const;
-    bool HasThemedTitleBar() const;
+    [[nodiscard]] bool IsMaximized() const;
+    [[nodiscard]] bool IsWindows() const;
+    [[nodiscard]] bool HasThemedTitleBar() const;
     void BeginMove();
     void BeginResize(ResizeEdge edge);
     void SetResizeCursor(ResizeEdge edge);
@@ -80,7 +81,7 @@ class Window
     void SwapBuffers() const;
     void WindowSize(int& width, int& height) const;
     void FramebufferSize(int& width, int& height) const;
-    bool CursorPosition(double& x, double& y);
+    [[nodiscard]] bool CursorPosition(double& x, double& y);
 
   private:
     struct Impl;

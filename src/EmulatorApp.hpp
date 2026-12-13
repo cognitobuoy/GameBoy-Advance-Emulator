@@ -18,6 +18,9 @@ class EmulatorApp
   public:
     EmulatorApp(AppConfig config, memory::String configPath, Localization localization,
                 memory::String badgePath, memory::String localeDirectory);
+    EmulatorApp() = delete;
+    EmulatorApp(const EmulatorApp&) = delete;
+    EmulatorApp& operator=(const EmulatorApp&) = delete;
     void Run();
 
   private:

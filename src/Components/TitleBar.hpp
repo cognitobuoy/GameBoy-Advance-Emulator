@@ -43,7 +43,7 @@ struct TitleBarResult
     TitleBarAction action{TitleBarAction::None};
 };
 
-TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme, std::string_view title,
+[[nodiscard]] TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme, std::string_view title,
                             GLuint badge, const TitleBarInput& input);
 } // namespace components
 } // namespace gba

@@ -9,6 +9,6 @@ struct UITheme;
 
 namespace components
 {
-bool PrimaryButton(UI& ui, std::string_view label, const UITheme& theme);
+[[nodiscard]] bool PrimaryButton(UI& ui, std::string_view label, const UITheme& theme);
 } // namespace components
 } // namespace gba

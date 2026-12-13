@@ -79,15 +79,15 @@ The test executable target is `ProjectTests`, with output name `project-tests` (
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on project C++ sources.
 
-Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
+Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and sample cover art from `assets/games/`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
 
 ## Theme screenshots
 
-These screenshots were captured from the running game library with each bundled theme.
+These client-area screenshots were captured from the running app at a shared size. The sample game cards use original bundled pixel art.
 
-### Material
+### Light
 
-![Material game library theme](docs/screenshots/material.png)
+![Light game library theme](docs/screenshots/material.png)
 
 ### Catppuccin Mocha
 
@@ -96,6 +96,14 @@ These screenshots were captured from the running game library with each bundled 
 ### Matrix
 
 ![Matrix game library theme](docs/screenshots/matrix.png)
+
+### Nightly Dark
+
+![Nightly Dark game library theme](docs/screenshots/nightly.png)
+
+### Settings
+
+![Settings page with vertical sync option](docs/screenshots/settings.png)
 
 ## Demo screenshots
 
@@ -127,18 +135,19 @@ For the Windows MSVC preset, use its Debug output directory and Windows-style pa
 .\build\windows-msvc\bin\Debug\UIDemo.exe --config=.\config\catppuccin-mocha.conf
 ```
 
-On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/gameboy-advance-emulator/` (or `$HOME/.config/gameboy-advance-emulator/`) on non-Windows systems, or `%APPDATA%\gameboy-advance-emulator\` on Windows. The Settings page saves theme and locale selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Material UI, Catppuccin Mocha, or Matrix palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
+On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/gameboy-advance-emulator/` (or `$HOME/.config/gameboy-advance-emulator/`) on non-Windows systems, or `%APPDATA%\gameboy-advance-emulator\` on Windows. The Settings page saves theme, locale, and vertical sync selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Light, Catppuccin Mocha, Matrix, or Nightly palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
 
 ```sh
 mkdir -p "$HOME/.config/gameboy-advance-emulator"
 cp config/matrix.conf "$HOME/.config/gameboy-advance-emulator/config.conf"
 ```
 
-The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `color_theme` accepts `material`, `catppuccin_mocha`, or `matrix`; per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed numbers are errors. Omitted keys keep their built-in values.
+The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `vsync` accepts `on` or `off` and controls synchronization with the display refresh. `color_theme` accepts `light`, `catppuccin_mocha`, or `matrix`, and `nightly`; legacy `material` values load as `light`. Per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed values are errors. Omitted keys keep their built-in values.
 
 | Setting | Purpose |
 | --- | --- |
-| `color_theme` | Selects the Material, Catppuccin Mocha, or Matrix color palette. |
+| `color_theme` | Selects the Light, Catppuccin Mocha, Matrix, or Nightly color palette. |
+| `vsync` | Synchronizes frame presentation with the display refresh when on; off allows uncapped rendering. |
 | `component_scale` | Overall component multiplier, combined with window-resize scaling. |
 | `component_spacing` | Default flex gap between components, in UI pixels. |
 | `component_padding` | Root and component inset between edges and content. |
@@ -146,7 +155,7 @@ The format is plain text, one `key = value` per line. Blank lines and lines begi
 | `margin` | Distance from the window edge to the root panel. |
 | `radius` | Root and card corner radius. |
 | `border_width` | Game card outline thickness. |
-| `button_height`, `button_radius` | Button dimensions and corner shape. |
+| `button_height`, `button_radius` | Shared height for buttons and dropdown controls, plus their corner shape. |
 | `hover_brightness` | RGB increase on hover, clamped to the display range. |
 
 Bundled files: [`config.conf.example`](config/config.conf.example), [`catppuccin-mocha.conf`](config/catppuccin-mocha.conf), and [`matrix.conf`](config/matrix.conf).
@@ -179,7 +188,7 @@ The application is structured as `EmulatorApp`, making its input and frame rende
 
 ## Settings page
 
-Open Settings from the library screen or press `S`/`F1`. Choose Material, Catppuccin Mocha, or Matrix to change the color theme immediately. Choose English or Spanish to change the locale and window title immediately. Escape or Back to Library returns to the game library. These choices currently last for the running session; config-file and command-line defaults are unchanged.
+Open Settings from the library screen or press `S`/`F1`. Choose Light, Catppuccin Mocha, Matrix, or Nightly Dark to change the color theme immediately. Choose English or Spanish to change the locale and window title immediately. Vertical Sync can be enabled or disabled while the app is running. Settings-page changes are saved to the active config file. Escape or Back to Library returns to the game library.
 
 ## Logging and clangd
 

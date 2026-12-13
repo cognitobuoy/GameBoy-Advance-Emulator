@@ -73,6 +73,9 @@ if(WIN32 AND GBA_EMULATOR_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 add_library(${PROJECT_OPTIONS_TARGET} INTERFACE)
+if(NOT GBA_EMULATOR_SANITIZERS)
+  target_compile_definitions(${PROJECT_OPTIONS_TARGET} INTERFACE GBA_ARENA_REPLACE_GLOBAL_NEW=1)
+endif()
 if(MSVC)
   target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE
     /W4 /WX /permissive- /sdl /guard:cf
@@ -152,6 +155,10 @@ if(WIN32)
   list(APPEND GRAPHICS_LIBRARIES user32 gdi32 shell32)
 else()
   list(APPEND GRAPHICS_LIBRARIES glfw)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(X11 REQUIRED)
+    list(APPEND GRAPHICS_LIBRARIES X11::X11)
+  endif()
 endif()
 set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES})
 set(UI_COMPONENT_SOURCES
@@ -159,6 +166,7 @@ set(UI_COMPONENT_SOURCES
   src/Components/Dropdown.cpp
   src/Components/PrimaryButton.cpp
   src/Components/SectionLabel.cpp
+  src/Components/TitleBar.cpp
   src/Components/TonalButton.cpp
 )
 set(UI_LAYER_SOURCES
@@ -176,6 +184,7 @@ set(APP_SOURCES
   src/Config.cpp
   src/Localization.cpp
   src/Logger.cpp
+  src/MemoryArena.cpp
 )
 set(UI_DEMO_SOURCES
   examples/UIDemo.cpp
@@ -186,11 +195,13 @@ set(UI_DEMO_SOURCES
   src/Localization.cpp
   src/Logger.cpp
   src/Window.cpp
+  src/MemoryArena.cpp
 )
 set(RENDERER_DEMO_SOURCES
   examples/Renderer2DDemo.cpp
   src/UI/Renderer2D.cpp
   src/Logger.cpp
+  src/MemoryArena.cpp
   src/Window.cpp
 )
 

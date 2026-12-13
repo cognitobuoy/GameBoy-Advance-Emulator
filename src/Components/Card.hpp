@@ -1,10 +1,12 @@
 #pragma once
 
-namespace gba {
+namespace gba
+{
 class UI;
 struct UITheme;
 
-namespace components {
+namespace components
+{
 void BeginCard(UI& ui, float width, float height, const UITheme& theme, bool selected = false);
 } // namespace components
 } // namespace gba

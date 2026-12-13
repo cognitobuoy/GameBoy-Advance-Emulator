@@ -3,27 +3,31 @@
 #include "UI/UI.hpp"
 
 #include <istream>
-#include <string>
+#include <string_view>
 
-namespace gba {
-struct AppConfig {
-  UITheme uiTheme{defaultUITheme};
-  std::string locale{"en"};
+namespace gba
+{
+struct AppConfig
+{
+    UITheme uiTheme{defaultUITheme};
+    memory::String locale{"en"};
+    bool verticalSync{true};
 };
 
-struct LoadedConfig {
-  AppConfig settings;
-  std::string path;
+struct LoadedConfig
+{
+    AppConfig settings;
+    memory::String path;
 };
 
-AppConfig ParseConfig(std::istream& input, AppConfig base = {});
-AppConfig LoadConfig(const std::string& path, AppConfig base = {});
-void SaveConfig(const std::string& path, const AppConfig& config);
+[[nodiscard]] AppConfig ParseConfig(std::istream& input, AppConfig base = {});
+[[nodiscard]] AppConfig LoadConfig(std::string_view path, AppConfig base = {});
+void SaveConfig(std::string_view path, const AppConfig& config);
 void SetColorTheme(UITheme& theme, UIColorTheme colorTheme);
-std::string UserConfigDirectory();
-std::string ResolveConfigFilePath(int argc, const char* const argv[],
-                                  const std::string& configDirectory);
-LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[],
-                                const std::string& configDirectory, AppConfig base = {});
-LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[], AppConfig base = {});
+[[nodiscard]] memory::String UserConfigDirectory();
+[[nodiscard]] memory::String ResolveConfigFilePath(int argc, const char* const argv[],
+                                  std::string_view configDirectory);
+[[nodiscard]] LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[],
+                                std::string_view configDirectory, AppConfig base = {});
+[[nodiscard]] LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[], AppConfig base = {});
 } // namespace gba

@@ -1,8 +1,11 @@
 #include "EmulatorCore.hpp"
 
+#include "Logger.hpp"
+
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <fstream>
 #include <string>
 
@@ -10,15 +13,221 @@ namespace gba
 {
 namespace
 {
-constexpr std::uint32_t cyclesPerFrame = 280896;
+constexpr std::uint32_t cyclesPerFrame = 280896U;
 constexpr std::uint32_t flagNegative = 1U << 31U;
 constexpr std::uint32_t flagZero = 1U << 30U;
 constexpr std::uint32_t flagCarry = 1U << 29U;
 constexpr std::uint32_t flagOverflow = 1U << 28U;
+constexpr std::uint32_t thumbStateBit = 1U << 5U;
+
+// GBA memory map regions and backing-store sizes.
+constexpr std::uint32_t externalWorkRamBase = 0x02000000U;
+constexpr std::uint32_t internalWorkRamBase = 0x03000000U;
+constexpr std::uint32_t ioBase = 0x04000000U;
+constexpr std::uint32_t displayControlAddress = ioBase;
+constexpr std::uint32_t keypadAddress = 0x04000130U;
+constexpr std::uint32_t dmaRegisterBase = ioBase + 0xB0U;
+constexpr std::uint32_t dmaChannelStride = 12U;
+constexpr std::uint32_t dmaControlOffset = 10U;
+constexpr std::uint32_t paletteRamBase = 0x05000000U;
+constexpr std::uint32_t videoRamBase = 0x06000000U;
+constexpr std::uint32_t objectRamBase = 0x07000000U;
+constexpr std::uint32_t cartridgeBase = 0x08000000U;
+constexpr std::uint32_t externalWorkRamSize = 256U * 1024U;
+constexpr std::uint32_t internalWorkRamSize = 32U * 1024U;
+constexpr std::uint32_t videoRamSize = 96U * 1024U;
+constexpr std::uint32_t ioSize = 1024U;
+constexpr std::uint32_t paletteRamSize = 1024U;
+constexpr std::uint32_t objectRamSize = 1024U;
+constexpr std::uint32_t cartridgeMaxSize = 32U * 1024U * 1024U;
+
+// Instruction field masks: these identify opcode families before their fields are decoded.
+constexpr std::uint32_t armConditionShift = 28U;
+constexpr std::uint32_t armBranchMask = 0x0E000000U;
+constexpr std::uint32_t armBranchPattern = 0x0A000000U;
+constexpr std::uint32_t armMultiplyMask = 0x0FC000F0U;
+constexpr std::uint32_t armMultiplyPattern = 0x00000090U;
+constexpr std::uint32_t armLongMultiplyMask = 0x0F8000F0U;
+constexpr std::uint32_t armLongMultiplyPattern = 0x00800090U;
+constexpr std::uint32_t armMrsMask = 0x0FBF0FFFU;
+constexpr std::uint32_t armMrsPattern = 0x010F0000U;
+constexpr std::uint32_t armMsrRegisterMask = 0x0FB0FFF0U;
+constexpr std::uint32_t armMsrRegisterPattern = 0x0120F000U;
+constexpr std::uint32_t armMsrImmediateMask = 0x0FB0F000U;
+constexpr std::uint32_t armMsrImmediatePattern = 0x0320F000U;
+constexpr std::uint32_t armSwapMask = 0x0FB00FF0U;
+constexpr std::uint32_t armSwapPattern = 0x01000090U;
+constexpr std::uint32_t armHalfwordMask = 0x0E000090U;
+constexpr std::uint32_t armHalfwordPattern = 0x00000090U;
+constexpr std::uint32_t armSingleTransferMask = 0x0C000000U;
+constexpr std::uint32_t armSingleTransferPattern = 0x04000000U;
+constexpr std::uint32_t armBlockTransferMask = 0x0E000000U;
+constexpr std::uint32_t armBlockTransferPattern = 0x08000000U;
+constexpr std::uint32_t thumbSoftwareInterruptMask = 0xFF00U;
+constexpr std::uint32_t thumbSoftwareInterruptPattern = 0xDF00U;
+constexpr std::uint32_t thumbHighRegisterMask = 0xFC00U;
+constexpr std::uint32_t thumbHighRegisterPattern = 0x4400U;
+constexpr std::uint32_t thumbRegisterTransferMask = 0xF000U;
+constexpr std::uint32_t thumbRegisterTransferPattern = 0x5000U;
+constexpr std::uint32_t thumbConditionalBranchMask = 0xF000U;
+constexpr std::uint32_t thumbConditionalBranchPattern = 0xD000U;
+constexpr std::uint32_t thumbAluMask = 0xFC00U;
+constexpr std::uint32_t thumbAluPattern = 0x4000U;
+constexpr std::uint32_t thumbImmediateMask = 0xE000U;
+constexpr std::uint32_t thumbImmediatePattern = 0x2000U;
+constexpr std::uint32_t thumbLoadStoreMask = 0xE000U;
+constexpr std::uint32_t thumbLoadStorePattern = 0x6000U;
+constexpr std::uint32_t thumbMultipleTransferMask = 0xF000U;
+constexpr std::uint32_t thumbMultipleTransferPattern = 0xC000U;
+
+// BIOS calls supported by this core (GBA BIOS SWI numbers).
+constexpr std::uint32_t softwareInterruptRegisterRamReset = 0x01U;
+constexpr std::uint32_t softwareInterruptHalt = 0x02U;
+constexpr std::uint32_t softwareInterruptDiv = 0x06U;
+constexpr std::uint32_t softwareInterruptDivArm = 0x07U;
+constexpr std::uint32_t softwareInterruptSqrt = 0x08U;
+constexpr std::uint32_t softwareInterruptIntrWait = 0x04U;
+constexpr std::uint32_t softwareInterruptVBlankIntrWait = 0x05U;
+constexpr std::uint32_t softwareInterruptCpuSet = 0x0BU;
+constexpr std::uint32_t softwareInterruptCpuFastSet = 0x0CU;
+
+// ARM data-processing opcode numbers from the ARM instruction encoding.
+enum ArmDataOpcode : std::uint32_t
+{
+    armAnd = 0,
+    armExclusiveOr = 1,
+    armSubtract = 2,
+    armReverseSubtract = 3,
+    armAdd = 4,
+    armAddCarry = 5,
+    armSubtractCarry = 6,
+    armReverseSubtractCarry = 7,
+    armTest = 8,
+    armTestExclusiveOr = 9,
+    armCompare = 10,
+    armOr = 12,
+    armMove = 13,
+    armBitClear = 14,
+    armMoveNot = 15
+};
+
+// Thumb ALU operation numbers from the 16-bit register-operation format.
+enum ThumbAluOpcode : std::uint32_t
+{
+    thumbAnd = 0,
+    thumbExclusiveOr = 1,
+    thumbShiftLeft = 2,
+    thumbShiftRight = 3,
+    thumbArithmeticShiftRight = 4,
+    thumbAddCarry = 5,
+    thumbSubtractCarry = 6,
+    thumbTest = 8,
+    thumbNegate = 9,
+    thumbCompare = 10,
+    thumbAdd = 11,
+    thumbOr = 12,
+    thumbMultiply = 13,
+    thumbBitClear = 14,
+    thumbMoveNot = 15
+};
+
+struct ShiftedOperand
+{
+    std::uint32_t value;
+    bool carry;
+};
+
+[[nodiscard]] std::uint32_t SetNzFlags(std::uint32_t cpsr, std::uint32_t result)
+{
+    return (cpsr & ~(flagNegative | flagZero)) | (result & flagNegative) |
+           (result == 0U ? flagZero : 0U);
+}
+
+[[nodiscard]] std::uint32_t SetAddFlags(std::uint32_t cpsr, std::uint32_t left, std::uint32_t right,
+                                        bool carryIn, std::uint32_t result)
+{
+    const auto wideResult = static_cast<std::uint64_t>(left) + right + (carryIn ? 1U : 0U);
+    const auto signedResult = static_cast<std::int64_t>(static_cast<std::int32_t>(left)) +
+                              static_cast<std::int32_t>(right) + (carryIn ? 1 : 0);
+    cpsr = SetNzFlags(cpsr, result);
+    cpsr = (cpsr & ~(flagCarry | flagOverflow)) | (wideResult > 0xFFFFFFFFULL ? flagCarry : 0U) |
+           (signedResult > INT32_MAX || signedResult < INT32_MIN ? flagOverflow : 0U);
+    return cpsr;
+}
+
+[[nodiscard]] std::uint32_t SetSubFlags(std::uint32_t cpsr, std::uint32_t left, std::uint32_t right,
+                                        bool borrowIn, std::uint32_t result)
+{
+    const auto subtrahend = static_cast<std::uint64_t>(right) + (borrowIn ? 1U : 0U);
+    const auto signedResult = static_cast<std::int64_t>(static_cast<std::int32_t>(left)) -
+                              static_cast<std::int32_t>(right) - (borrowIn ? 1 : 0);
+    cpsr = SetNzFlags(cpsr, result);
+    cpsr = (cpsr & ~(flagCarry | flagOverflow)) | (left >= subtrahend ? flagCarry : 0U) |
+           (signedResult > INT32_MAX || signedResult < INT32_MIN ? flagOverflow : 0U);
+    return cpsr;
+}
+
+[[nodiscard]] ShiftedOperand ShiftOperand(std::uint32_t value, std::uint32_t type,
+                                          std::uint32_t amount, bool byRegister, bool oldCarry)
+{
+    if (byRegister && amount == 0U)
+    {
+        return {value, oldCarry};
+    }
+    if (!byRegister && amount == 0U)
+    {
+        if (type == 0U)
+        {
+            return {value, oldCarry};
+        }
+        if (type == 1U || type == 2U)
+        {
+            amount = 32U;
+        }
+        else
+        {
+            return {static_cast<std::uint32_t>((oldCarry ? 0x80000000U : 0U) | (value >> 1U)),
+                    (value & 1U) != 0U};
+        }
+    }
+    if (type == 0U)
+    {
+        if (amount < 32U)
+        {
+            return {value << amount, ((value >> (32U - amount)) & 1U) != 0U};
+        }
+        return {0U, amount == 32U && (value & 1U) != 0U};
+    }
+    if (type == 1U)
+    {
+        if (amount < 32U)
+        {
+            return {value >> amount, ((value >> (amount - 1U)) & 1U) != 0U};
+        }
+        return {0U, amount == 32U && (value & 0x80000000U) != 0U};
+    }
+    if (type == 2U)
+    {
+        const auto signedValue = static_cast<std::int32_t>(value);
+        if (amount < 32U)
+        {
+            return {static_cast<std::uint32_t>(signedValue >> amount),
+                    ((value >> (amount - 1U)) & 1U) != 0U};
+        }
+        return {signedValue < 0 ? 0xFFFFFFFFU : 0U, signedValue < 0};
+    }
+    const auto rotate = amount & 31U;
+    if (rotate == 0U)
+    {
+        return {value, (value & 0x80000000U) != 0U};
+    }
+    const auto shifted = std::rotr(value, static_cast<int>(rotate));
+    return {shifted, (shifted & 0x80000000U) != 0U};
+}
 
 [[nodiscard]] bool IsThumb(std::uint32_t cpsr)
 {
-    return (cpsr & (1U << 5U)) != 0U;
+    return (cpsr & thumbStateBit) != 0U;
 }
 
 [[nodiscard]] std::uint32_t ExpandColor(std::uint16_t color)
@@ -33,36 +242,42 @@ constexpr std::uint32_t flagOverflow = 1U << 28U;
 
 bool EmulatorCore::Load(std::string_view path)
 {
-    std::ifstream file(std::string(path), std::ios::binary | std::ios::ate);
+    const std::string nativePath(path);
+    std::ifstream file(nativePath, std::ios::binary | std::ios::ate);
     if (!file)
     {
+        GBA_LOG_WARNING("Could not open ROM file: %s", nativePath.c_str());
         return false;
     }
     const auto length = file.tellg();
-    if (length < 0 || length > static_cast<std::streamoff>(32U * 1024U * 1024U))
+    if (length < 0 || length > static_cast<std::streamoff>(cartridgeMaxSize))
     {
+        GBA_LOG_WARNING("ROM has an unsupported size: %s", nativePath.c_str());
         return false;
     }
     rom_.resize(static_cast<std::size_t>(length));
     file.seekg(0);
     if (!file.read(reinterpret_cast<char*>(rom_.data()), length) || rom_.size() < 4U)
     {
+        GBA_LOG_WARNING("ROM file is empty or could not be read: %s", nativePath.c_str());
         rom_.clear();
         return false;
     }
-    ewram_.assign(256U * 1024U, 0);
-    iwram_.assign(32U * 1024U, 0);
-    vram_.assign(96U * 1024U, 0);
-    palette_.assign(1024U, 0);
-    oam_.assign(1024U, 0);
-    io_.assign(1024U, 0);
+    ewram_.assign(externalWorkRamSize, 0);
+    iwram_.assign(internalWorkRamSize, 0);
+    vram_.assign(videoRamSize, 0);
+    palette_.assign(paletteRamSize, 0);
+    oam_.assign(objectRamSize, 0);
+    io_.assign(ioSize, 0);
     pixels_.assign(static_cast<std::size_t>(screenWidth) * screenHeight, 0xFF000000U);
     std::fill(std::begin(registers_), std::end(registers_), 0U);
-    registers_[13] = 0x03007F00U;
-    registers_[15] = 0x08000000U;
+    registers_[13] = internalWorkRamBase + internalWorkRamSize - 0x100U;
+    registers_[15] = cartridgeBase;
     cpsr_ = 0x1FU;
     displayControl_ = 0;
     keyInput_ = 0x03FF;
+    waitingForFrame_ = false;
+    loggedUnimplementedInstruction_ = false;
     loaded_ = true;
     return true;
 }
@@ -70,33 +285,33 @@ bool EmulatorCore::Load(std::string_view path)
 std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
 {
     const auto region = address >> 24U;
-    if (region == 2U)
+    if (region == (externalWorkRamBase >> 24U))
     {
-        return ewram_[(address - 0x02000000U) & 0x3FFFFU];
+        return ewram_[(address - externalWorkRamBase) & (externalWorkRamSize - 1U)];
     }
-    if (region == 3U)
+    if (region == (internalWorkRamBase >> 24U))
     {
-        return iwram_[(address - 0x03000000U) & 0x7FFFU];
+        return iwram_[(address - internalWorkRamBase) & (internalWorkRamSize - 1U)];
     }
-    if (region == 4U)
+    if (region == (ioBase >> 24U))
     {
-        if (address >= 0x04000130U && address <= 0x04000131U)
+        if (address >= keypadAddress && address <= keypadAddress + 1U)
         {
             return static_cast<std::uint8_t>(keyInput_ >> ((address & 1U) * 8U));
         }
-        return io_[(address - 0x04000000U) & 0x3FFU];
+        return io_[(address - ioBase) & (ioSize - 1U)];
     }
-    if (region == 5U)
+    if (region == (paletteRamBase >> 24U))
     {
-        return palette_[(address - 0x05000000U) & 0x3FFU];
+        return palette_[(address - paletteRamBase) & (paletteRamSize - 1U)];
     }
-    if (region == 6U)
+    if (region == (videoRamBase >> 24U))
     {
-        return vram_[(address - 0x06000000U) % 0x18000U];
+        return vram_[(address - videoRamBase) % videoRamSize];
     }
-    if (region == 7U)
+    if (region == (objectRamBase >> 24U))
     {
-        return oam_[(address - 0x07000000U) & 0x3FFU];
+        return oam_[(address - objectRamBase) & (objectRamSize - 1U)];
     }
     if (region >= 8U && region <= 13U && !rom_.empty())
     {
@@ -109,9 +324,8 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
 std::uint16_t EmulatorCore::Read16(std::uint32_t address) const
 {
     const auto alignedAddress = address & ~1U;
-    return static_cast<std::uint16_t>(Read8(alignedAddress) |
-                                      (static_cast<std::uint16_t>(Read8(alignedAddress + 1U)) <<
-                                       8U));
+    return static_cast<std::uint16_t>(
+        Read8(alignedAddress) | (static_cast<std::uint16_t>(Read8(alignedAddress + 1U)) << 8U));
 }
 
 std::uint32_t EmulatorCore::Read32(std::uint32_t address) const
@@ -124,18 +338,18 @@ std::uint32_t EmulatorCore::Read32(std::uint32_t address) const
 void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
 {
     const auto region = address >> 24U;
-    if (region == 2U)
+    if (region == (externalWorkRamBase >> 24U))
     {
-        ewram_[(address - 0x02000000U) & 0x3FFFFU] = value;
+        ewram_[(address - externalWorkRamBase) & (externalWorkRamSize - 1U)] = value;
     }
-    else if (region == 3U)
+    else if (region == (internalWorkRamBase >> 24U))
     {
-        iwram_[(address - 0x03000000U) & 0x7FFFU] = value;
+        iwram_[(address - internalWorkRamBase) & (internalWorkRamSize - 1U)] = value;
     }
-    else if (region == 4U && address < 0x04000400U)
+    else if (region == (ioBase >> 24U) && address < ioBase + ioSize)
     {
-        io_[(address - 0x04000000U) & 0x3FFU] = value;
-        if ((address & ~1U) == 0x04000000U)
+        io_[(address - ioBase) & (ioSize - 1U)] = value;
+        if ((address & ~1U) == displayControlAddress)
         {
             auto current = displayControl_;
             const auto shift = static_cast<unsigned>((address & 1U) * 8U);
@@ -143,18 +357,26 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
                                                  (static_cast<std::uint32_t>(value) << shift));
             displayControl_ = current;
         }
+        if (address >= dmaRegisterBase && address < dmaRegisterBase + 4U * dmaChannelStride)
+        {
+            const auto channelOffset = (address - dmaRegisterBase) % dmaChannelStride;
+            if (channelOffset == dmaControlOffset + 1U)
+            {
+                TriggerDma((address - dmaRegisterBase) / dmaChannelStride);
+            }
+        }
     }
-    else if (region == 5U)
+    else if (region == (paletteRamBase >> 24U))
     {
-        palette_[(address - 0x05000000U) & 0x3FFU] = value;
+        palette_[(address - paletteRamBase) & (paletteRamSize - 1U)] = value;
     }
-    else if (region == 6U)
+    else if (region == (videoRamBase >> 24U))
     {
-        vram_[(address - 0x06000000U) % 0x18000U] = value;
+        vram_[(address - videoRamBase) % videoRamSize] = value;
     }
-    else if (region == 7U)
+    else if (region == (objectRamBase >> 24U))
     {
-        oam_[(address - 0x07000000U) & 0x3FFU] = value;
+        oam_[(address - objectRamBase) & (objectRamSize - 1U)] = value;
     }
 }
 
@@ -175,18 +397,27 @@ void EmulatorCore::StepArm()
     const auto address = registers_[15];
     const auto instruction = Read32(address);
     registers_[15] += 4U;
-    const auto condition = instruction >> 28U;
+    const auto condition = instruction >> armConditionShift;
     const bool n = (cpsr_ & flagNegative) != 0U;
     const bool z = (cpsr_ & flagZero) != 0U;
     const bool c = (cpsr_ & flagCarry) != 0U;
     const bool v = (cpsr_ & flagOverflow) != 0U;
-    const std::array<bool, 16> conditions{z, !z, c, !c, n, !n, v, !v, c && !z,
-                                          !c || z, n == v, n != v, !z && n == v,
-                                          z || n != v, true, false};
+    // ARM condition fields are ordered EQ, NE, CS, CC, MI, PL, VS, VC, HI, LS,
+    // GE, LT, GT, LE, AL, and the reserved NV condition.
+    const std::array<bool, 16> conditions{
+        z,       !z,     c,      !c,           n,           !n,   v,    !v, c && !z,
+        !c || z, n == v, n != v, !z && n == v, z || n != v, true, false};
     if (!conditions[condition])
     {
         return;
     }
+    // SWI delegates BIOS services such as CpuSet to the software-interrupt handler.
+    if ((instruction & 0x0F000000U) == 0x0F000000U)
+    {
+        HandleSoftwareInterrupt(instruction & 0x00FFFFFFU);
+        return;
+    }
+    // BX uses bit zero of its target to switch between ARM and Thumb state.
     if ((instruction & 0x0FFFFFF0U) == 0x012FFF10U)
     {
         const auto target = registers_[instruction & 15U];
@@ -194,25 +425,168 @@ void EmulatorCore::StepArm()
         registers_[15] = target & (IsThumb(cpsr_) ? ~1U : ~3U);
         return;
     }
-    if ((instruction & 0x0E000000U) == 0x0A000000U)
+    // MRS/MSR read or update CPSR fields used by startup and exception setup code.
+    if ((instruction & armMrsMask) == armMrsPattern)
+    {
+        const auto destination = (instruction >> 12U) & 15U;
+        registers_[destination] = cpsr_;
+        return;
+    }
+    if ((instruction & armMsrRegisterMask) == armMsrRegisterPattern ||
+        (instruction & armMsrImmediateMask) == armMsrImmediatePattern)
+    {
+        const bool immediate = (instruction & (1U << 25U)) != 0U;
+        const auto source =
+            immediate
+                ? std::rotr(instruction & 0xFFU, static_cast<int>(((instruction >> 8U) & 15U) * 2U))
+                : registers_[instruction & 15U];
+        const auto fields = (instruction >> 16U) & 15U;
+        std::uint32_t writeMask = 0U;
+        for (std::uint32_t field = 0; field < 4U; ++field)
+        {
+            if ((fields & (1U << field)) != 0U)
+            {
+                writeMask |= 0xFFU << (field * 8U);
+            }
+        }
+        // The current core has one register bank, so mode/control writes only update CPSR.
+        cpsr_ = (cpsr_ & ~writeMask) | (source & writeMask);
+        return;
+    }
+    // SWP/SWPB perform an indivisible memory exchange in hardware.
+    if ((instruction & armSwapMask) == armSwapPattern)
+    {
+        const auto base = registers_[(instruction >> 16U) & 15U];
+        const auto destination = (instruction >> 12U) & 15U;
+        const auto source = registers_[instruction & 15U];
+        if ((instruction & (1U << 22U)) != 0U)
+        {
+            const auto previous = Read8(base);
+            Write8(base, static_cast<std::uint8_t>(source));
+            registers_[destination] = previous;
+        }
+        else
+        {
+            const auto previous = Read32(base);
+            Write32(base, source);
+            registers_[destination] = previous;
+        }
+        return;
+    }
+    // B/BL add a signed PC-relative displacement; BL also saves the return address in LR.
+    if ((instruction & armBranchMask) == armBranchPattern)
     {
         const auto displacement = static_cast<std::int32_t>(instruction << 8U) >> 6U;
         if ((instruction & (1U << 24U)) != 0U)
         {
-            registers_[14] = registers_[15] - 4U;
+            registers_[14] = registers_[15];
         }
-        registers_[15] = static_cast<std::uint32_t>(static_cast<std::int32_t>(registers_[15]) +
+        registers_[15] = static_cast<std::uint32_t>(static_cast<std::int32_t>(registers_[15] + 4U) +
                                                     displacement);
         return;
     }
-    if ((instruction & 0x0C000000U) == 0x04000000U)
+    // MUL/MLA multiply two registers, optionally adding a third register to the product.
+    if ((instruction & armLongMultiplyMask) == armLongMultiplyPattern)
+    {
+        const auto left = registers_[instruction & 15U];
+        const auto right = registers_[(instruction >> 8U) & 15U];
+        const bool signedMultiply = (instruction & (1U << 22U)) != 0U;
+        const bool accumulate = (instruction & (1U << 21U)) != 0U;
+        const auto lowRegister = (instruction >> 12U) & 15U;
+        const auto highRegister = (instruction >> 16U) & 15U;
+        std::uint64_t result =
+            signedMultiply ? static_cast<std::uint64_t>(
+                                 static_cast<std::int64_t>(static_cast<std::int32_t>(left)) *
+                                 static_cast<std::int32_t>(right))
+                           : static_cast<std::uint64_t>(left) * right;
+        if (accumulate)
+        {
+            result += (static_cast<std::uint64_t>(registers_[highRegister]) << 32U) |
+                      registers_[lowRegister];
+        }
+        registers_[lowRegister] = static_cast<std::uint32_t>(result);
+        registers_[highRegister] = static_cast<std::uint32_t>(result >> 32U);
+        if ((instruction & (1U << 20U)) != 0U)
+        {
+            cpsr_ = (cpsr_ & ~(flagNegative | flagZero)) |
+                    (registers_[highRegister] & flagNegative) | (result == 0U ? flagZero : 0U);
+        }
+        return;
+    }
+    if ((instruction & armMultiplyMask) == armMultiplyPattern)
+    {
+        const auto destination = (instruction >> 16U) & 15U;
+        const auto accumulator = (instruction >> 12U) & 15U;
+        const auto left = registers_[(instruction >> 8U) & 15U];
+        const auto right = registers_[instruction & 15U];
+        auto result = left * right;
+        if ((instruction & (1U << 21U)) != 0U)
+        {
+            result += registers_[accumulator];
+        }
+        registers_[destination] = result;
+        if ((instruction & (1U << 20U)) != 0U)
+        {
+            cpsr_ = SetNzFlags(cpsr_, result);
+        }
+        return;
+    }
+    // Halfword transfers include unsigned halfword and signed byte/halfword loads.
+    if ((instruction & armHalfwordMask) == armHalfwordPattern)
+    {
+        const auto baseRegister = (instruction >> 16U) & 15U;
+        const auto destination = (instruction >> 12U) & 15U;
+        const auto type = (instruction >> 5U) & 3U;
+        const bool load = (instruction & (1U << 20U)) != 0U;
+        const bool immediateOffset = (instruction & (1U << 22U)) != 0U;
+        const auto offset = immediateOffset ? (((instruction >> 4U) & 0xF0U) | (instruction & 15U))
+                                            : registers_[instruction & 15U];
+        const auto base = registers_[baseRegister];
+        const auto adjusted = (instruction & (1U << 23U)) != 0U ? base + offset : base - offset;
+        const auto transferAddress = (instruction & (1U << 24U)) != 0U ? adjusted : base;
+        if (load)
+        {
+            if (type == 1U)
+            {
+                registers_[destination] = Read16(transferAddress);
+            }
+            else if (type == 2U)
+            {
+                registers_[destination] = static_cast<std::uint32_t>(
+                    static_cast<std::int32_t>(static_cast<std::int8_t>(Read8(transferAddress))));
+            }
+            else if (type == 3U)
+            {
+                registers_[destination] = static_cast<std::uint32_t>(
+                    static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(transferAddress))));
+            }
+        }
+        else if (type == 1U)
+        {
+            Write16(transferAddress, static_cast<std::uint16_t>(registers_[destination]));
+        }
+        if ((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U)
+        {
+            registers_[baseRegister] = adjusted;
+        }
+        return;
+    }
+    // Single transfers move a byte or word through a base register with an optional offset.
+    if ((instruction & armSingleTransferMask) == armSingleTransferPattern)
     {
         const auto rn = (instruction >> 16U) & 15U;
         const auto rd = (instruction >> 12U) & 15U;
         const bool registerOffset = (instruction & (1U << 25U)) != 0U;
-        const auto offset = registerOffset ? registers_[instruction & 15U]
-                                           : instruction & 0xFFFU;
-        const auto base = registers_[rn];
+        auto offset = instruction & 0xFFFU;
+        if (registerOffset)
+        {
+            const auto sourceRegister = instruction & 15U;
+            const auto sourceValue = registers_[sourceRegister] + (sourceRegister == 15U ? 4U : 0U);
+            offset = ShiftOperand(sourceValue, (instruction >> 5U) & 3U, (instruction >> 7U) & 31U,
+                                  false, (cpsr_ & flagCarry) != 0U)
+                         .value;
+        }
+        const auto base = registers_[rn] + (rn == 15U ? 4U : 0U);
         const bool up = (instruction & (1U << 23U)) != 0U;
         const auto adjusted = up ? base + offset : base - offset;
         const auto transferAddress = (instruction & (1U << 24U)) != 0U ? adjusted : base;
@@ -235,43 +609,133 @@ void EmulatorCore::StepArm()
         }
         return;
     }
-    if ((instruction & 0x0C000000U) != 0U)
+    // Block transfers move a selected register list through consecutive memory addresses.
+    if ((instruction & armBlockTransferMask) == armBlockTransferPattern)
     {
+        const auto baseRegister = (instruction >> 16U) & 15U;
+        const auto registerList = instruction & 0xFFFFU;
+        const auto count = static_cast<std::uint32_t>(std::popcount(registerList));
+        const bool preIndex = (instruction & (1U << 24U)) != 0U;
+        const bool up = (instruction & (1U << 23U)) != 0U;
+        const bool writeBack = (instruction & (1U << 21U)) != 0U;
+        const bool load = (instruction & (1U << 20U)) != 0U;
+        const auto base = registers_[baseRegister];
+        const auto start =
+            up ? base + (preIndex ? 4U : 0U) : base - count * 4U + (preIndex ? 0U : 4U);
+        auto transferAddress = start;
+        for (std::uint32_t registerIndex = 0; registerIndex < 16U; ++registerIndex)
+        {
+            if ((registerList & (1U << registerIndex)) == 0U)
+            {
+                continue;
+            }
+            if (load)
+            {
+                registers_[registerIndex] = Read32(transferAddress);
+            }
+            else
+            {
+                Write32(transferAddress, registers_[registerIndex]);
+            }
+            transferAddress += 4U;
+        }
+        if (writeBack)
+        {
+            registers_[baseRegister] = up ? base + count * 4U : base - count * 4U;
+        }
         return;
     }
+    if ((instruction & 0x0C000000U) != 0U)
+    {
+        LogUnimplementedInstruction(address, instruction, false);
+        return;
+    }
+    // Data processing covers arithmetic, bitwise operations, tests, and operand shifts.
     const auto opcode = (instruction >> 21U) & 15U;
     const auto rn = (instruction >> 16U) & 15U;
     const auto rd = (instruction >> 12U) & 15U;
-    std::uint32_t operand = 0;
+    const bool oldCarry = (cpsr_ & flagCarry) != 0U;
+    ShiftedOperand shiftedOperand{0U, oldCarry};
     if ((instruction & (1U << 25U)) != 0U)
     {
         const auto rotation = ((instruction >> 8U) & 15U) * 2U;
-        operand = std::rotr(instruction & 0xFFU, static_cast<int>(rotation));
+        shiftedOperand.value = std::rotr(instruction & 0xFFU, static_cast<int>(rotation));
+        if (rotation != 0U)
+        {
+            shiftedOperand.carry = (shiftedOperand.value & 0x80000000U) != 0U;
+        }
     }
     else
     {
         const auto rm = instruction & 15U;
-        const auto shift = (instruction >> 7U) & 31U;
-        operand = shift == 0U ? registers_[rm] : registers_[rm] << shift;
+        const auto registerValue = registers_[rm] + (rm == 15U ? 4U : 0U);
+        const bool shiftByRegister = (instruction & (1U << 4U)) != 0U;
+        const auto shiftAmount = shiftByRegister ? registers_[(instruction >> 8U) & 15U] & 0xFFU
+                                                 : (instruction >> 7U) & 31U;
+        shiftedOperand = ShiftOperand(registerValue, (instruction >> 5U) & 3U, shiftAmount,
+                                      shiftByRegister, oldCarry);
     }
-    const auto left = registers_[rn];
+    const auto operand = shiftedOperand.value;
+    const auto left = registers_[rn] + (rn == 15U ? 4U : 0U);
     std::uint32_t result = 0;
     bool writeResult = true;
     bool setFlags = (instruction & (1U << 20U)) != 0U;
     switch (opcode)
     {
-    case 0: result = left & operand; break;
-    case 1: result = left ^ operand; break;
-    case 2: result = left - operand; break;
-    case 4: result = left + operand; break;
-    case 8: result = left & operand; writeResult = false; setFlags = true; break;
-    case 9: result = left ^ operand; writeResult = false; setFlags = true; break;
-    case 10: result = left - operand; writeResult = false; setFlags = true; break;
-    case 12: result = left | operand; break;
-    case 13: result = operand; break;
-    case 14: result = left & ~operand; break;
-    case 15: result = ~operand; break;
-    default: return;
+    case armAnd:
+        result = left & operand;
+        break;
+    case armExclusiveOr:
+        result = left ^ operand;
+        break;
+    case armSubtract:
+        result = left - operand;
+        break;
+    case armReverseSubtract:
+        result = operand - left;
+        break;
+    case armAdd:
+        result = left + operand;
+        break;
+    case armAddCarry:
+        result = left + operand + (oldCarry ? 1U : 0U);
+        break;
+    case armSubtractCarry:
+        result = left - operand - (oldCarry ? 0U : 1U);
+        break;
+    case armReverseSubtractCarry:
+        result = operand - left - (oldCarry ? 0U : 1U);
+        break;
+    case armTest:
+        result = left & operand;
+        writeResult = false;
+        setFlags = true;
+        break;
+    case armTestExclusiveOr:
+        result = left ^ operand;
+        writeResult = false;
+        setFlags = true;
+        break;
+    case armCompare:
+        result = left - operand;
+        writeResult = false;
+        setFlags = true;
+        break;
+    case armOr:
+        result = left | operand;
+        break;
+    case armMove:
+        result = operand;
+        break;
+    case armBitClear:
+        result = left & ~operand;
+        break;
+    case armMoveNot:
+        result = ~operand;
+        break;
+    default:
+        LogUnimplementedInstruction(address, instruction, false);
+        return;
     }
     if (writeResult)
     {
@@ -279,40 +743,307 @@ void EmulatorCore::StepArm()
     }
     if (setFlags)
     {
-        cpsr_ = (cpsr_ & 0x0FFFFFFFU) | (result & flagNegative) |
-                (result == 0U ? flagZero : 0U);
+        if (opcode == armSubtract || opcode == armReverseSubtract || opcode == armCompare)
+        {
+            cpsr_ = opcode == armReverseSubtract ? SetSubFlags(cpsr_, operand, left, false, result)
+                                                 : SetSubFlags(cpsr_, left, operand, false, result);
+        }
+        else if (opcode == armSubtractCarry || opcode == armReverseSubtractCarry)
+        {
+            const auto minuend = opcode == armReverseSubtractCarry ? operand : left;
+            const auto subtrahend = opcode == armReverseSubtractCarry ? left : operand;
+            cpsr_ = SetSubFlags(cpsr_, minuend, subtrahend, !oldCarry, result);
+        }
+        else if (opcode == armAdd || opcode == armAddCarry)
+        {
+            cpsr_ = SetAddFlags(cpsr_, left, operand, opcode == armAddCarry && oldCarry, result);
+        }
+        else
+        {
+            cpsr_ = SetNzFlags(cpsr_, result);
+            cpsr_ = (cpsr_ & ~flagCarry) | (shiftedOperand.carry ? flagCarry : 0U);
+        }
     }
 }
 
 void EmulatorCore::StepThumb()
 {
-    const auto instruction = Read16(registers_[15]);
+    const auto instructionAddress = registers_[15];
+    const auto instruction = Read16(instructionAddress);
     registers_[15] += 2U;
+    // Thumb SWI uses the same BIOS service numbers as ARM SWI.
+    if ((instruction & thumbSoftwareInterruptMask) == thumbSoftwareInterruptPattern)
+    {
+        HandleSoftwareInterrupt(instruction & 0xFFU);
+        return;
+    }
+    // PC-relative LDR is commonly used to fetch constants from a nearby literal pool.
+    if ((instruction & 0xF800U) == 0x4800U)
+    {
+        const auto destination = (instruction >> 8U) & 7U;
+        const auto address =
+            ((registers_[15] + 2U) & ~3U) + static_cast<std::uint32_t>(instruction & 0xFFU) * 4U;
+        registers_[destination] = Read32(address);
+        return;
+    }
+    // High-register operations also provide BX for interworking between ARM and Thumb.
+    if ((instruction & thumbHighRegisterMask) == thumbHighRegisterPattern)
+    {
+        const auto operation = (instruction >> 8U) & 3U;
+        const auto destination = (instruction & 7U) | ((instruction >> 4U) & 8U);
+        const auto source = (instruction >> 3U) & 15U;
+        const auto sourceValue = source == 15U ? registers_[15] + 2U : registers_[source];
+        if (operation == 0U)
+        {
+            registers_[destination] += sourceValue;
+        }
+        else if (operation == 1U)
+        {
+            const auto result = registers_[destination] - sourceValue;
+            cpsr_ = SetSubFlags(cpsr_, registers_[destination], sourceValue, false, result);
+        }
+        else if (operation == 2U)
+        {
+            registers_[destination] = sourceValue;
+        }
+        else
+        {
+            const auto target = sourceValue;
+            cpsr_ = (cpsr_ & ~(1U << 5U)) | ((target & 1U) << 5U);
+            registers_[15] = target & (IsThumb(cpsr_) ? ~1U : ~3U);
+        }
+        return;
+    }
+    // Register-offset transfers cover word, halfword, byte, and sign-extending loads.
+    if ((instruction & thumbRegisterTransferMask) == thumbRegisterTransferPattern)
+    {
+        const auto operation = (instruction >> 9U) & 7U;
+        const auto offset = registers_[(instruction >> 6U) & 7U];
+        const auto base = registers_[(instruction >> 3U) & 7U];
+        const auto destination = instruction & 7U;
+        const auto address = base + offset;
+        switch (operation)
+        {
+        case 0: // STR
+            Write32(address, registers_[destination]);
+            break;
+        case 1: // STRH
+            Write16(address, static_cast<std::uint16_t>(registers_[destination]));
+            break;
+        case 2: // STRB
+            Write8(address, static_cast<std::uint8_t>(registers_[destination]));
+            break;
+        case 3: // LDSB
+            registers_[destination] = static_cast<std::uint32_t>(
+                static_cast<std::int32_t>(static_cast<std::int8_t>(Read8(address))));
+            break;
+        case 4: // LDR
+            registers_[destination] = Read32(address);
+            break;
+        case 5: // LDRH
+            registers_[destination] = Read16(address);
+            break;
+        case 6: // LDRB
+            registers_[destination] = Read8(address);
+            break;
+        case 7: // LDSH
+            registers_[destination] = static_cast<std::uint32_t>(
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(address))));
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+    // Unconditional branch uses a signed, halfword-scaled PC-relative offset.
     if ((instruction & 0xF800U) == 0xE000U)
     {
         const auto displacement = static_cast<std::int32_t>(instruction << 21U) >> 20U;
-        registers_[15] = static_cast<std::uint32_t>(static_cast<std::int32_t>(registers_[15]) +
+        registers_[15] = static_cast<std::uint32_t>(static_cast<std::int32_t>(registers_[15] + 2U) +
                                                     displacement);
         return;
     }
-    if ((instruction & 0xF000U) == 0xD000U && (instruction & 0x0F00U) != 0x0F00U)
+    // Conditional branch evaluates CPSR flags and skips the branch when its condition fails.
+    if ((instruction & thumbConditionalBranchMask) == thumbConditionalBranchPattern &&
+        (instruction & 0x0F00U) != 0x0F00U)
     {
         const auto condition = (instruction >> 8U) & 15U;
         const bool z = (cpsr_ & flagZero) != 0U;
         const bool c = (cpsr_ & flagCarry) != 0U;
         const bool n = (cpsr_ & flagNegative) != 0U;
         const bool v = (cpsr_ & flagOverflow) != 0U;
-        const std::array<bool, 14> conditions{z, !z, c, !c, n, !n, v, !v, c && !z,
-                                              !c || z, n == v, n != v, !z && n == v,
-                                              z || n != v};
+        // Thumb conditional branches use the same first fourteen ARM conditions.
+        const std::array<bool, 14> conditions{
+            z,  !z,      c,       !c,     n,      !n,           v,
+            !v, c && !z, !c || z, n == v, n != v, !z && n == v, z || n != v};
         if (condition < conditions.size() && conditions[condition])
         {
-            const auto displacement = static_cast<std::int32_t>(static_cast<std::int8_t>(instruction & 0xFFU)) * 2;
-            registers_[15] = static_cast<std::uint32_t>(static_cast<std::int32_t>(registers_[15]) + displacement);
+            const auto displacement =
+                static_cast<std::int32_t>(static_cast<std::int8_t>(instruction & 0xFFU)) * 2;
+            registers_[15] = static_cast<std::uint32_t>(
+                static_cast<std::int32_t>(registers_[15] + 2U) + displacement);
         }
         return;
     }
-    if ((instruction & 0xE000U) == 0x2000U)
+    // Add/subtract format supports register or small-immediate operands and updates N/Z.
+    if ((instruction & 0xF800U) == 0x1800U)
+    {
+        const bool subtract = (instruction & (1U << 9U)) != 0U;
+        const bool immediateOperand = (instruction & (1U << 10U)) != 0U;
+        const auto leftRegister = instruction & 7U;
+        const auto rightOperand =
+            immediateOperand ? (instruction >> 6U) & 7U : registers_[(instruction >> 6U) & 7U];
+        const auto left = registers_[leftRegister];
+        const auto result = subtract ? left - rightOperand : left + rightOperand;
+        registers_[leftRegister] = result;
+        cpsr_ = subtract ? SetSubFlags(cpsr_, left, rightOperand, false, result)
+                         : SetAddFlags(cpsr_, left, rightOperand, false, result);
+        return;
+    }
+    // Immediate shifts: LSL, LSR, and ASR.
+    if ((instruction & thumbImmediateMask) == 0x0000U)
+    {
+        const auto shiftType = (instruction >> 11U) & 3U;
+        if (shiftType < 3U)
+        {
+            const auto amount = (instruction >> 6U) & 31U;
+            const auto source = registers_[(instruction >> 3U) & 7U];
+            const auto destination = instruction & 7U;
+            const auto shifted =
+                ShiftOperand(source, shiftType, amount, false, (cpsr_ & flagCarry) != 0U);
+            registers_[destination] = shifted.value;
+            cpsr_ = SetNzFlags(cpsr_, shifted.value);
+            cpsr_ = (cpsr_ & ~flagCarry) | (shifted.carry ? flagCarry : 0U);
+            return;
+        }
+    }
+    // The ALU format implements Thumb's register-based arithmetic and bitwise operations.
+    if ((instruction & thumbAluMask) == thumbAluPattern)
+    {
+        const auto operation = (instruction >> 6U) & 15U;
+        const auto source = registers_[(instruction >> 3U) & 7U];
+        const auto destinationIndex = instruction & 7U;
+        const auto destination = registers_[destinationIndex];
+        std::uint32_t result = destination;
+        bool writeResult = true;
+        switch (operation)
+        {
+        case thumbAnd:
+            result = destination & source;
+            break;
+        case thumbExclusiveOr:
+            result = destination ^ source;
+            break;
+        case thumbShiftLeft:
+        {
+            const auto amount = source & 0xFFU;
+            result = amount == 0U ? destination : (amount < 32U ? destination << amount : 0U);
+            break;
+        }
+        case thumbShiftRight:
+        {
+            const auto amount = source & 0xFFU;
+            result = amount == 0U ? destination : (amount < 32U ? destination >> amount : 0U);
+            break;
+        }
+        case thumbArithmeticShiftRight:
+        {
+            const auto amount = source & 0xFFU;
+            const auto signedDestination = static_cast<std::int32_t>(destination);
+            result = amount == 0U
+                         ? destination
+                         : (amount < 32U ? static_cast<std::uint32_t>(signedDestination >> amount)
+                                         : (signedDestination < 0 ? 0xFFFFFFFFU : 0U));
+            break;
+        }
+        case thumbAddCarry:
+            result = destination + source + ((cpsr_ & flagCarry) != 0U ? 1U : 0U);
+            break;
+        case thumbSubtractCarry:
+            result = destination - source - ((cpsr_ & flagCarry) == 0U ? 1U : 0U);
+            break;
+        case thumbTest:
+            result = destination & source;
+            writeResult = false;
+            break;
+        case thumbNegate:
+            result = 0U - source;
+            break;
+        case thumbCompare:
+            result = destination - source;
+            writeResult = false;
+            break;
+        case thumbAdd:
+            result = destination + source;
+            writeResult = false;
+            break;
+        case thumbOr:
+            result = destination | source;
+            break;
+        case thumbMultiply:
+            result = destination * source;
+            break;
+        case thumbBitClear:
+            result = destination & ~source;
+            break;
+        case thumbMoveNot:
+            result = ~source;
+            break;
+        default:
+            break;
+        }
+        if (writeResult)
+        {
+            registers_[destinationIndex] = result;
+        }
+        if (operation == thumbAddCarry || operation == thumbAdd)
+        {
+            cpsr_ = SetAddFlags(cpsr_, destination, source,
+                                operation == thumbAddCarry && (cpsr_ & flagCarry) != 0U, result);
+        }
+        else if (operation == thumbSubtractCarry || operation == thumbNegate ||
+                 operation == thumbCompare)
+        {
+            const auto left = operation == thumbNegate ? 0U : destination;
+            const auto right = operation == thumbNegate ? source : source;
+            const bool borrow = operation == thumbSubtractCarry && (cpsr_ & flagCarry) == 0U;
+            cpsr_ = SetSubFlags(cpsr_, left, right, borrow, result);
+        }
+        else
+        {
+            cpsr_ = SetNzFlags(cpsr_, result);
+            if (operation == thumbShiftLeft || operation == thumbShiftRight ||
+                operation == thumbArithmeticShiftRight)
+            {
+                // Register shifts use the source value's low byte as the shift amount.
+                const auto amount = source & 0xFFU;
+                bool carry = (cpsr_ & flagCarry) != 0U;
+                if (amount != 0U)
+                {
+                    if (operation == thumbShiftLeft && amount <= 32U)
+                    {
+                        carry = ((destination >> (32U - amount)) & 1U) != 0U;
+                    }
+                    else if (operation == thumbShiftRight && amount <= 32U)
+                    {
+                        carry = ((destination >> (amount - 1U)) & 1U) != 0U;
+                    }
+                    else if (operation == thumbArithmeticShiftRight)
+                    {
+                        carry = (destination & 0x80000000U) != 0U;
+                    }
+                    else
+                    {
+                        carry = false;
+                    }
+                }
+                cpsr_ = (cpsr_ & ~flagCarry) | (carry ? flagCarry : 0U);
+            }
+        }
+        return;
+    }
+    // Immediate MOV/CMP/ADD/SUB is a compact way to initialize and test low registers.
+    if ((instruction & thumbImmediateMask) == thumbImmediatePattern)
     {
         const auto operation = (instruction >> 11U) & 3U;
         const auto rd = (instruction >> 8U) & 7U;
@@ -331,15 +1062,143 @@ void EmulatorCore::StepThumb()
         {
             registers_[rd] = result;
         }
-        cpsr_ = (cpsr_ & 0x0FFFFFFFU) | (result & flagNegative) |
-                (result == 0U ? flagZero : 0U);
+        if (operation == 1U || operation == 3U)
+        {
+            cpsr_ = SetSubFlags(cpsr_, old, immediate, false, result);
+        }
+        else if (operation == 2U)
+        {
+            cpsr_ = SetAddFlags(cpsr_, old, immediate, false, result);
+        }
+        else
+        {
+            cpsr_ = SetNzFlags(cpsr_, result);
+        }
         return;
     }
-    if ((instruction & 0xF000U) == 0x6000U)
+    // Immediate halfword transfer scales its five-bit offset by two bytes.
+    if ((instruction & thumbRegisterTransferMask) == 0x8000U)
+    {
+        const bool load = (instruction & 0x0800U) != 0U;
+        const auto offset = static_cast<std::uint32_t>((instruction >> 6U) & 31U) * 2U;
+        const auto base = registers_[(instruction >> 3U) & 7U];
+        const auto destination = instruction & 7U;
+        if (load)
+        {
+            registers_[destination] = Read16(base + offset);
+        }
+        else
+        {
+            Write16(base + offset, static_cast<std::uint16_t>(registers_[destination]));
+        }
+        return;
+    }
+    // SP-relative transfers address stack locals with word-scaled offsets.
+    if ((instruction & thumbRegisterTransferMask) == 0x9000U)
+    {
+        const bool load = (instruction & 0x0800U) != 0U;
+        const auto address = registers_[13] + static_cast<std::uint32_t>(instruction & 0xFFU) * 4U;
+        const auto destination = (instruction >> 8U) & 7U;
+        if (load)
+        {
+            registers_[destination] = Read32(address);
+        }
+        else
+        {
+            Write32(address, registers_[destination]);
+        }
+        return;
+    }
+    // Address generation adds an aligned PC or SP base to a word-scaled offset.
+    if ((instruction & thumbRegisterTransferMask) == 0xA000U)
+    {
+        const auto destination = (instruction >> 8U) & 7U;
+        const auto base =
+            (instruction & (1U << 11U)) != 0U ? registers_[13] : ((registers_[15] + 2U) & ~3U);
+        registers_[destination] = base + static_cast<std::uint32_t>(instruction & 0xFFU) * 4U;
+        return;
+    }
+    // Stack adjustment reserves or releases a small number of local-variable bytes.
+    if ((instruction & 0xFF00U) == 0xB000U)
+    {
+        const auto adjustment = static_cast<std::uint32_t>(instruction & 0x7FU) * 4U;
+        registers_[13] = (instruction & (1U << 7U)) != 0U ? registers_[13] - adjustment
+                                                          : registers_[13] + adjustment;
+        return;
+    }
+    // PUSH/POP save and restore selected low registers, optionally including LR or PC.
+    if ((instruction & 0xF600U) == 0xB400U)
+    {
+        const bool pop = (instruction & (1U << 11U)) != 0U;
+        const bool extraRegister = (instruction & (1U << 8U)) != 0U;
+        auto stack = registers_[13];
+        if (!pop)
+        {
+            const auto start =
+                stack - (static_cast<std::uint32_t>(std::popcount(instruction & 0xFFU)) +
+                         (extraRegister ? 1U : 0U)) *
+                            4U;
+            auto address = start;
+            for (std::uint32_t index = 0; index < 8U; ++index)
+            {
+                if ((instruction & (1U << index)) != 0U)
+                {
+                    Write32(address, registers_[index]);
+                    address += 4U;
+                }
+            }
+            if (extraRegister)
+            {
+                Write32(address, registers_[14]);
+            }
+            registers_[13] = start;
+        }
+        else
+        {
+            for (std::uint32_t index = 0; index < 8U; ++index)
+            {
+                if ((instruction & (1U << index)) != 0U)
+                {
+                    registers_[index] = Read32(stack);
+                    stack += 4U;
+                }
+            }
+            if (extraRegister)
+            {
+                registers_[15] = Read32(stack) & ~1U;
+                stack += 4U;
+            }
+            registers_[13] = stack;
+        }
+        return;
+    }
+    // The two-instruction Thumb BL sequence forms a signed long-range subroutine call.
+    if ((instruction & 0xF800U) == 0xF000U)
+    {
+        auto highOffset = static_cast<std::int32_t>(instruction & 0x7FFU) * 4096;
+        if ((instruction & 0x0400U) != 0U)
+        {
+            highOffset -= 0x00800000;
+        }
+        registers_[14] =
+            static_cast<std::uint32_t>(static_cast<std::int32_t>(registers_[15] + 2U) + highOffset);
+        return;
+    }
+    if ((instruction & 0xF800U) == 0xF800U)
+    {
+        const auto lowOffset = static_cast<std::uint32_t>(instruction & 0x7FFU) * 2U;
+        const auto returnAddress = registers_[15];
+        registers_[15] = registers_[14] + lowOffset;
+        registers_[14] = returnAddress | 1U;
+        return;
+    }
+    // Immediate word/byte transfers use scaled offsets; bytes are not word-scaled.
+    if ((instruction & thumbLoadStoreMask) == thumbLoadStorePattern)
     {
         const bool byte = (instruction & 0x1000U) != 0U;
         const bool load = (instruction & 0x0800U) != 0U;
-        const auto offset = static_cast<std::uint32_t>((instruction >> 6U) & 31U) * (byte ? 1U : 4U);
+        const auto offset =
+            static_cast<std::uint32_t>((instruction >> 6U) & 31U) * (byte ? 1U : 4U);
         const auto rb = (instruction >> 3U) & 7U;
         const auto rd = instruction & 7U;
         const auto address = registers_[rb] + offset;
@@ -355,7 +1214,212 @@ void EmulatorCore::StepThumb()
         {
             Write32(address, registers_[rd]);
         }
+        return;
     }
+    // Multiple transfers load/store a low-register list and write back the updated base.
+    if ((instruction & thumbMultipleTransferMask) == thumbMultipleTransferPattern)
+    {
+        const auto baseRegister = (instruction >> 8U) & 7U;
+        const auto registerList = instruction & 0xFFU;
+        auto address = registers_[baseRegister];
+        const bool load = (instruction & (1U << 11U)) != 0U;
+        for (std::uint32_t index = 0; index < 8U; ++index)
+        {
+            if ((registerList & (1U << index)) != 0U)
+            {
+                if (load)
+                {
+                    registers_[index] = Read32(address);
+                }
+                else
+                {
+                    Write32(address, registers_[index]);
+                }
+                address += 4U;
+            }
+        }
+        registers_[baseRegister] = address;
+        return;
+    }
+    LogUnimplementedInstruction(instructionAddress, instruction, true);
+}
+
+void EmulatorCore::LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction,
+                                               bool thumb)
+{
+    if (loggedUnimplementedInstruction_)
+    {
+        return;
+    }
+    loggedUnimplementedInstruction_ = true;
+    GBA_LOG_WARNING("Unimplemented %s instruction 0x%08X at 0x%08X", thumb ? "Thumb" : "ARM",
+                    static_cast<unsigned int>(instruction), static_cast<unsigned int>(address));
+}
+
+void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
+{
+    if (number == softwareInterruptDiv || number == softwareInterruptDivArm)
+    {
+        // Div returns the signed quotient/remainder in r0/r1 and the absolute quotient in r3.
+        if (number == softwareInterruptDivArm)
+        {
+            std::swap(registers_[0], registers_[1]);
+        }
+        const auto numerator = static_cast<std::int32_t>(registers_[0]);
+        const auto denominator = static_cast<std::int32_t>(registers_[1]);
+        if (denominator == 0)
+        {
+            registers_[0] = numerator < 0 ? 1U : 0xFFFFFFFFU;
+            registers_[1] = registers_[0];
+            registers_[3] = numerator < 0 ? 1U : 0xFFFFFFFFU;
+        }
+        else
+        {
+            const auto quotient = static_cast<std::int64_t>(numerator) / denominator;
+            const auto remainder = static_cast<std::int64_t>(numerator) % denominator;
+            registers_[0] = static_cast<std::uint32_t>(quotient);
+            registers_[1] = static_cast<std::uint32_t>(remainder);
+            registers_[3] = static_cast<std::uint32_t>(quotient < 0 ? -quotient : quotient);
+        }
+    }
+    else if (number == softwareInterruptSqrt)
+    {
+        registers_[0] = static_cast<std::uint32_t>(std::sqrt(static_cast<double>(registers_[0])));
+    }
+    else if (number == softwareInterruptHalt || number == softwareInterruptIntrWait ||
+             number == softwareInterruptVBlankIntrWait)
+    {
+        // Yield until the next host frame; the display continues to run while the CPU waits.
+        waitingForFrame_ = true;
+    }
+    else if (number == softwareInterruptCpuSet || number == softwareInterruptCpuFastSet)
+    {
+        // CpuSet copies halfwords or words; CpuFastSet copies aligned groups of eight words.
+        const bool fastCopy = number == softwareInterruptCpuFastSet;
+        const bool wordTransfer = fastCopy || (registers_[2] & (1U << 26U)) != 0U;
+        const bool fixedSource = (registers_[2] & (1U << 24U)) != 0U;
+        auto source = registers_[0];
+        auto destination = registers_[1];
+        auto count = registers_[2] & 0x001FFFFFU;
+        if (fastCopy)
+        {
+            count = (count + 7U) & ~7U;
+        }
+        count = std::min(count, 0x00100000U);
+        std::uint32_t fillValue = 0;
+        if (fixedSource && count != 0U)
+        {
+            fillValue = wordTransfer ? Read32(source) : Read16(source);
+        }
+        for (std::uint32_t index = 0; index < count; ++index)
+        {
+            if (wordTransfer)
+            {
+                Write32(destination, fixedSource ? fillValue : Read32(source));
+                destination += 4U;
+                if (!fixedSource)
+                {
+                    source += 4U;
+                }
+            }
+            else
+            {
+                Write16(destination,
+                        static_cast<std::uint16_t>(fixedSource ? fillValue : Read16(source)));
+                destination += 2U;
+                if (!fixedSource)
+                {
+                    source += 2U;
+                }
+            }
+        }
+    }
+    else if (number == softwareInterruptRegisterRamReset)
+    {
+        const auto flags = registers_[0];
+        if ((flags & 1U) != 0U)
+        {
+            std::fill(ewram_.begin(), ewram_.end(), 0);
+        }
+        if ((flags & 2U) != 0U)
+        {
+            std::fill(iwram_.begin(), iwram_.begin() + 0x7E00, 0);
+        }
+        if ((flags & 4U) != 0U)
+        {
+            std::fill(palette_.begin(), palette_.end(), 0);
+        }
+        if ((flags & 8U) != 0U)
+        {
+            std::fill(vram_.begin(), vram_.end(), 0);
+        }
+        if ((flags & 16U) != 0U)
+        {
+            std::fill(oam_.begin(), oam_.end(), 0);
+        }
+        displayControl_ = 0x0080U;
+        io_[0] = 0x80U;
+        io_[1] = 0;
+    }
+}
+
+void EmulatorCore::TriggerDma(std::uint32_t channel)
+{
+    const auto channelBase = dmaRegisterBase + channel * dmaChannelStride;
+    const auto control = Read16(channelBase + dmaControlOffset);
+    constexpr std::uint16_t enableBit = 1U << 15U;
+    constexpr std::uint16_t transfer32Bit = 1U << 10U;
+    constexpr std::uint16_t destinationControlMask = 3U << 5U;
+    constexpr std::uint16_t sourceControlMask = 3U << 7U;
+    constexpr std::uint16_t startTimingMask = 3U << 12U;
+    if ((control & enableBit) == 0U || (control & startTimingMask) != 0U)
+    {
+        // Timed DMA waits for a video/timer event; immediate DMA starts on enable.
+        return;
+    }
+
+    auto source = Read32(channelBase);
+    auto destination = Read32(channelBase + 4U);
+    const auto countMask = channel == 3U ? 0xFFFFU : 0x3FFFU;
+    auto count = static_cast<std::uint32_t>(Read16(channelBase + 8U)) & countMask;
+    if (count == 0U)
+    {
+        count = channel == 3U ? 0x10000U : 0x4000U;
+    }
+    const bool transfer32 = (control & transfer32Bit) != 0U;
+    const auto transferSize = transfer32 ? 4U : 2U;
+    const auto sourceControl = (control & sourceControlMask) >> 7U;
+    const auto destinationControl = (control & destinationControlMask) >> 5U;
+    const auto sourceStep = sourceControl == 0U   ? static_cast<std::int32_t>(transferSize)
+                            : sourceControl == 1U ? -static_cast<std::int32_t>(transferSize)
+                                                  : 0;
+    const auto destinationStep = destinationControl == 0U || destinationControl == 3U
+                                     ? static_cast<std::int32_t>(transferSize)
+                                 : destinationControl == 1U
+                                     ? -static_cast<std::int32_t>(transferSize)
+                                     : 0;
+    for (std::uint32_t transfer = 0; transfer < count; ++transfer)
+    {
+        if (transfer32)
+        {
+            Write32(destination, Read32(source));
+        }
+        else
+        {
+            Write16(destination, Read16(source));
+        }
+        source = static_cast<std::uint32_t>(static_cast<std::int32_t>(source) + sourceStep);
+        destination =
+            static_cast<std::uint32_t>(static_cast<std::int32_t>(destination) + destinationStep);
+    }
+
+    if (destinationControl == 3U)
+    {
+        destination = Read32(channelBase + 4U);
+    }
+    Write32(channelBase, source);
+    Write32(channelBase + 4U, destination);
+    Write16(channelBase + dmaControlOffset, static_cast<std::uint16_t>(control & ~enableBit));
 }
 
 void EmulatorCore::RunFrame()
@@ -364,7 +1428,8 @@ void EmulatorCore::RunFrame()
     {
         return;
     }
-    for (std::uint32_t cycle = 0; cycle < cyclesPerFrame; ++cycle)
+    waitingForFrame_ = false;
+    for (std::uint32_t cycle = 0; cycle < cyclesPerFrame && !waitingForFrame_; ++cycle)
     {
         if (IsThumb(cpsr_))
         {
@@ -380,17 +1445,25 @@ void EmulatorCore::RunFrame()
 
 void EmulatorCore::Render()
 {
+    // Forced blank fills the display with white regardless of the selected video mode.
+    if ((displayControl_ & (1U << 7U)) != 0U)
+    {
+        std::fill(pixels_.begin(), pixels_.end(), 0xFFFFFFFFU);
+        return;
+    }
     const auto mode = displayControl_ & 7U;
+    // Mode 3 is a full-screen 240x160 bitmap of direct 15-bit colors.
     if (mode == 3U)
     {
         for (std::size_t index = 0; index < pixels_.size(); ++index)
         {
             const auto byteOffset = index * 2U;
-            const auto color = static_cast<std::uint16_t>(vram_[byteOffset] |
-                                                          (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
+            const auto color = static_cast<std::uint16_t>(
+                vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
             pixels_[index] = ExpandColor(color);
         }
     }
+    // Mode 4 is an indexed 240x160 bitmap; DISPCNT selects one of two pages.
     else if (mode == 4U)
     {
         const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
@@ -398,11 +1471,13 @@ void EmulatorCore::Render()
         {
             const auto colorIndex = vram_[pageOffset + index];
             const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
-            const auto color = static_cast<std::uint16_t>(palette_[paletteOffset] |
-                                                          (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
+            const auto color = static_cast<std::uint16_t>(
+                palette_[paletteOffset] |
+                (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
             pixels_[index] = ExpandColor(color);
         }
     }
+    // Mode 5 is a smaller 160x128 direct-color bitmap centered on a black backdrop.
     else if (mode == 5U)
     {
         const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
@@ -416,68 +1491,227 @@ void EmulatorCore::Render()
                 continue;
             }
             const auto byteOffset = pageOffset + (y * 160U + x) * 2U;
-            const auto color = static_cast<std::uint16_t>(vram_[byteOffset] |
-                                                          (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
+            const auto color = static_cast<std::uint16_t>(
+                vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
             pixels_[index] = ExpandColor(color);
         }
     }
-    else if (mode == 0U && (displayControl_ & (1U << 8U)) != 0U)
+    // Mode 0/1 text backgrounds layer screen maps and character tiles by priority.
+    else if (mode <= 1U)
     {
-        const auto backgroundControl = Read16(0x04000008U);
-        const auto characterBase = static_cast<std::size_t>((backgroundControl >> 2U) & 3U) * 0x4000U;
-        const auto screenBase = static_cast<std::size_t>((backgroundControl >> 8U) & 31U) * 0x800U;
-        const auto size = (backgroundControl >> 14U) & 3U;
-        const auto width = (size & 1U) != 0U ? 512U : 256U;
-        const auto height = (size & 2U) != 0U ? 512U : 256U;
-        const auto horizontalScroll = Read16(0x04000010U) & 0x1FFU;
-        const auto verticalScroll = Read16(0x04000012U) & 0x1FFU;
-        const bool eightBit = (backgroundControl & (1U << 7U)) != 0U;
-        const auto blocksAcross = width / 256U;
-        for (std::size_t y = 0; y < screenHeight; ++y)
+        constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
+        std::array<std::uint8_t, pixelCount> bestPriority{};
+        std::array<std::uint8_t, pixelCount> bestBackground{};
+        bestPriority.fill(4U);
+        bestBackground.fill(4U);
+        const auto backdrop = static_cast<std::uint16_t>(
+            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
+        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
+
+        const auto backgroundCount = mode == 0U ? 4U : 2U;
+        for (std::uint32_t background = 0; background < backgroundCount; ++background)
         {
-            for (std::size_t x = 0; x < screenWidth; ++x)
+            if ((displayControl_ & (1U << (8U + background))) == 0U)
             {
-                const auto worldX = (x + horizontalScroll) % width;
-                const auto worldY = (y + verticalScroll) % height;
-                const auto tileX = worldX / 8U;
-                const auto tileY = worldY / 8U;
-                const auto screenBlock = (tileY / 32U) * blocksAcross + tileX / 32U;
-                const auto mapOffset = screenBase + screenBlock * 0x800U +
-                                       ((tileY & 31U) * 32U + (tileX & 31U)) * 2U;
-                const auto entry = static_cast<std::uint16_t>(vram_[mapOffset] |
-                                   (static_cast<std::uint16_t>(vram_[mapOffset + 1U]) << 8U));
-                auto pixelX = worldX & 7U;
-                auto pixelY = worldY & 7U;
-                if ((entry & (1U << 10U)) != 0U)
+                continue;
+            }
+            const auto controlAddress = 0x04000008U + background * 2U;
+            const auto backgroundControl = Read16(controlAddress);
+            const auto characterBase =
+                static_cast<std::size_t>((backgroundControl >> 2U) & 3U) * 0x4000U;
+            const auto screenBase =
+                static_cast<std::size_t>((backgroundControl >> 8U) & 31U) * 0x800U;
+            const auto size = (backgroundControl >> 14U) & 3U;
+            const auto width = (size & 1U) != 0U ? 512U : 256U;
+            const auto height = (size & 2U) != 0U ? 512U : 256U;
+            const auto scrollAddress = 0x04000010U + background * 4U;
+            const auto horizontalScroll = Read16(scrollAddress) & 0x1FFU;
+            const auto verticalScroll = Read16(scrollAddress + 2U) & 0x1FFU;
+            const bool eightBit = (backgroundControl & (1U << 7U)) != 0U;
+            const auto blocksAcross = width / 256U;
+            const auto priority = static_cast<std::uint8_t>(backgroundControl & 3U);
+            for (std::size_t y = 0; y < screenHeight; ++y)
+            {
+                for (std::size_t x = 0; x < screenWidth; ++x)
                 {
-                    pixelX = 7U - pixelX;
+                    const auto worldX = (x + horizontalScroll) % width;
+                    const auto worldY = (y + verticalScroll) % height;
+                    const auto tileX = worldX / 8U;
+                    const auto tileY = worldY / 8U;
+                    const auto screenBlock = (tileY / 32U) * blocksAcross + tileX / 32U;
+                    const auto mapOffset = screenBase + screenBlock * 0x800U +
+                                           ((tileY & 31U) * 32U + (tileX & 31U)) * 2U;
+                    const auto entry = static_cast<std::uint16_t>(
+                        vram_[mapOffset] |
+                        (static_cast<std::uint16_t>(vram_[mapOffset + 1U]) << 8U));
+                    auto pixelX = worldX & 7U;
+                    auto pixelY = worldY & 7U;
+                    if ((entry & (1U << 10U)) != 0U)
+                    {
+                        pixelX = 7U - pixelX;
+                    }
+                    if ((entry & (1U << 11U)) != 0U)
+                    {
+                        pixelY = 7U - pixelY;
+                    }
+                    const auto tileNumber = static_cast<std::size_t>(entry & 0x3FFU);
+                    std::uint8_t colorIndex = 0;
+                    if (eightBit)
+                    {
+                        colorIndex = vram_[characterBase + tileNumber * 64U + pixelY * 8U + pixelX];
+                    }
+                    else
+                    {
+                        const auto packed =
+                            vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
+                        const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
+                        colorIndex =
+                            static_cast<std::uint8_t>(nibble + ((entry >> 8U) & 15U) * 16U);
+                    }
+                    // Palette index zero is transparent for a tile layer, exposing layers below.
+                    if (colorIndex == 0U)
+                    {
+                        continue;
+                    }
+                    const auto index = y * screenWidth + x;
+                    if (priority > bestPriority[index] ||
+                        (priority == bestPriority[index] && background >= bestBackground[index]))
+                    {
+                        continue;
+                    }
+                    const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
+                    const auto color = static_cast<std::uint16_t>(
+                        palette_[paletteOffset] |
+                        (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
+                    pixels_[index] = ExpandColor(color);
+                    bestPriority[index] = priority;
+                    bestBackground[index] = static_cast<std::uint8_t>(background);
                 }
-                if ((entry & (1U << 11U)) != 0U)
-                {
-                    pixelY = 7U - pixelY;
-                }
-                const auto tileNumber = static_cast<std::size_t>(entry & 0x3FFU);
-                std::uint8_t colorIndex = 0;
-                if (eightBit)
-                {
-                    colorIndex = vram_[characterBase + tileNumber * 64U + pixelY * 8U + pixelX];
-                }
-                else
-                {
-                    const auto packed = vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
-                    const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
-                    colorIndex = static_cast<std::uint8_t>(nibble + ((entry >> 8U) & 15U) * 16U);
-                }
-                const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
-                const auto color = static_cast<std::uint16_t>(palette_[paletteOffset] |
-                                      (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
-                pixels_[y * screenWidth + x] = ExpandColor(color);
             }
         }
     }
     else
     {
         std::fill(pixels_.begin(), pixels_.end(), 0xFF000000U);
+    }
+    RenderObjects();
+}
+
+void EmulatorCore::RenderObjects()
+{
+    constexpr std::uint32_t objectEnableBit = 1U << 12U;
+    if ((displayControl_ & objectEnableBit) == 0U)
+    {
+        return;
+    }
+
+    constexpr std::array<std::array<std::array<unsigned, 2>, 4>, 3> objectDimensions{{
+        {{{8U, 8U}, {16U, 16U}, {32U, 32U}, {64U, 64U}}},
+        {{{16U, 8U}, {32U, 8U}, {32U, 16U}, {64U, 32U}}},
+        {{{8U, 16U}, {8U, 32U}, {16U, 32U}, {32U, 64U}}},
+    }};
+    constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
+    std::array<std::uint8_t, pixelCount> bestPriority{};
+    std::array<std::uint8_t, pixelCount> bestObject{};
+    bestPriority.fill(4U);
+    bestObject.fill(0xFFU);
+    const bool oneDimensionalMapping = (displayControl_ & (1U << 6U)) != 0U;
+
+    for (std::uint32_t object = 0; object < 128U; ++object)
+    {
+        const auto attributeOffset = static_cast<std::size_t>(object) * 8U;
+        const auto attribute0 = static_cast<std::uint16_t>(
+            oam_[attributeOffset] | (static_cast<std::uint16_t>(oam_[attributeOffset + 1U]) << 8U));
+        const auto attribute1 = static_cast<std::uint16_t>(
+            oam_[attributeOffset + 2U] |
+            (static_cast<std::uint16_t>(oam_[attributeOffset + 3U]) << 8U));
+        const auto attribute2 = static_cast<std::uint16_t>(
+            oam_[attributeOffset + 4U] |
+            (static_cast<std::uint16_t>(oam_[attributeOffset + 5U]) << 8U));
+        const auto shape = (attribute0 >> 14U) & 3U;
+        const auto objectMode = (attribute0 >> 10U) & 3U;
+        if (shape == 3U || objectMode != 0U || (attribute0 & (1U << 8U)) != 0U ||
+            (attribute0 & (1U << 9U)) != 0U)
+        {
+            // Affine, disabled, object-window, and semi-transparent objects are unsupported.
+            continue;
+        }
+        const auto size = (attribute1 >> 14U) & 3U;
+        const auto objectWidth = objectDimensions[shape][size][0];
+        const auto objectHeight = objectDimensions[shape][size][1];
+        auto originX = static_cast<int>(attribute1 & 0x01FFU);
+        auto originY = static_cast<int>(attribute0 & 0x00FFU);
+        if (originX >= 256)
+        {
+            originX -= 512;
+        }
+        if (originY >= 160)
+        {
+            originY -= 256;
+        }
+        const bool eightBit = (attribute0 & (1U << 13U)) != 0U;
+        const bool horizontalFlip = (attribute1 & (1U << 12U)) != 0U;
+        const bool verticalFlip = (attribute1 & (1U << 13U)) != 0U;
+        const auto tileNumber = static_cast<std::size_t>(attribute2 & 0x03FFU);
+        const auto priority = static_cast<std::uint8_t>((attribute2 >> 10U) & 3U);
+        const auto paletteBank = static_cast<std::size_t>((attribute2 >> 12U) & 15U);
+        const auto bytesPerTile = eightBit ? 64U : 32U;
+
+        for (unsigned localY = 0; localY < objectHeight; ++localY)
+        {
+            const auto screenY = originY + static_cast<int>(localY);
+            if (screenY < 0 || screenY >= static_cast<int>(screenHeight))
+            {
+                continue;
+            }
+            const auto sourceY = verticalFlip ? objectHeight - 1U - localY : localY;
+            for (unsigned localX = 0; localX < objectWidth; ++localX)
+            {
+                const auto screenX = originX + static_cast<int>(localX);
+                if (screenX < 0 || screenX >= static_cast<int>(screenWidth))
+                {
+                    continue;
+                }
+                const auto index = static_cast<std::size_t>(screenY) * screenWidth +
+                                   static_cast<std::size_t>(screenX);
+                if (priority > bestPriority[index] ||
+                    (priority == bestPriority[index] && object >= bestObject[index]))
+                {
+                    continue;
+                }
+                const auto sourceX = horizontalFlip ? objectWidth - 1U - localX : localX;
+                const auto tileX = sourceX / 8U;
+                const auto tileY = sourceY / 8U;
+                const auto tileStride = oneDimensionalMapping ? (objectWidth / 8U) * bytesPerTile
+                                                              : 1024U * (eightBit ? 2U : 1U);
+                const auto tileOffset = tileNumber * 32U + tileY * tileStride +
+                                        tileX * bytesPerTile +
+                                        (sourceY & 7U) * (eightBit ? 8U : 4U);
+                const auto pixelOffset =
+                    tileOffset + (eightBit ? sourceX & 7U : (sourceX & 7U) / 2U);
+                const auto vramOffset = 0x10000U + pixelOffset;
+                if (vramOffset >= 0x18000U)
+                {
+                    continue;
+                }
+                const auto packed = vram_[vramOffset];
+                const auto colorIndex = static_cast<std::uint8_t>(
+                    eightBit ? packed : ((sourceX & 1U) == 0U ? packed & 15U : packed >> 4U));
+                if (colorIndex == 0U)
+                {
+                    continue;
+                }
+                const auto paletteIndex =
+                    eightBit ? 256U + colorIndex : 256U + paletteBank * 16U + colorIndex;
+                const auto paletteOffset = paletteIndex * 2U;
+                const auto color = static_cast<std::uint16_t>(
+                    palette_[paletteOffset] |
+                    (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
+                pixels_[index] = ExpandColor(color);
+                bestPriority[index] = priority;
+                bestObject[index] = static_cast<std::uint8_t>(object);
+            }
+        }
     }
 }
 

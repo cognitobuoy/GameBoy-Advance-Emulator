@@ -170,6 +170,7 @@ bool EmulatorApp::StartSelectedGame()
                         games_[static_cast<std::size_t>(selected_)].path.c_str());
         return false;
     }
+    GBA_LOG_INFO("Started GBA ROM: %s", games_[static_cast<std::size_t>(selected_)].title.c_str());
     if (gameFrameTexture_ == 0)
     {
         gameFrameTexture_ =
@@ -314,13 +315,39 @@ void EmulatorApp::DrawFrame()
                  theme.textScale * scale, theme.mutedText);
         const float availableWidth =
             std::max(0.0F, static_cast<float>(width) - 2.0F * theme.margin);
-        const float availableHeight = std::max(0.0F, contentHeight - 2.0F * theme.margin);
+        const float availableHeight =
+            std::max(0.0F, contentHeight - 2.0F * theme.margin - theme.controlHeight * scale);
         const float displayScale =
             std::min(theme.emulatorDisplayScale * scale,
                      std::min(availableWidth / static_cast<float>(emulator_.Width()),
                               availableHeight / static_cast<float>(emulator_.Height())));
-        ui_.Image(gameFrameTexture_, static_cast<float>(emulator_.Width()) * displayScale,
-                  static_cast<float>(emulator_.Height()) * displayScale);
+        const float imageWidth = static_cast<float>(emulator_.Width()) * displayScale;
+        const float imageHeight = static_cast<float>(emulator_.Height()) * displayScale;
+        ui_.BeginFlexContainer(FlexDirection::Row, 0.0F,
+                               imageHeight + 2.0F * theme.componentPadding, theme.componentSpacing,
+                               theme.componentPadding, {0, 0, 0, 0}, 0.0F);
+        ui_.Image(gameFrameTexture_, imageWidth, imageHeight);
+        ui_.BeginFlexContainer(FlexDirection::Column, 0.0F, imageHeight,
+                               theme.componentSpacing * 0.45F, theme.componentPadding * 0.5F,
+                               theme.panel, theme.radius, 1.0F, {}, theme.border,
+                               theme.borderWidth);
+        const float controlLineHeight = 23.0F * scale;
+        ui_.Text(localization_.Text("screen.controls_heading"), controlLineHeight,
+                 theme.sectionLabelTextScale * theme.textScale * scale, theme.text);
+        ui_.Text(localization_.Text("screen.control_move"), controlLineHeight,
+                 theme.textScale * scale, theme.mutedText);
+        ui_.Text(localization_.Text("screen.control_face"), controlLineHeight,
+                 theme.textScale * scale, theme.text);
+        ui_.Text(localization_.Text("screen.control_shoulder"), controlLineHeight,
+                 theme.textScale * scale, theme.text);
+        ui_.Text(localization_.Text("screen.control_start"), controlLineHeight,
+                 theme.textScale * scale, theme.text);
+        ui_.Text(localization_.Text("screen.control_select"), controlLineHeight,
+                 theme.textScale * scale, theme.text);
+        ui_.Text(localization_.Text("screen.control_back"), controlLineHeight,
+                 theme.textScale * scale, theme.mutedText);
+        ui_.EndContainer();
+        ui_.EndContainer();
     }
     else
     {

@@ -65,7 +65,7 @@ Only numeric CMake versions (`major.minor`, optionally followed by patch and twe
 
 ## Testing
 
-The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. The current unit tests cover UI configuration parsing, path resolution, and bundled themes; they do not create an OpenGL context. Run the suite with:
+The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. Tests cover configuration parsing, path resolution, bundled themes, and synthetic ROM execution for implemented ARM/Thumb CPU operations, memory, immediate DMA, BIOS calls, keypad input, text backgrounds, bitmap modes, and basic objects. They do not create an OpenGL context. Run the suite with:
 
 ```sh
 cmake --preset dev-clang-sanitizers
@@ -137,11 +137,11 @@ For the Windows MSVC preset, use its Debug output directory and Windows-style pa
 .\build\windows-msvc\bin\Debug\UIDemo.exe --config=.\config\catppuccin-mocha.conf
 ```
 
-On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/gameboy-advance-emulator/` (or `$HOME/.config/gameboy-advance-emulator/`) on non-Windows systems, or `%APPDATA%\gameboy-advance-emulator\` on Windows. The Settings page saves theme, locale, and vertical sync selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Light, Catppuccin Mocha, Matrix, or Nightly palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
+On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/GameBoy Advance Emulator/` (or `$HOME/.config/GameBoy Advance Emulator/`) on non-Windows systems, or `%APPDATA%\GameBoy Advance Emulator\` on Windows. The Settings page saves theme, locale, and vertical sync selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Light, Catppuccin Mocha, Matrix, or Nightly palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
 
 ```sh
-mkdir -p "$HOME/.config/gameboy-advance-emulator"
-cp config/matrix.conf "$HOME/.config/gameboy-advance-emulator/config.conf"
+mkdir -p "$HOME/.config/GameBoy Advance Emulator"
+cp config/matrix.conf "$HOME/.config/GameBoy Advance Emulator/config.conf"
 ```
 
 The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `vsync` accepts `on` or `off` and controls synchronization with the display refresh. `color_theme` accepts `light`, `catppuccin_mocha`, or `matrix`, and `nightly`; legacy `material` values load as `light`. Per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed values are errors. Omitted keys keep their built-in values.

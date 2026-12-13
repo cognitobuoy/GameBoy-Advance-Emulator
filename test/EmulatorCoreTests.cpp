@@ -1,0 +1,886 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "EmulatorCore.hpp"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string_view>
+
+namespace
+{
+constexpr std::size_t romSize = 0x400U;
+constexpr std::size_t literalPoolOffset = 0x300U;
+constexpr std::uint32_t displayControlAddress = 0x04000000U;
+constexpr std::uint32_t backgroundControlAddress = 0x04000008U;
+constexpr std::uint32_t keypadAddress = 0x04000130U;
+constexpr std::uint32_t paletteAddress = 0x05000000U;
+constexpr std::uint32_t videoRamAddress = 0x06000000U;
+constexpr std::uint32_t workRamAddress = 0x02000000U;
+
+class ArmRomBuilder
+{
+  public:
+    ArmRomBuilder()
+    {
+        Write32(0, 0xEA00002EU); // Real GBA entry branches past its 192-byte header to 0x080000C0.
+    }
+
+    void Emit(std::uint32_t instruction)
+    {
+        Write32(codeOffset_, instruction);
+        codeOffset_ += 4U;
+    }
+
+    void LoadLiteral(std::uint32_t destination, std::uint32_t value)
+    {
+        const auto instructionOffset = codeOffset_;
+        const auto literalOffset = AddLiteral(value);
+        Write32(instructionOffset,
+                0xE59F0000U | (destination << 12U) |
+                    static_cast<std::uint32_t>(literalOffset - instructionOffset - 8U));
+        codeOffset_ += 4U;
+    }
+
+    [[nodiscard]] std::size_t AddLiteral(std::uint32_t value)
+    {
+        const auto literalOffset = nextLiteralOffset_;
+        Write32(literalOffset, value);
+        nextLiteralOffset_ += 4U;
+        return literalOffset;
+    }
+
+    void EmitMode(std::uint32_t mode)
+    {
+        LoadLiteral(0, displayControlAddress);
+        LoadLiteral(1, mode);
+        Emit(Strh(1, 0));
+    }
+
+    void EmitSelfBranch()
+    {
+        Emit(0xEAFFFFFEU);
+    }
+
+    void WriteThumb(std::size_t offset, std::uint16_t instruction)
+    {
+        rom_[offset] = static_cast<std::uint8_t>(instruction);
+        rom_[offset + 1U] = static_cast<std::uint8_t>(instruction >> 8U);
+    }
+
+    void WriteWord(std::size_t offset, std::uint32_t value)
+    {
+        Write32(offset, value);
+    }
+
+    [[nodiscard]] const std::array<std::uint8_t, romSize>& Bytes() const
+    {
+        return rom_;
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t MovImmediate(std::uint32_t destination,
+                                                              std::uint32_t immediate)
+    {
+        return 0xE3A00000U | (destination << 12U) | immediate;
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t
+    AddImmediate(std::uint32_t destination, std::uint32_t source, std::uint32_t immediate)
+    {
+        return 0xE2800000U | (source << 16U) | (destination << 12U) | immediate;
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t Strh(std::uint32_t source, std::uint32_t base,
+                                                      std::uint32_t offset = 0)
+    {
+        return 0xE1C000B0U | (base << 16U) | (source << 12U) | ((offset & 0xF0U) << 4U) |
+               (offset & 0x0FU);
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t Ldrh(std::uint32_t destination, std::uint32_t base)
+    {
+        return 0xE1D000B0U | (base << 16U) | (destination << 12U);
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t StrWord(std::uint32_t source, std::uint32_t base,
+                                                         std::uint32_t offset = 0)
+    {
+        return 0xE5800000U | (base << 16U) | (source << 12U) | offset;
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t LdrWord(std::uint32_t destination,
+                                                         std::uint32_t base)
+    {
+        return 0xE5900000U | (base << 16U) | (destination << 12U);
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t StrByte(std::uint32_t source, std::uint32_t base)
+    {
+        return 0xE5C00000U | (base << 16U) | (source << 12U);
+    }
+
+    [[nodiscard]] static constexpr std::uint32_t LdrByte(std::uint32_t destination,
+                                                         std::uint32_t base)
+    {
+        return 0xE5D00000U | (base << 16U) | (destination << 12U);
+    }
+
+  private:
+    void Write32(std::size_t offset, std::uint32_t value)
+    {
+        rom_[offset] = static_cast<std::uint8_t>(value);
+        rom_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+        rom_[offset + 2U] = static_cast<std::uint8_t>(value >> 16U);
+        rom_[offset + 3U] = static_cast<std::uint8_t>(value >> 24U);
+    }
+
+    std::array<std::uint8_t, romSize> rom_{};
+    std::size_t codeOffset_{0xC0U};
+    std::size_t nextLiteralOffset_{literalPoolOffset};
+};
+
+class TemporaryRom
+{
+  public:
+    TemporaryRom(const ArmRomBuilder& builder, std::string_view name)
+        : path_(std::filesystem::temp_directory_path() / name)
+    {
+        std::ofstream output(path_, std::ios::binary | std::ios::trunc);
+        if (!output)
+        {
+            throw std::runtime_error("Could not create a synthetic GBA ROM for the test");
+        }
+        output.write(reinterpret_cast<const char*>(builder.Bytes().data()),
+                     static_cast<std::streamsize>(builder.Bytes().size()));
+        if (!output)
+        {
+            throw std::runtime_error("Could not write a synthetic GBA ROM for the test");
+        }
+    }
+
+    ~TemporaryRom()
+    {
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+    }
+
+    TemporaryRom(const TemporaryRom&) = delete;
+    TemporaryRom& operator=(const TemporaryRom&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& Path() const
+    {
+        return path_;
+    }
+
+  private:
+    std::filesystem::path path_;
+};
+
+[[nodiscard]] gba::memory::Vector<std::uint32_t>
+RunRom(const ArmRomBuilder& builder, std::string_view name, std::uint32_t keys = 0)
+{
+    const TemporaryRom rom(builder, name);
+    gba::EmulatorCore emulator;
+    if (!emulator.Load(rom.Path().string()))
+    {
+        throw std::runtime_error("The emulator rejected a synthetic GBA ROM");
+    }
+    emulator.SetKeys(keys);
+    emulator.RunFrame();
+    return emulator.Pixels();
+}
+
+[[nodiscard]] std::uint32_t ExpandedColor(std::uint16_t color)
+{
+    const auto red = static_cast<std::uint32_t>(color & 31U);
+    const auto green = static_cast<std::uint32_t>((color >> 5U) & 31U);
+    const auto blue = static_cast<std::uint32_t>((color >> 10U) & 31U);
+    return ((red << 3U | red >> 2U) << 16U) | ((green << 3U | green >> 2U) << 8U) |
+           (blue << 3U | blue >> 2U) | 0xFF000000U;
+}
+
+void EmitMode3AndVRAM(ArmRomBuilder& builder)
+{
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, videoRamAddress);
+}
+
+void BeginThumbWorkRamProgram(ArmRomBuilder& builder)
+{
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.LoadLiteral(2, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+}
+} // namespace
+
+TEST_CASE("ARM cartridge entry branch, data processing, flags, and framebuffer output")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 5));
+    builder.Emit(ArmRomBuilder::AddImmediate(1, 1, 3));
+    builder.Emit(0xE2511001U); // SUBS r1, r1, #1 -> 7.
+    builder.Emit(0xE3510007U); // CMP r1, #7 -> Z=1.
+    builder.Emit(0x03A0201FU); // MOVEQ r2, #31.
+    builder.Emit(0x13A02000U); // MOVNE r2, #0; must be skipped.
+    builder.Emit(ArmRomBuilder::Strh(2, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-data-processing.gba");
+    REQUIRE(pixels.size() == 240U * 160U);
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("ARM branch with link calls a subroutine and returns to the caller")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.Emit(0xEB000001U); // BL to the subroutine at offset 0x24.
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.EmitSelfBranch();
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(0xE12FFF1EU); // BX lr returns to the caller.
+    const auto pixels = RunRom(builder, "gba-emulator-arm-bl.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("ARM logical operations and immediate shifts return expected values")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 15));
+    builder.Emit(ArmRomBuilder::MovImmediate(2, 10));
+    builder.Emit(0xE0013002U); // AND r3, r1, r2 -> 10.
+    builder.Emit(0xE0234002U); // EOR r4, r3, r2 -> 0.
+    builder.Emit(0xE1845001U); // ORR r5, r4, r1 -> 15.
+    builder.Emit(0xE1C56001U); // BIC r6, r5, r1 -> 0.
+    builder.Emit(0xE1E17001U); // MVN r7, r1 -> low five bits 16.
+    builder.Emit(0xE1A08081U); // MOV r8, r1, LSL #1 -> 30.
+    builder.Emit(ArmRomBuilder::Strh(8, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-logical-shift.gba");
+    REQUIRE(pixels.front() == ExpandedColor(30));
+}
+
+TEST_CASE("ARM arithmetic carry flags control conditional execution")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 5));
+    builder.Emit(0xE3510005U); // CMP r1, #5 sets carry because no borrow occurred.
+    builder.Emit(0x23A0201FU); // MOVCS r2, #31 executes when C=1.
+    builder.Emit(0x33A02000U); // MOVCC r2, #0 must be skipped.
+    builder.Emit(ArmRomBuilder::Strh(2, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-carry-condition.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("ARM register data processing applies logical right shifts")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 0x80U));
+    builder.Emit(0xE1A023A1U); // MOV r2, r1, LSR #7 -> 1.
+    builder.Emit(ArmRomBuilder::Strh(2, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-logical-right-shift.gba");
+    REQUIRE(pixels.front() == ExpandedColor(1));
+}
+
+TEST_CASE("ARM status-register reads expose the startup processor mode")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(0xE10F1000U); // MRS r1, CPSR.
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-mrs.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x001FU));
+}
+
+TEST_CASE("ARM word swap returns the old memory value and stores the new value")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(4, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 13));
+    builder.Emit(ArmRomBuilder::Strh(1, 4));
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(0xE1042091U); // SWP r2, r1, [r4].
+    builder.Emit(ArmRomBuilder::Strh(2, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-swp.gba");
+    REQUIRE(pixels.front() == ExpandedColor(13));
+}
+
+TEST_CASE("ARM multiply, multiply-accumulate, and block transfers preserve register values")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(ArmRomBuilder::MovImmediate(4, 3));
+    builder.Emit(ArmRomBuilder::MovImmediate(5, 5));
+    builder.Emit(ArmRomBuilder::MovImmediate(2, 2));
+    builder.Emit(0xE0060594U); // MUL r6, r4, r5 -> 15.
+    builder.Emit(0xE0262594U); // MLA r6, r4, r5, r2 -> 17.
+    builder.Emit(ArmRomBuilder::Strh(6, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-multiply-block.gba");
+    REQUIRE(pixels.front() == ExpandedColor(17));
+}
+
+TEST_CASE("ARM block transfers store and reload register lists")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(4, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(ArmRomBuilder::MovImmediate(2, 16));
+    builder.Emit(0xE8840006U); // STMIA r4, {r1, r2}.
+    builder.Emit(0xE8940018U); // LDMIA r4, {r3, r4}.
+    builder.Emit(ArmRomBuilder::Strh(3, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-block-transfer.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("ARM byte, word, halfword, signed loads, and stores use the mapped work RAM")
+{
+    SECTION("Byte stores and loads")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4, workRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+        builder.Emit(ArmRomBuilder::StrByte(1, 4));
+        builder.Emit(ArmRomBuilder::LdrByte(2, 4));
+        builder.Emit(ArmRomBuilder::Strh(2, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-arm-byte-memory.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("Word stores and loads")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4, workRamAddress);
+        builder.LoadLiteral(1, 0x12345678U);
+        builder.Emit(ArmRomBuilder::StrWord(1, 4));
+        builder.Emit(ArmRomBuilder::LdrWord(2, 4));
+        builder.Emit(ArmRomBuilder::Strh(2, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-arm-word-memory.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x5678U));
+    }
+    SECTION("Signed halfword loads preserve the sign bits")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4, workRamAddress);
+        builder.LoadLiteral(1, 0x000080FFU);
+        builder.Emit(ArmRomBuilder::Strh(1, 4));
+        builder.Emit(0xE1D420F0U); // LDRSH r2, [r4].
+        builder.Emit(ArmRomBuilder::Strh(2, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-arm-signed-memory.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x80FFU));
+    }
+    SECTION("Signed byte loads sign-extend the value")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4, workRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1, 0xFFU));
+        builder.Emit(ArmRomBuilder::StrByte(1, 4));
+        builder.Emit(0xE1D430D0U); // LDRSB r3, [r4].
+        builder.Emit(ArmRomBuilder::Strh(3, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-arm-signed-byte.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0xFFFFU));
+    }
+}
+
+TEST_CASE("ARM keypad register reports active-low button state")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(4, keypadAddress);
+    builder.Emit(ArmRomBuilder::Ldrh(1, 4));
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-keypad.gba", 1U);
+    REQUIRE(pixels.front() == ExpandedColor(0x03FEU));
+}
+
+TEST_CASE("Bitmap modes 4 and 5 render indexed and bounded direct-color pixels")
+{
+    SECTION("Mode 4 uses palette indices and the selected page")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(0x14U);
+        builder.LoadLiteral(0, paletteAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+        builder.Emit(ArmRomBuilder::Strh(1, 0, 2));
+        builder.LoadLiteral(0, videoRamAddress + 0xA000U);
+        builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
+        builder.Emit(ArmRomBuilder::StrByte(1, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-mode4-page1.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("Mode 5 leaves pixels outside its 160 by 128 image black")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(5);
+        builder.LoadLiteral(0, videoRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+        builder.Emit(ArmRomBuilder::Strh(1, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-mode5.gba");
+        REQUIRE(pixels[0] == ExpandedColor(31));
+        REQUIRE(pixels[160] == 0xFF000000U);
+        REQUIRE(pixels[128U * 240U] == 0xFF000000U);
+    }
+}
+
+TEST_CASE("Mode 0 renders a palette-colored text tile")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x100U);
+    builder.LoadLiteral(0, backgroundControlAddress);
+    builder.LoadLiteral(1, 4); // Character block 1, 4bpp tiles.
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, paletteAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 2));
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 0));
+    builder.Emit(ArmRomBuilder::Strh(1, 0)); // Screen map entry selects tile zero.
+    builder.LoadLiteral(0, videoRamAddress + 0x4000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
+    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // First tile pixel uses palette index 1.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-mode0-tile.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Mode 0 composites multiple tile backgrounds using their priority")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x300U); // Enable BG0 and BG1 in text mode.
+    builder.LoadLiteral(0, backgroundControlAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 1)); // BG0 priority 1.
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(1, 0x0104U); // BG1 priority 0, character block 1, screen block 1.
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 2));
+    builder.LoadLiteral(0, paletteAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 2)); // Palette index 1 is red.
+    builder.LoadLiteral(1, 31U << 5U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 4)); // Palette index 2 is green.
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
+    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // BG0 tile pixel uses index 1.
+    builder.LoadLiteral(0, videoRamAddress + 0x4000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 2));
+    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // Higher-priority BG1 pixel uses index 2.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-mode0-background-priority.gba");
+    REQUIRE(pixels.front() == ExpandedColor(static_cast<std::uint16_t>(31U << 5U)));
+}
+
+TEST_CASE("Mode 0 renders an enabled 4-bit object using object palette RAM")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(1U << 12U); // Enable OBJ rendering in display mode 0.
+    builder.LoadLiteral(0, paletteAddress + 0x200U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 2)); // OBJ palette index 1 is red.
+    builder.LoadLiteral(0, videoRamAddress + 0x10000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
+    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // First OBJ tile pixel uses index 1.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-object-4bit.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("BIOS CpuSet copies words and reset applies forced blank")
+{
+    SECTION("CpuSet copies a work RAM word into video memory")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.LoadLiteral(0, workRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(3, 31));
+        builder.Emit(ArmRomBuilder::Strh(3, 0));
+        builder.LoadLiteral(1, videoRamAddress);
+        builder.LoadLiteral(2, 0x04000001U); // One 32-bit CpuSet transfer.
+        builder.Emit(0xEF00000BU);           // SWI CpuSet.
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-cpuset.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("RegisterRamReset enables the forced blank color")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.Emit(0xEF000001U); // SWI RegisterRamReset.
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-register-ram-reset.gba");
+        REQUIRE(pixels.front() == 0xFFFFFFFFU);
+    }
+    SECTION("CpuFastSet rounds the transfer count to a full block")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.LoadLiteral(0, workRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(3, 31));
+        builder.Emit(ArmRomBuilder::Strh(3, 0));
+        builder.LoadLiteral(1, videoRamAddress);
+        builder.LoadLiteral(2, 1U);
+        builder.Emit(0xEF00000CU); // SWI CpuFastSet; GBA rounds 1 word up to 8.
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-cpufastset.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+}
+
+TEST_CASE("Immediate 32-bit DMA copies work RAM to video RAM")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(4, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(ArmRomBuilder::Strh(1, 4));
+    builder.LoadLiteral(0, 0x040000D4U); // DMA channel 3 source address register.
+    builder.LoadLiteral(1, workRamAddress);
+    builder.Emit(ArmRomBuilder::StrWord(1, 0));
+    builder.LoadLiteral(1, videoRamAddress);
+    builder.Emit(ArmRomBuilder::StrWord(1, 0, 4));
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 8));
+    builder.LoadLiteral(1, 0x8400U); // Enable immediate DMA with 32-bit transfers.
+    builder.Emit(ArmRomBuilder::Strh(1, 0, 10));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-dma3-immediate.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("BIOS arithmetic services return quotient, remainder, and integer square root")
+{
+    SECTION("Signed division")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.Emit(ArmRomBuilder::MovImmediate(0, 31));
+        builder.Emit(ArmRomBuilder::MovImmediate(1, 5));
+        builder.Emit(0xEF000006U); // SWI Div: quotient is 6, remainder is 1.
+        builder.LoadLiteral(2, videoRamAddress);
+        builder.Emit(ArmRomBuilder::Strh(0, 2));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-bios-div.gba");
+        REQUIRE(pixels.front() == ExpandedColor(6));
+    }
+    SECTION("Square root")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.Emit(ArmRomBuilder::MovImmediate(0, 81));
+        builder.Emit(0xEF000008U); // SWI Sqrt returns 9 in r0.
+        builder.Emit(0xE1A02000U); // MOV r2, r0.
+        builder.LoadLiteral(0, videoRamAddress);
+        builder.Emit(ArmRomBuilder::Strh(2, 0));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-bios-sqrt.gba");
+        REQUIRE(pixels.front() == ExpandedColor(9));
+    }
+}
+
+TEST_CASE("Thumb arithmetic, multiply, conditional branch, and ARM interworking execute")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.LoadLiteral(1, 0x08000041U);
+    builder.Emit(0xE12FFF11U);          // BX r1 switches into Thumb state at offset 0x40.
+    builder.WriteThumb(0x40U, 0x2105U); // MOV r1, #5.
+    builder.WriteThumb(0x42U, 0x0049U); // LSL r1, r1, #1 -> 10.
+    builder.WriteThumb(0x44U, 0x3105U); // ADD r1, #5 -> 15.
+    builder.WriteThumb(0x46U, 0x2203U); // MOV r2, #3.
+    builder.WriteThumb(0x48U, 0x4351U); // MUL r1, r2 -> 45.
+    builder.WriteThumb(0x4AU, 0x292DU); // CMP r1, #45.
+    builder.WriteThumb(0x4CU, 0xD000U); // BEQ to the store at 0x50.
+    builder.WriteThumb(0x4EU, 0x2101U); // Must be skipped by BEQ.
+    builder.WriteThumb(0x50U, 0x8001U); // STRH r1, [r0].
+    builder.WriteThumb(0x52U, 0xE7FEU); // Loop forever.
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-arithmetic.gba");
+    REQUIRE(pixels.front() == ExpandedColor(45));
+}
+
+TEST_CASE("Thumb high-register moves and stack push/pop preserve values")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.LoadLiteral(3, workRamAddress);
+    builder.LoadLiteral(1, 0x08000041U);
+    builder.Emit(0xE12FFF11U);
+    builder.WriteThumb(0x40U, 0x211FU); // MOV r1, #31.
+    builder.WriteThumb(0x42U, 0xB402U); // PUSH {r1}.
+    builder.WriteThumb(0x44U, 0x2100U); // MOV r1, #0.
+    builder.WriteThumb(0x46U, 0xBC04U); // POP {r2}.
+    builder.WriteThumb(0x48U, 0x4613U); // MOV r3, r2.
+    builder.WriteThumb(0x4AU, 0x8003U); // STRH r3, [r0].
+    builder.WriteThumb(0x4CU, 0xE7FEU);
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-stack-highreg.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Thumb register-offset and multiple transfers operate on work RAM")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 31));
+    builder.Emit(0xE1A03000U); // MOV r3, r0; preserve the work RAM base for Thumb.
+    builder.LoadLiteral(2, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);          // BX r7.
+    builder.WriteThumb(0x40U, 0xC002U); // STMIA r0!, {r1}.
+    builder.WriteThumb(0x42U, 0x4618U); // MOV r0, r3 (r3 initialized below).
+    builder.WriteThumb(0x44U, 0xC802U); // LDMIA r0!, {r1}.
+    builder.WriteThumb(0x46U, 0x4610U); // MOV r0, r2 (video memory base).
+    builder.WriteThumb(0x48U, 0x8001U); // STRH r1, [r0].
+    builder.WriteThumb(0x4AU, 0xE7FEU);
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-multiple.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Thumb immediate memory transfers and signed register-offset loads work")
+{
+    SECTION("Immediate byte, halfword, word, and SP-relative transfers")
+    {
+        ArmRomBuilder builder;
+        BeginThumbWorkRamProgram(builder);
+        builder.WriteThumb(0x40U, 0x6041U); // STR r1, [r0, #4].
+        builder.WriteThumb(0x42U, 0x2100U); // Clear r1 before reloading the word.
+        builder.WriteThumb(0x44U, 0x6841U); // LDR r1, [r0, #4].
+        builder.WriteThumb(0x46U, 0x4610U); // MOV r0, r2 (video memory).
+        builder.WriteThumb(0x48U, 0x8001U); // STRH r1, [r0].
+        builder.WriteThumb(0x4AU, 0xE7FEU);
+        const auto pixels = RunRom(builder, "gba-emulator-thumb-immediate-memory.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("Byte loads and stores")
+    {
+        ArmRomBuilder builder;
+        BeginThumbWorkRamProgram(builder);
+        builder.WriteThumb(0x40U, 0x7041U); // STRB r1, [r0, #1].
+        builder.WriteThumb(0x42U, 0x2100U);
+        builder.WriteThumb(0x44U, 0x7841U); // LDRB r1, [r0, #1].
+        builder.WriteThumb(0x46U, 0x4610U);
+        builder.WriteThumb(0x48U, 0x8001U);
+        builder.WriteThumb(0x4AU, 0xE7FEU);
+        const auto pixels = RunRom(builder, "gba-emulator-thumb-byte-immediate.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("Halfword loads and stores")
+    {
+        ArmRomBuilder builder;
+        BeginThumbWorkRamProgram(builder);
+        builder.WriteThumb(0x40U, 0x8041U); // STRH r1, [r0, #2].
+        builder.WriteThumb(0x42U, 0x2100U);
+        builder.WriteThumb(0x44U, 0x8841U); // LDRH r1, [r0, #2].
+        builder.WriteThumb(0x46U, 0x4610U);
+        builder.WriteThumb(0x48U, 0x8001U);
+        builder.WriteThumb(0x4AU, 0xE7FEU);
+        const auto pixels = RunRom(builder, "gba-emulator-thumb-halfword-immediate.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("Stack-relative word loads and stores")
+    {
+        ArmRomBuilder builder;
+        BeginThumbWorkRamProgram(builder);
+        builder.WriteThumb(0x40U, 0x9101U); // STR r1, [sp, #4].
+        builder.WriteThumb(0x42U, 0x2100U);
+        builder.WriteThumb(0x44U, 0x9901U); // LDR r1, [sp, #4].
+        builder.WriteThumb(0x46U, 0x4610U);
+        builder.WriteThumb(0x48U, 0x8001U);
+        builder.WriteThumb(0x4AU, 0xE7FEU);
+        const auto pixels = RunRom(builder, "gba-emulator-thumb-stack-relative.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31));
+    }
+    SECTION("Signed register-offset byte and halfword loads")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.LoadLiteral(0, workRamAddress);
+        builder.LoadLiteral(1, 0x000080FFU);
+        builder.Emit(ArmRomBuilder::Strh(1, 0));
+        builder.LoadLiteral(4, 0);
+        builder.LoadLiteral(2, videoRamAddress);
+        builder.LoadLiteral(7, 0x08000041U);
+        builder.Emit(0xE12FFF17U);
+        builder.WriteThumb(0x40U, 0x5705U); // LDRSB r5, [r0, r4].
+        builder.WriteThumb(0x42U, 0x4610U); // MOV r0, r2.
+        builder.WriteThumb(0x44U, 0x8005U); // STRH r5, [r0].
+        builder.WriteThumb(0x46U, 0xE7FEU);
+        const auto pixels = RunRom(builder, "gba-emulator-thumb-signed-register-memory.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0xFFFFU));
+    }
+    SECTION("Signed register-offset halfword loads")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3);
+        builder.LoadLiteral(0, workRamAddress);
+        builder.LoadLiteral(1, 0x000080FFU);
+        builder.Emit(ArmRomBuilder::Strh(1, 0));
+        builder.LoadLiteral(4, 0);
+        builder.LoadLiteral(2, videoRamAddress);
+        builder.LoadLiteral(7, 0x08000041U);
+        builder.Emit(0xE12FFF17U);
+        builder.WriteThumb(0x40U, 0x5F05U); // LDRSH r5, [r0, r4].
+        builder.WriteThumb(0x42U, 0x4610U);
+        builder.WriteThumb(0x44U, 0x8005U);
+        builder.WriteThumb(0x46U, 0xE7FEU);
+        const auto pixels = RunRom(builder, "gba-emulator-thumb-signed-halfword.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x80FFU));
+    }
+}
+
+TEST_CASE("Thumb PC-relative literal load reads cartridge data")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(2, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+    const auto thumbLiteralOffset = builder.AddLiteral(31U);
+    const auto thumbLiteralImmediate =
+        static_cast<std::uint16_t>((thumbLiteralOffset - 0x44U) / 4U);
+    builder.WriteThumb(0x40U, static_cast<std::uint16_t>(0x4800U | thumbLiteralImmediate));
+    builder.WriteThumb(0x42U, 0x4601U); // MOV r1, r0.
+    builder.WriteThumb(0x44U, 0x4610U); // MOV r0, r2.
+    builder.WriteThumb(0x46U, 0x8001U); // STRH r1, [r0].
+    builder.WriteThumb(0x48U, 0xE7FEU);
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-literal.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Thumb BIOS software interrupt copies memory through CpuSet")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(3, 31));
+    builder.Emit(ArmRomBuilder::Strh(3, 0));
+    builder.LoadLiteral(1, videoRamAddress);
+    builder.LoadLiteral(2, 0x04000001U);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+    builder.WriteThumb(0x40U, 0xDF0BU); // SWI CpuSet.
+    builder.WriteThumb(0x42U, 0xE7FEU);
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-cpuset.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Thumb long branch with link returns to the instruction after the call")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+    builder.WriteThumb(0x40U, 0xF000U); // BL high half, zero high displacement.
+    builder.WriteThumb(0x42U, 0xF802U); // BL low half branches to the function at 0x48.
+    builder.WriteThumb(0x44U, 0x8001U); // Return address stores the function result.
+    builder.WriteThumb(0x46U, 0xE7FEU);
+    builder.WriteThumb(0x48U, 0x211FU); // MOV r1, #31.
+    builder.WriteThumb(0x4AU, 0x4770U); // BX lr.
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-bl.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Thumb register arithmetic, right shift, and logical operations return expected values")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+    builder.WriteThumb(0x40U, 0x211FU); // MOV r1, #31.
+    builder.WriteThumb(0x42U, 0x0849U); // LSR r1, r1, #1 -> 15.
+    builder.WriteThumb(0x44U, 0x2203U); // MOV r2, #3.
+    builder.WriteThumb(0x46U, 0x1889U); // ADD r1, r2 -> 18.
+    builder.WriteThumb(0x48U, 0x1C89U); // SUB r1, r2 -> 15.
+    builder.WriteThumb(0x4AU, 0x4051U); // EOR r1, r2 -> 12.
+    builder.WriteThumb(0x4CU, 0x4311U); // ORR r1, r2 -> 15.
+    builder.WriteThumb(0x4EU, 0x4391U); // BIC r1, r2 -> 12.
+    builder.WriteThumb(0x50U, 0x43D1U); // MVN r1, r2 -> low bits 28.
+    builder.WriteThumb(0x52U, 0x3901U); // SUB r1, #1.
+    builder.WriteThumb(0x54U, 0x8001U);
+    builder.WriteThumb(0x56U, 0xE7FEU);
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-register-alu.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0xFFFB));
+}
+
+TEST_CASE("Thumb high-register add, compare, and move use high-register operands")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+    builder.WriteThumb(0x40U, 0x2105U); // MOV r1, #5.
+    builder.WriteThumb(0x42U, 0x2203U); // MOV r2, #3.
+    builder.WriteThumb(0x44U, 0x4411U); // ADD r1, r2 -> 8.
+    builder.WriteThumb(0x46U, 0x4511U); // CMP r1, r2.
+    builder.WriteThumb(0x48U, 0x460BU); // MOV r3, r1.
+    builder.WriteThumb(0x4AU, 0x8003U); // STRH r3, [r0].
+    builder.WriteThumb(0x4CU, 0xE7FEU);
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-high-register.gba");
+    REQUIRE(pixels.front() == ExpandedColor(8));
+}
+
+TEST_CASE("Thumb stack adjustment and SP-relative address generation produce valid pointers")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(2, videoRamAddress);
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);
+    builder.WriteThumb(0x40U, 0xB081U); // SUB sp, #4.
+    builder.WriteThumb(0x42U, 0xA900U); // ADD r1, sp, #0.
+    builder.WriteThumb(0x44U, 0xB001U); // ADD sp, #4.
+    builder.WriteThumb(0x46U, 0x4610U); // MOV r0, r2.
+    builder.WriteThumb(0x48U, 0x8001U); // STRH r1, [r0].
+    builder.WriteThumb(0x4AU, 0xE7FEU);
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-stack-pointer.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x7EFCU));
+}

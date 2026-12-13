@@ -86,6 +86,12 @@ TEST_CASE("First run writes a default config")
     std::filesystem::remove_all(home);
 }
 
+TEST_CASE("User configuration directory uses the product display name")
+{
+    REQUIRE(std::filesystem::path(gba::UserConfigDirectory()).filename() ==
+            "GameBoy Advance Emulator");
+}
+
 TEST_CASE("Config settings persist and reload")
 {
     const auto path = std::filesystem::temp_directory_path() /
@@ -120,7 +126,8 @@ TEST_CASE("Config rejects per-surface color overrides")
 
 TEST_CASE("Bundled Matrix theme config loads its palette and component sizing")
 {
-    const auto settings = gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/matrix.conf");
+    const auto settings =
+        gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/matrix.conf");
     REQUIRE(settings.locale == "en");
     REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Matrix);
     REQUIRE(settings.uiTheme.canvas.g == Catch::Approx(8.0F / 255.0F));

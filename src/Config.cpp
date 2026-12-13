@@ -17,6 +17,8 @@ namespace gba
 {
 namespace
 {
+constexpr char userConfigDirectoryName[] = "GameBoy Advance Emulator";
+
 std::string_view Trim(std::string_view value)
 {
     while (!value.empty() &&
@@ -407,25 +409,24 @@ memory::String UserConfigDirectory()
     const auto appData = detail::ReadEnvironmentVariable("APPDATA");
     if (appData.has_value() && !appData->empty())
     {
-        return ToMemoryString(std::filesystem::path(*appData) / "gameboy-advance-emulator");
+        return ToMemoryString(std::filesystem::path(*appData) / userConfigDirectoryName);
     }
     const auto userProfile = detail::ReadEnvironmentVariable("USERPROFILE");
     if (userProfile.has_value() && !userProfile->empty())
     {
         return ToMemoryString(std::filesystem::path(*userProfile) / "AppData" / "Roaming" /
-                              "gameboy-advance-emulator");
+                              userConfigDirectoryName);
     }
 #else
     const auto xdgConfigHome = detail::ReadEnvironmentVariable("XDG_CONFIG_HOME");
     if (xdgConfigHome.has_value() && !xdgConfigHome->empty())
     {
-        return ToMemoryString(std::filesystem::path(*xdgConfigHome) / "gameboy-advance-emulator");
+        return ToMemoryString(std::filesystem::path(*xdgConfigHome) / userConfigDirectoryName);
     }
     const auto home = detail::ReadEnvironmentVariable("HOME");
     if (home.has_value() && !home->empty())
     {
-        return ToMemoryString(std::filesystem::path(*home) / ".config" /
-                              "gameboy-advance-emulator");
+        return ToMemoryString(std::filesystem::path(*home) / ".config" / userConfigDirectoryName);
     }
 #endif
     throw std::runtime_error("Could not determine the user configuration directory");

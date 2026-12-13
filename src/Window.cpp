@@ -159,6 +159,16 @@ struct Window::Impl
             return KeyCode::Left;
         case GLFW_KEY_ENTER:
             return KeyCode::Enter;
+        case GLFW_KEY_A:
+            return KeyCode::A;
+        case GLFW_KEY_X:
+            return KeyCode::X;
+        case GLFW_KEY_Z:
+            return KeyCode::Z;
+        case GLFW_KEY_BACKSPACE:
+            return KeyCode::Backspace;
+        case GLFW_KEY_R:
+            return KeyCode::R;
         default:
             return KeyCode::Other;
         }
@@ -359,7 +369,8 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
         {
             RECT client{};
             if (GetClientRect(handle, &client) != 0 &&
-                position.x < client.right - Window::titleBarButtonCount * Window::titleBarButtonWidth)
+                position.x <
+                    client.right - Window::titleBarButtonCount * Window::titleBarButtonWidth)
             {
                 return HTCAPTION;
             }
@@ -433,6 +444,21 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
             break;
         case VK_RETURN:
             key = KeyCode::Enter;
+            break;
+        case 'A':
+            key = KeyCode::A;
+            break;
+        case 'X':
+            key = KeyCode::X;
+            break;
+        case 'Z':
+            key = KeyCode::Z;
+            break;
+        case VK_BACK:
+            key = KeyCode::Backspace;
+            break;
+        case 'R':
+            key = KeyCode::R;
             break;
         default:
             break;
@@ -552,8 +578,7 @@ Window::Window(int width, int height, std::string_view title, WindowDecoration d
         impl_->swapIntervalProcedure = wglGetProcAddress("wglSwapIntervalEXT");
         if (IsValidWglProcedure(impl_->swapIntervalProcedure))
         {
-            const auto swapInterval =
-                reinterpret_cast<SwapInterval>(impl_->swapIntervalProcedure);
+            const auto swapInterval = reinterpret_cast<SwapInterval>(impl_->swapIntervalProcedure);
             swapInterval(1);
         }
         if (gladLoadGL(LoadOpenGLFunction) == 0)

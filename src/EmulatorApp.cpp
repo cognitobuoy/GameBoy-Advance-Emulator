@@ -19,19 +19,14 @@ EmulatorApp::EmulatorApp(AppConfig config, memory::String configPath, Localizati
               static_cast<int>(config.uiTheme.baseWindowHeight), localization.Text("window.title"),
               WindowDecoration::Themed),
       renderer_(), config_(std::move(config)), ui_(renderer_, config_.uiTheme),
-      localization_(std::move(localization)), configPath_(std::move(configPath)),
+      localization_(std::move(localization)), emulator_(), configPath_(std::move(configPath)),
       localeDirectory_(std::move(localeDirectory)), badge_(renderer_.LoadImage(badgePath))
 {
     if (!config_.verticalSync)
     {
         window_.SetVerticalSync(false);
     }
-    for (auto& game : games_)
-    {
-        memory::String artworkPath = memory::Concatenate(GBA_EMULATOR_ASSET_DIR, "/games/");
-        artworkPath.append(game.artworkPath);
-        game.artwork = renderer_.LoadImage(artworkPath);
-    }
+    games_ = pages::ScanROMDirectory(config_.romDirectory);
     window_.SetKeyCallback([this](KeyCode key, KeyAction action) { OnKey(key, action); });
     window_.SetScrollCallback([this](double yOffset) { OnScroll(yOffset); });
 }
@@ -40,14 +35,71 @@ void EmulatorApp::OnScroll(double yOffset)
 {
     if (page_ == Page::Library)
     {
-        libraryScrollOffset_ =
-            std::max(0.0F, libraryScrollOffset_ -
-                                static_cast<float>(yOffset) * activeScrollWheelStep_);
+        libraryScrollOffset_ = std::max(0.0F, libraryScrollOffset_ - static_cast<float>(yOffset) *
+                                                                         activeScrollWheelStep_);
     }
 }
 
 void EmulatorApp::OnKey(KeyCode key, KeyAction action)
 {
+    if (page_ == Page::Playing)
+    {
+        std::uint32_t bit = 0;
+        switch (key)
+        {
+        case KeyCode::Z:
+            bit = 1U << 0U;
+            break;
+        case KeyCode::X:
+            bit = 1U << 1U;
+            break;
+        case KeyCode::Backspace:
+            bit = 1U << 2U;
+            break;
+        case KeyCode::Enter:
+            bit = 1U << 3U;
+            break;
+        case KeyCode::Right:
+            bit = 1U << 4U;
+            break;
+        case KeyCode::Left:
+            bit = 1U << 5U;
+            break;
+        case KeyCode::Up:
+            bit = 1U << 6U;
+            break;
+        case KeyCode::Down:
+            bit = 1U << 7U;
+            break;
+        case KeyCode::A:
+            bit = 1U << 9U;
+            break;
+        case KeyCode::S:
+            bit = 1U << 8U;
+            break;
+        default:
+            break;
+        }
+        if (bit != 0U)
+        {
+            if (action == KeyAction::Release)
+            {
+                gameKeys_ &= ~bit;
+            }
+            else
+            {
+                gameKeys_ |= bit;
+            }
+            emulator_.SetKeys(gameKeys_);
+        }
+        if (key == KeyCode::Escape && action == KeyAction::Press)
+        {
+            page_ = Page::Library;
+            gameKeys_ = 0;
+            emulator_.SetKeys(gameKeys_);
+        }
+        return;
+    }
     if (action != KeyAction::Press && action != KeyAction::Repeat)
     {
         return;
@@ -66,29 +118,73 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
     {
         return;
     }
+    if (key == KeyCode::R)
+    {
+        games_ = pages::ScanROMDirectory(config_.romDirectory);
+        selected_ = 0;
+        return;
+    }
     if (key == KeyCode::Down || key == KeyCode::Right)
     {
+        if (games_.empty())
+        {
+            return;
+        }
         selected_ = (selected_ + 1) % static_cast<int>(games_.size());
-        libraryScrollOffset_ = std::max(
-            libraryScrollOffset_,
-            static_cast<float>(selected_ / libraryColumns_) * activeLibraryRowStride_);
+        libraryScrollOffset_ =
+            std::max(libraryScrollOffset_,
+                     static_cast<float>(selected_ / libraryColumns_) * activeLibraryRowStride_);
     }
     else if (key == KeyCode::Up || key == KeyCode::Left)
     {
+        if (games_.empty())
+        {
+            return;
+        }
         selected_ =
             (selected_ + static_cast<int>(games_.size()) - 1) % static_cast<int>(games_.size());
-        libraryScrollOffset_ = std::min(
-            libraryScrollOffset_,
-            static_cast<float>(selected_ / libraryColumns_) * activeLibraryRowStride_);
+        libraryScrollOffset_ =
+            std::min(libraryScrollOffset_,
+                     static_cast<float>(selected_ / libraryColumns_) * activeLibraryRowStride_);
     }
     else if (key == KeyCode::Enter)
     {
-        launchRequested_ = true;
+        [[maybe_unused]] const bool started = StartSelectedGame();
     }
     else if (key == KeyCode::Escape)
     {
         window_.Close();
     }
+}
+
+bool EmulatorApp::StartSelectedGame()
+{
+    launchRequested_ = false;
+    if (games_.empty() || selected_ < 0 || selected_ >= static_cast<int>(games_.size()))
+    {
+        return false;
+    }
+    if (!emulator_.Load(games_[static_cast<std::size_t>(selected_)].path))
+    {
+        GBA_LOG_WARNING("Could not load GBA ROM: %s",
+                        games_[static_cast<std::size_t>(selected_)].path.c_str());
+        return false;
+    }
+    if (gameFrameTexture_ == 0)
+    {
+        gameFrameTexture_ =
+            renderer_.CreateImage(static_cast<int>(emulator_.Width()),
+                                  static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
+    }
+    else
+    {
+        renderer_.UpdateImage(gameFrameTexture_, static_cast<int>(emulator_.Width()),
+                              static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
+    }
+    page_ = Page::Playing;
+    gameKeys_ = 0;
+    lastEmulatorFrame_ = {};
+    return true;
 }
 
 void EmulatorApp::Run()
@@ -124,10 +220,10 @@ void EmulatorApp::DrawFrame()
     renderer_.BeginFrame(width, height, config_.uiTheme.canvas);
     ui_.BeginFrame(static_cast<float>(mouseX), static_cast<float>(mouseY), mousePressed,
                    static_cast<float>(width), static_cast<float>(height));
-    const float viewportScale = std::clamp(
-        std::min(static_cast<float>(width) / config_.uiTheme.baseWindowWidth,
-                 static_cast<float>(height) / config_.uiTheme.baseWindowHeight),
-        config_.uiTheme.minimumViewportScale, config_.uiTheme.maximumViewportScale);
+    const float viewportScale =
+        std::clamp(std::min(static_cast<float>(width) / config_.uiTheme.baseWindowWidth,
+                            static_cast<float>(height) / config_.uiTheme.baseWindowHeight),
+                   config_.uiTheme.minimumViewportScale, config_.uiTheme.maximumViewportScale);
     const float scale = std::max(config_.uiTheme.minimumComponentScale,
                                  viewportScale * config_.uiTheme.componentScale);
     activeScrollWheelStep_ = config_.uiTheme.scrollWheelStep * scale;
@@ -203,6 +299,29 @@ void EmulatorApp::DrawFrame()
             window_.SetTitle(localization_.Text("window.title"));
         }
     }
+    else if (page_ == Page::Playing)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (lastEmulatorFrame_.time_since_epoch().count() == 0 ||
+            now - lastEmulatorFrame_ >= EmulatorCore::frameDuration)
+        {
+            emulator_.RunFrame();
+            renderer_.UpdateImage(gameFrameTexture_, static_cast<int>(emulator_.Width()),
+                                  static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
+            lastEmulatorFrame_ = now;
+        }
+        ui_.Text(localization_.Text("screen.playing_footer"), theme.libraryFooterWidth * scale,
+                 theme.textScale * scale, theme.mutedText);
+        const float availableWidth =
+            std::max(0.0F, static_cast<float>(width) - 2.0F * theme.margin);
+        const float availableHeight = std::max(0.0F, contentHeight - 2.0F * theme.margin);
+        const float displayScale =
+            std::min(theme.emulatorDisplayScale * scale,
+                     std::min(availableWidth / static_cast<float>(emulator_.Width()),
+                              availableHeight / static_cast<float>(emulator_.Height())));
+        ui_.Image(gameFrameTexture_, static_cast<float>(emulator_.Width()) * displayScale,
+                  static_cast<float>(emulator_.Height()) * displayScale);
+    }
     else
     {
         const float layoutWidth = static_cast<float>(width) / scale;
@@ -212,6 +331,10 @@ void EmulatorApp::DrawFrame()
         action = pages::DrawLibraryPage(ui_, localization_, theme, static_cast<float>(width),
                                         contentHeight, scale, badge_, games_, selected_,
                                         launchRequested_, libraryScrollOffset_, applicationVersion);
+        if (launchRequested_)
+        {
+            [[maybe_unused]] const bool started = StartSelectedGame();
+        }
     }
     if (action == PageAction::Settings)
     {

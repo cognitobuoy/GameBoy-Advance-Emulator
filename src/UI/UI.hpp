@@ -102,6 +102,7 @@ struct UITheme
     float titleBarIconThickness{1.5F};
     float titleBarMaximizeOffset{2.0F};
     float minimumDrawLineWidth{1.0F};
+    float emulatorDisplayScale{2.0F};
 };
 
 inline constexpr UITheme defaultUITheme{};
@@ -143,11 +144,13 @@ class UI
     void EndContainer();
     void Text(std::string_view value, float height, float scale, Color color, Insets margin = {});
     [[nodiscard]] bool Button(std::string_view value, float width, float height, Color color,
-                Color textColor = {0.94F, 0.97F, 1.0F, 1.0F}, Insets margin = {});
-    [[nodiscard]] bool FlexButton(std::string_view value, float basis, float height, float flexGrow, Color color,
-                    Color textColor = {0.94F, 0.97F, 1.0F, 1.0F}, Insets margin = {});
-    [[nodiscard]] bool FlexButtonWithChevron(std::string_view value, float basis, float height, float flexGrow,
-                               Color color, Color textColor, bool chevronUp, Insets margin = {});
+                              Color textColor = {0.94F, 0.97F, 1.0F, 1.0F}, Insets margin = {});
+    [[nodiscard]] bool FlexButton(std::string_view value, float basis, float height, float flexGrow,
+                                  Color color, Color textColor = {0.94F, 0.97F, 1.0F, 1.0F},
+                                  Insets margin = {});
+    [[nodiscard]] bool FlexButtonWithChevron(std::string_view value, float basis, float height,
+                                             float flexGrow, Color color, Color textColor,
+                                             bool chevronUp, Insets margin = {});
     void Image(GLuint texture, float width, float height, Insets margin = {});
 
   private:
@@ -175,14 +178,15 @@ class UI
         float maxOffset{0.0F};
         bool visible{false};
     };
-    [[nodiscard]] ScrollBarGeometry CalculateScrollBar(float x, float y, float width, float viewportHeight,
-                                         float contentHeight, float scrollOffset) const;
+    [[nodiscard]] ScrollBarGeometry CalculateScrollBar(float x, float y, float width,
+                                                       float viewportHeight, float contentHeight,
+                                                       float scrollOffset) const;
     [[nodiscard]] bool NextRect(float width, float height, Insets margin, float& x, float& y);
-    [[nodiscard]] bool NextFlexRect(float width, float height, float grow, Insets margin, float& x, float& y,
-                      float& resolvedWidth, float& resolvedHeight);
-    [[nodiscard]] bool FlexButtonImpl(std::string_view value, float basis, float height, float flexGrow,
-                        Color color, Color textColor, Insets margin, bool showChevron,
-                        bool chevronUp);
+    [[nodiscard]] bool NextFlexRect(float width, float height, float grow, Insets margin, float& x,
+                                    float& y, float& resolvedWidth, float& resolvedHeight);
+    [[nodiscard]] bool FlexButtonImpl(std::string_view value, float basis, float height,
+                                      float flexGrow, Color color, Color textColor, Insets margin,
+                                      bool showChevron, bool chevronUp);
     Renderer2D& renderer_;
     UITheme theme_;
     memory::Vector<Container> stack_;

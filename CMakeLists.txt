@@ -120,6 +120,40 @@ if(NOT WIN32)
 endif()
 
 include(FetchContent)
+set(LIBMGBA_ONLY ON CACHE BOOL "Build mGBA as an embedded core only" FORCE)
+set(M_CORE_GBA ON CACHE BOOL "Build the Game Boy Advance core" FORCE)
+set(M_CORE_GB OFF CACHE BOOL "Disable the Game Boy core" FORCE)
+set(DISABLE_DEPS ON CACHE BOOL "Build the embedded core without optional dependencies" FORCE)
+set(BUILD_SHARED OFF CACHE BOOL "Build mGBA statically" FORCE)
+set(BUILD_STATIC ON CACHE BOOL "Build a static mGBA library" FORCE)
+set(MINIMAL_CORE 1 CACHE STRING "Build only the mGBA core features needed by the app" FORCE)
+set(ENABLE_EXTRA ON CACHE BOOL "Build the required mGBA core submodules" FORCE)
+set(BUILD_GL OFF CACHE BOOL "Disable mGBA OpenGL frontend support" FORCE)
+set(BUILD_GLES2 OFF CACHE BOOL "Disable mGBA GLES frontend support" FORCE)
+set(BUILD_GLES3 OFF CACHE BOOL "Disable mGBA GLES frontend support" FORCE)
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+FetchContent_Declare(
+  mgba
+  GIT_REPOSITORY https://github.com/mgba-emu/mgba.git
+  GIT_TAG 0.10.5
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(mgba)
+if(WIN32 AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+  foreach(MGBA_LINK_PROPERTY LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+    get_target_property(MGBA_LINK_ITEMS mgba ${MGBA_LINK_PROPERTY})
+    if(MGBA_LINK_ITEMS)
+      list(REMOVE_ITEM MGBA_LINK_ITEMS m)
+      set_property(TARGET mgba PROPERTY ${MGBA_LINK_PROPERTY} "${MGBA_LINK_ITEMS}")
+    endif()
+  endforeach()
+endif()
+target_include_directories(mgba SYSTEM INTERFACE
+  "${mgba_SOURCE_DIR}/include"
+  "${mgba_BINARY_DIR}/include"
+)
 FetchContent_Declare(
   glad
   GIT_REPOSITORY https://github.com/Dav1dde/glad.git
@@ -176,6 +210,7 @@ set(UI_LAYER_SOURCES
 set(APP_SOURCES
   src/Main.cpp
   src/EmulatorApp.cpp
+  src/EmulatorCore.cpp
   src/pages/LibraryPage.cpp
   src/pages/SettingsPage.cpp
   ${UI_COMPONENT_SOURCES}
@@ -224,6 +259,7 @@ add_application_executable(${APP_TARGET} RunEmulatorApp ${APP_SOURCES})
 target_include_directories(${APP_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_include_directories(${APP_TARGET} PRIVATE ${GENERATED_INCLUDE_DIR})
 target_link_libraries(${APP_TARGET} PRIVATE ${PROJECT_LIBRARIES})
+target_link_libraries(${APP_TARGET} PRIVATE mgba)
 target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_LOCALE_DIR="${APP_LOCALE_DIR}")
 if(GBA_EMULATOR_DEVELOPMENT)

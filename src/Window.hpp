@@ -17,6 +17,11 @@ enum class KeyCode
     Up,
     Left,
     Enter,
+    A,
+    X,
+    Z,
+    Backspace,
+    R,
     Other
 };
 enum class KeyAction

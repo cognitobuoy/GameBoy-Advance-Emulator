@@ -4,14 +4,70 @@
 #include "Components/PrimaryButton.hpp"
 
 #include <algorithm>
-#include <charconv>
-#include <limits>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <utility>
 
 namespace gba::pages
 {
+memory::Vector<LibraryGame> ScanROMDirectory(std::string_view directory)
+{
+    const std::filesystem::path romDirectory(directory);
+    std::filesystem::create_directories(romDirectory);
+    memory::Vector<LibraryGame> games;
+    for (const auto& entry : std::filesystem::directory_iterator(romDirectory))
+    {
+        if (!entry.is_regular_file())
+        {
+            continue;
+        }
+        auto extension = entry.path().extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char character)
+                       { return static_cast<char>(std::tolower(character)); });
+        if (extension != ".gba" && extension != ".agb")
+        {
+            continue;
+        }
+        std::ifstream rom(entry.path(), std::ios::binary);
+        if (!rom)
+        {
+            continue;
+        }
+        char headerTitle[12]{};
+        rom.seekg(0xA0);
+        rom.read(headerTitle, static_cast<std::streamsize>(sizeof(headerTitle)));
+        memory::String title;
+        for (const char rawCharacter : headerTitle)
+        {
+            const auto character = static_cast<unsigned char>(rawCharacter);
+            if (character == 0)
+            {
+                break;
+            }
+            if (character >= 32U && character <= 126U)
+            {
+                title.push_back(static_cast<char>(character));
+            }
+        }
+        if (title.empty())
+        {
+            const auto stem = entry.path().stem().string();
+            title.assign(stem.begin(), stem.end());
+        }
+        const auto nativePath = entry.path().string();
+        games.push_back(
+            {std::move(title), memory::String(nativePath.begin(), nativePath.end()), 0});
+    }
+    std::sort(games.begin(), games.end(), [](const LibraryGame& left, const LibraryGame& right)
+              { return left.title < right.title; });
+    return games;
+}
+
 PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& theme, float width,
                            float height, float scale, GLuint badge,
-                           const std::array<LibraryGame, 6>& games, int& selected,
+                           const memory::Vector<LibraryGame>& games, int& selected,
                            bool& launchRequested, float& scrollOffset, std::string_view appVersion)
 {
     const float textScale = scale * theme.textScale;
@@ -30,12 +86,16 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
                             : (logicalWidth < theme.libraryTwoColumnBreakpoint ? 2 : 3);
     const float rowGap = theme.componentSpacing;
     const float cardHeight = theme.libraryCardHeight * scale;
+    if (games.empty())
+    {
+        ui.Text(strings.Text("screen.no_games"), theme.librarySubtitleWidth * scale,
+                theme.libraryPlatformTextScale * textScale, theme.mutedText);
+    }
     const int rowCount = (static_cast<int>(games.size()) + columns - 1) / columns;
     const float contentHeight = static_cast<float>(rowCount) * cardHeight +
                                 static_cast<float>(std::max(0, rowCount - 1)) * rowGap;
-    const float scrollHeight =
-        std::max(theme.libraryMinimumScrollHeight * scale,
-                 height - theme.libraryScrollBottomInset * scale);
+    const float scrollHeight = std::max(theme.libraryMinimumScrollHeight * scale,
+                                        height - theme.libraryScrollBottomInset * scale);
 
     const float contentWidth = ui.BeginScrollArea(scrollHeight, contentHeight, scrollOffset);
     const float cardWidth =
@@ -56,8 +116,8 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
             const bool isSelected = selected == index;
             components::BeginCard(ui, cardWidth, cardHeight, theme, isSelected);
 
-            const float coverWidth = std::min(theme.libraryCoverWidth * scale,
-                                              cardWidth * theme.libraryCoverWidthRatio);
+            const float coverWidth =
+                std::min(theme.libraryCoverWidth * scale, cardWidth * theme.libraryCoverWidthRatio);
             const float innerHeight = cardHeight - theme.componentPadding * scale;
             ui.BeginFlexContainer(FlexDirection::Column, coverWidth, innerHeight,
                                   theme.componentSpacing * theme.libraryCoverGapFactor, 0.0F,
@@ -73,22 +133,11 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
             ui.BeginFlexContainer(FlexDirection::Column, 0.0F, innerHeight,
                                   theme.componentSpacing * theme.libraryTextGapFactor, 0.0F,
                                   {0, 0, 0, 0}, 0.0F, 1.0F);
-            ui.Text(strings.Text(game.titleKey),
-                    theme.libraryGameTitleWidth * scale, theme.libraryGameTitleTextScale * textScale,
-                    theme.text);
-            ui.Text(strings.Text(game.genreKey), theme.libraryPlatformWidth * scale,
-                    theme.libraryPlatformTextScale * textScale,
-                    theme.mutedText);
-            memory::String gameInfo(strings.Text("screen.platform"));
-            gameInfo.append("  /  ");
-            char yearBuffer[std::numeric_limits<int>::digits10 + 2]{};
-            const auto yearResult = std::to_chars(yearBuffer, yearBuffer + sizeof(yearBuffer),
-                                                  game.releaseYear);
-            if (yearResult.ec == std::errc{})
-            {
-                gameInfo.append(yearBuffer, yearResult.ptr);
-            }
-            ui.Text(gameInfo, theme.libraryPlatformWidth * scale,
+            ui.Text(game.title, theme.libraryGameTitleWidth * scale,
+                    theme.libraryGameTitleTextScale * textScale, theme.text);
+            ui.Text(strings.Text("screen.rom"), theme.libraryPlatformWidth * scale,
+                    theme.libraryPlatformTextScale * textScale, theme.mutedText);
+            ui.Text(strings.Text("screen.platform"), theme.libraryPlatformWidth * scale,
                     theme.libraryPlatformTextScale * textScale, theme.mutedText);
             const auto label = strings.Text(isSelected ? "button.play" : "button.select");
             if (components::PrimaryButton(ui, label, theme))
@@ -104,9 +153,9 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     ui.EndContainer();
 
     const memory::String footer =
-        (launchRequested
+        (launchRequested && !games.empty()
              ? memory::String(strings.Text("screen.selected")) + ": " +
-                   memory::String(strings.Text(games[static_cast<std::size_t>(selected)].titleKey))
+                   memory::String(games[static_cast<std::size_t>(selected)].title)
              : memory::String(strings.Text("screen.footer"))) +
         "   " + memory::String(strings.Text("app.version")) + " " + memory::String(appVersion);
     ui.Text(footer, theme.libraryFooterWidth * scale, textScale, theme.mutedText);

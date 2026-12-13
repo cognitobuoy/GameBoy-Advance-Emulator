@@ -2,8 +2,8 @@
 
 #include "Environment.hpp"
 
-#include <cmath>
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -122,8 +122,8 @@ void ValidateConfig(const AppConfig& config)
         throw std::runtime_error(("Cannot save an invalid locale: " + config.locale).c_str());
     }
     const auto& theme = config.uiTheme;
-    const float values[]{theme.componentScale,   theme.textScale,    theme.componentSpacing,
-                         theme.componentPadding, theme.margin,       theme.radius,
+    const float values[]{theme.componentScale,   theme.textScale,     theme.componentSpacing,
+                         theme.componentPadding, theme.margin,        theme.radius,
                          theme.borderWidth,      theme.controlHeight, theme.buttonRadius,
                          theme.hoverBrightness};
     for (const float value : values)
@@ -162,7 +162,8 @@ std::optional<memory::String> ExplicitConfigPath(int argc, const char* const arg
         {
             if (index + 1 >= argc || argv[index + 1][0] == '\0')
             {
-                throw std::runtime_error((memory::String(argument) + " requires a file path").c_str());
+                throw std::runtime_error(
+                    (memory::String(argument) + " requires a file path").c_str());
             }
             if (path.has_value())
             {
@@ -283,6 +284,10 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
                                          std::to_string(lineNumber));
             }
         }
+        else if (key == "rom_directory")
+        {
+            config.romDirectory = value;
+        }
         else if (key == "color_theme")
         {
             SetColorTheme(theme, ParseColorTheme(value, lineNumber));
@@ -375,6 +380,7 @@ void SaveConfig(std::string_view path, const AppConfig& config)
     file << "# Game Boy Advance Emulator configuration\n"
          << std::setprecision(std::numeric_limits<float>::max_digits10)
          << "locale = " << config.locale << "\n"
+         << "rom_directory = " << config.romDirectory << "\n"
          << "vsync = " << (config.verticalSync ? "on" : "off") << "\n"
          << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n"
          << "component_scale = " << theme.componentScale << "\n"

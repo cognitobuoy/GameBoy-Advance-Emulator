@@ -11,6 +11,7 @@ struct AppConfig
 {
     UITheme uiTheme{defaultUITheme};
     memory::String locale{"en"};
+    memory::String romDirectory{"roms"};
     bool verticalSync{true};
 };
 
@@ -26,8 +27,10 @@ void SaveConfig(std::string_view path, const AppConfig& config);
 void SetColorTheme(UITheme& theme, UIColorTheme colorTheme);
 [[nodiscard]] memory::String UserConfigDirectory();
 [[nodiscard]] memory::String ResolveConfigFilePath(int argc, const char* const argv[],
-                                  std::string_view configDirectory);
+                                                   std::string_view configDirectory);
 [[nodiscard]] LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[],
-                                std::string_view configDirectory, AppConfig base = {});
-[[nodiscard]] LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[], AppConfig base = {});
+                                              std::string_view configDirectory,
+                                              AppConfig base = {});
+[[nodiscard]] LoadedConfig LoadConfigFromArgs(int argc, const char* const argv[],
+                                              AppConfig base = {});
 } // namespace gba

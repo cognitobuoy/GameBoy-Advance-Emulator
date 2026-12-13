@@ -1,10 +1,13 @@
 # Spanish strings. Accents are omitted for compatibility with the current bitmap font.
 window.title=Emulador de Game Boy Advance - Biblioteca
 screen.heading=GAME BOY ADVANCE
-screen.subtitle=JUEGOS DE MUESTRA / ELIGE UNO
+screen.subtitle=TU BIBLIOTECA / ROMS DE GBA
 screen.platform=GAME BOY ADVANCE
-screen.footer=FLECHAS MUEVEN   ENTER ELIGE   ESC SALE
+screen.footer=FLECHAS MUEVEN   ENTER JUEGA   R ACTUALIZA   ESC SALE
 screen.selected=JUEGO SELECCIONADO
+screen.no_games=AGREGA ARCHIVOS .GBA O .AGB A ROMS Y PULSA R
+screen.rom=ROM DE GAME BOY ADVANCE
+screen.playing_footer=ESC  VOLVER A BIBLIOTECA
 nav.settings=AJUSTES
 nav.library=VOLVER A JUEGOS
 settings.heading=AJUSTES

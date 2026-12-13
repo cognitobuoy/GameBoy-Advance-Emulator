@@ -1,10 +1,13 @@
 # Game library strings. Keep labels compatible with the built-in ASCII bitmap font.
 window.title=Game Boy Advance Emulator - Library
 screen.heading=GAME BOY ADVANCE
-screen.subtitle=GAME LIBRARY / SAMPLE TITLES
+screen.subtitle=YOUR GAME LIBRARY / GBA ROMS
 screen.platform=GAME BOY ADVANCE
-screen.footer=ARROWS NAVIGATE   ENTER SELECTS   ESC QUITS
+screen.footer=ARROWS NAVIGATE   ENTER PLAY   R RESCAN   ESC QUITS
 screen.selected=SELECTED GAME
+screen.no_games=ADD .GBA OR .AGB FILES TO YOUR ROM FOLDER, THEN PRESS R
+screen.rom=GAME BOY ADVANCE ROM
+screen.playing_footer=ESC  BACK TO LIBRARY
 nav.settings=SETTINGS
 nav.library=BACK TO LIBRARY
 settings.heading=SETTINGS

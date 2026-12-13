@@ -25,8 +25,8 @@ GLuint MakeShader(GLenum type, const char* source)
         std::array<char, 1024> log{};
         glGetShaderInfoLog(shader, static_cast<GLsizei>(log.size()), nullptr, log.data());
         glDeleteShader(shader);
-        throw std::runtime_error((memory::String("2D shader compilation failed: ") + log.data())
-                                     .c_str());
+        throw std::runtime_error(
+            (memory::String("2D shader compilation failed: ") + log.data()).c_str());
     }
     return shader;
 }
@@ -737,6 +737,23 @@ GLuint Renderer2D::LoadImage(std::string_view path)
                  pixels.data());
     ownedTextures_.push_back(texture);
     return texture;
+}
+
+GLuint Renderer2D::CreateImage(int width, int height, const void* pixels)
+{
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    SetTextureParameters();
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
+    ownedTextures_.push_back(texture);
+    return texture;
+}
+
+void Renderer2D::UpdateImage(GLuint image, int width, int height, const void* pixels)
+{
+    glBindTexture(GL_TEXTURE_2D, image);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, pixels);
 }
 
 void Renderer2D::DrawImage(GLuint image, float x, float y, float width, float height)

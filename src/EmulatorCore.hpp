@@ -37,6 +37,7 @@ class EmulatorCore
     EmulatorCore& operator=(const EmulatorCore&) = delete;
 
     [[nodiscard]] bool Load(std::string_view path, std::string_view saveDirectory = {});
+    [[nodiscard]] bool Unload();
     void FlushSave();
     void RunFrame();
     void RunInstructions(std::uint32_t instructionCount);

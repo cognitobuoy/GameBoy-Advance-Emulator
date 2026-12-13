@@ -275,12 +275,15 @@ struct ShiftedOperand
 
 EmulatorCore::~EmulatorCore()
 {
-    FlushSave();
+    [[maybe_unused]] const bool unloaded = Unload();
 }
 
 bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
 {
-    FlushSave();
+    if (!Unload())
+    {
+        return false;
+    }
     const std::string nativePath(path);
     std::ifstream file(nativePath, std::ios::binary | std::ios::ate);
     if (!file)
@@ -305,7 +308,7 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
 #if defined(GBA_EMULATOR_DEVELOPMENT) && !defined(NDEBUG)
         GBA_LOG_DEBUG("ROM load failed: '%s' is empty or could not be read", nativePath.c_str());
 #endif
-        rom_.clear();
+        [[maybe_unused]] const bool unloaded = Unload();
         return false;
     }
     const std::string_view romText(reinterpret_cast<const char*>(rom_.data()), rom_.size());
@@ -393,6 +396,61 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     unimplementedInstructionAddress_ = 0U;
     unimplementedInstruction_ = 0U;
     loaded_ = true;
+    return true;
+}
+
+bool EmulatorCore::Unload()
+{
+    FlushSave();
+    if (saveDirty_)
+    {
+        return false;
+    }
+    memory::Vector<std::uint8_t>().swap(rom_);
+    memory::Vector<std::uint32_t>().swap(pixels_);
+    memory::Vector<std::int16_t>().swap(audioSamples_);
+    memory::Vector<std::uint8_t>().swap(ewram_);
+    memory::Vector<std::uint8_t>().swap(iwram_);
+    memory::Vector<std::uint8_t>().swap(vram_);
+    memory::Vector<std::uint8_t>().swap(palette_);
+    memory::Vector<std::uint8_t>().swap(oam_);
+    memory::Vector<std::uint8_t>().swap(io_);
+    memory::Vector<std::uint8_t>().swap(saveData_);
+    memory::Vector<std::uint8_t>().swap(eepromCommand_);
+    memory::Vector<std::uint8_t>().swap(eepromReadBits_);
+    savePath_.clear();
+    saveType_ = saveTypeNone;
+    flashCommandState_ = 0U;
+    flashCommand_ = 0U;
+    flashBank_ = 0U;
+    eepromAddressBits_ = 6U;
+    eepromReadPosition_ = 0U;
+    saveDirty_ = false;
+    soundPhase_.fill(0.0);
+    soundFifoRead_.fill(0U);
+    soundFifoWrite_.fill(0U);
+    soundFifoCount_.fill(0U);
+    directSoundPhase_.fill(0.0);
+    soundChannelEnabled_.fill(false);
+    noiseLfsr_ = 0x7FFFU;
+    audioSampleRemainder_ = 0U;
+    std::fill(std::begin(registers_), std::end(registers_), 0U);
+    userStackPointer_ = 0U;
+    userLinkRegister_ = 0U;
+    irqStackPointer_ = 0U;
+    irqLinkRegister_ = 0U;
+    spsrIrq_ = 0U;
+    displayControl_ = 0U;
+    keyInput_ = 0x03FFU;
+    videoCycles_ = 0U;
+    cpsr_ = 0x1FU;
+    waitingForFrame_ = false;
+    runningInterruptHandler_ = false;
+    loggedUnimplementedInstruction_ = false;
+    instructionsExecuted_ = 0U;
+    unimplementedInstructionAddress_ = 0U;
+    unimplementedInstruction_ = 0U;
+    loaded_ = false;
     return true;
 }
 

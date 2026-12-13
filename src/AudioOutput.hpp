@@ -16,6 +16,7 @@ class AudioOutput
     AudioOutput& operator=(const AudioOutput&) = delete;
 
     void Submit(std::span<const std::int16_t> interleavedStereoSamples);
+    void Stop();
 
   private:
     struct Impl;

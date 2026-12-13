@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 
 #if defined(_WIN32)
@@ -68,17 +69,40 @@ struct AudioOutput::Impl
         {
             return;
         }
-        waveOutReset(device);
+        const auto resetResult = waveOutReset(device);
+        if (resetResult != MMSYSERR_NOERROR)
+        {
+            GBA_LOG_WARNING("Could not reset the Windows audio output device: %u",
+                            static_cast<unsigned>(resetResult));
+            return;
+        }
         for (auto& buffer : buffers)
         {
             if (buffer.prepared)
             {
-                waveOutUnprepareHeader(device, &buffer.header, sizeof(WAVEHDR));
-                buffer.prepared = false;
+                const auto unprepareResult =
+                    waveOutUnprepareHeader(device, &buffer.header, sizeof(WAVEHDR));
+                if (unprepareResult == MMSYSERR_NOERROR)
+                {
+                    buffer.prepared = false;
+                }
+                else
+                {
+                    GBA_LOG_WARNING("Could not release a Windows audio buffer: %u",
+                                    static_cast<unsigned>(unprepareResult));
+                }
             }
         }
-        waveOutClose(device);
-        device = nullptr;
+        const auto closeResult = waveOutClose(device);
+        if (closeResult == MMSYSERR_NOERROR)
+        {
+            device = nullptr;
+        }
+        else
+        {
+            GBA_LOG_WARNING("Could not close the Windows audio output device: %u",
+                            static_cast<unsigned>(closeResult));
+        }
     }
 
     ~Impl()
@@ -107,8 +131,18 @@ struct AudioOutput::Impl
     {
         if (device != nullptr)
         {
-            snd_pcm_drain(device);
-            snd_pcm_close(device);
+            const auto drainResult = snd_pcm_drain(device);
+            if (drainResult < 0)
+            {
+                GBA_LOG_WARNING("Could not drain the ALSA audio output device: %s",
+                                snd_strerror(drainResult));
+            }
+            const auto closeResult = snd_pcm_close(device);
+            if (closeResult < 0)
+            {
+                GBA_LOG_WARNING("Could not close the ALSA audio output device: %s",
+                                snd_strerror(closeResult));
+            }
         }
     }
 #else
@@ -142,12 +176,23 @@ void AudioOutput::Submit(std::span<const std::int16_t> interleavedStereoSamples)
         {
             continue;
         }
-        const auto sampleCount = std::min(interleavedStereoSamples.size(), buffer.samples.size());
+        const auto sampleCount =
+            std::min(interleavedStereoSamples.size(), buffer.samples.size()) & ~std::size_t{1U};
+        if (sampleCount == 0U)
+        {
+            return;
+        }
         std::copy_n(interleavedStereoSamples.begin(), sampleCount, buffer.samples.begin());
         buffer.header.dwBufferLength = static_cast<DWORD>(sampleCount * sizeof(std::int16_t));
-        if (waveOutWrite(impl_->device, &buffer.header, sizeof(WAVEHDR)) == MMSYSERR_NOERROR)
+        const auto writeResult = waveOutWrite(impl_->device, &buffer.header, sizeof(WAVEHDR));
+        if (writeResult == MMSYSERR_NOERROR)
         {
             buffer.queued = true;
+        }
+        else
+        {
+            GBA_LOG_WARNING("Could not submit a Windows audio buffer: %u",
+                            static_cast<unsigned>(writeResult));
         }
         return;
     }
@@ -157,18 +202,100 @@ void AudioOutput::Submit(std::span<const std::int16_t> interleavedStereoSamples)
         return;
     }
     const auto frameCount = static_cast<snd_pcm_uframes_t>(interleavedStereoSamples.size() / 2U);
-    auto written = snd_pcm_writei(impl_->device, interleavedStereoSamples.data(), frameCount);
-    if (written < 0)
+    snd_pcm_uframes_t writtenFrames = 0U;
+    while (writtenFrames < frameCount)
     {
-        written = snd_pcm_recover(impl_->device, static_cast<int>(written), 1);
-        if (written >= 0)
+        const auto* samples = interleavedStereoSamples.data() + writtenFrames * 2U;
+        const auto written = snd_pcm_writei(impl_->device, samples, frameCount - writtenFrames);
+        if (written > 0)
         {
-            [[maybe_unused]] const snd_pcm_sframes_t queued =
-                snd_pcm_writei(impl_->device, interleavedStereoSamples.data(), frameCount);
+            writtenFrames += static_cast<snd_pcm_uframes_t>(written);
+            continue;
+        }
+        if (written == -EAGAIN)
+        {
+            const auto waitResult = snd_pcm_wait(impl_->device, -1);
+            if (waitResult > 0)
+            {
+                continue;
+            }
+            if (waitResult == 0)
+            {
+                continue;
+            }
+            const auto recoveryResult = snd_pcm_recover(impl_->device, waitResult, 1);
+            if (recoveryResult >= 0)
+            {
+                continue;
+            }
+            GBA_LOG_WARNING("Could not wait for the ALSA audio output device: %s",
+                            snd_strerror(recoveryResult));
+            return;
+        }
+        if (written == 0)
+        {
+            const auto waitResult = snd_pcm_wait(impl_->device, -1);
+            if (waitResult >= 0)
+            {
+                continue;
+            }
+            const auto recoveryResult = snd_pcm_recover(impl_->device, waitResult, 1);
+            if (recoveryResult >= 0)
+            {
+                continue;
+            }
+            GBA_LOG_WARNING("Could not wait for the ALSA audio output device: %s",
+                            snd_strerror(recoveryResult));
+            return;
+        }
+        const auto recoveryResult = snd_pcm_recover(impl_->device, static_cast<int>(written), 1);
+        if (recoveryResult < 0)
+        {
+            GBA_LOG_WARNING("Could not recover the ALSA audio output device: %s",
+                            snd_strerror(recoveryResult));
+            return;
         }
     }
 #else
     static_cast<void>(interleavedStereoSamples);
+#endif
+}
+
+void AudioOutput::Stop()
+{
+#if defined(_WIN32)
+    if (impl_->device != nullptr)
+    {
+        const auto resetResult = waveOutReset(impl_->device);
+        if (resetResult == MMSYSERR_NOERROR)
+        {
+            for (auto& buffer : impl_->buffers)
+            {
+                buffer.queued = false;
+            }
+        }
+        else
+        {
+            GBA_LOG_WARNING("Could not stop the Windows audio output device: %u",
+                            static_cast<unsigned>(resetResult));
+        }
+    }
+#elif defined(GBA_AUDIO_ALSA)
+    if (impl_->device != nullptr)
+    {
+        const auto dropResult = snd_pcm_drop(impl_->device);
+        if (dropResult < 0)
+        {
+            GBA_LOG_WARNING("Could not stop the ALSA audio output device: %s",
+                            snd_strerror(dropResult));
+        }
+        const auto prepareResult = snd_pcm_prepare(impl_->device);
+        if (prepareResult < 0)
+        {
+            GBA_LOG_WARNING("Could not prepare the ALSA audio output device: %s",
+                            snd_strerror(prepareResult));
+        }
+    }
 #endif
 }
 } // namespace gba

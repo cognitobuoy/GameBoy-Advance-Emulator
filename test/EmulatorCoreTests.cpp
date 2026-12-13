@@ -1042,6 +1042,8 @@ TEST_CASE("SRAM cartridge saves persist across emulator reloads")
         gba::EmulatorCore emulator;
         REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
         emulator.RunFrame();
+        REQUIRE(emulator.Unload());
+        REQUIRE(emulator.Pixels().empty());
     }
     REQUIRE(std::filesystem::exists(saveDirectory / "gba-emulator-sram-persistence.sav"));
 
@@ -1060,6 +1062,39 @@ TEST_CASE("SRAM cartridge saves persist across emulator reloads")
     emulator.RunFrame();
     REQUIRE(emulator.Pixels().front() == ExpandedColor(0x5AU));
     std::filesystem::remove_all(saveDirectory);
+}
+
+TEST_CASE("Failed save writes prevent unloading the cartridge")
+{
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, 0x0E000000U);
+    builder.LoadLiteral(1U, 0x5AU);
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.EmitSelfBranch();
+    builder.WriteText(0x200U, "SRAM_V");
+    const TemporaryRom rom(builder, "gba-emulator-sram-unload-failure.gba");
+    const auto savePath = std::filesystem::temp_directory_path() / "gba-emulator-save-path-blocker";
+    std::filesystem::remove(savePath);
+    {
+        std::ofstream blocker(savePath);
+        REQUIRE(blocker.good());
+    }
+
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), savePath.string()));
+    emulator.RunFrame();
+    REQUIRE_FALSE(emulator.Unload());
+    REQUIRE_FALSE(emulator.Load(rom.Path().string(), savePath.string()));
+    REQUIRE_FALSE(emulator.Pixels().empty());
+    const auto instructionsBeforeResume = emulator.Diagnostics().instructionsExecuted;
+    emulator.RunInstructions(1U);
+    REQUIRE(emulator.Diagnostics().instructionsExecuted == instructionsBeforeResume + 1U);
+
+    std::filesystem::remove(savePath);
+    REQUIRE(emulator.Unload());
+    REQUIRE(emulator.Pixels().empty());
+    REQUIRE(std::filesystem::exists(savePath / "gba-emulator-sram-unload-failure.sav"));
+    std::filesystem::remove_all(savePath);
 }
 
 TEST_CASE("Flash cartridge command sequence programs readable persistent data")
@@ -1257,4 +1292,24 @@ TEST_CASE("Repeating timed DMA feeds Direct Sound FIFO output")
                         [](std::int16_t sample) { return sample < 0; }));
     REQUIRE(std::any_of(samples.begin(), samples.end(),
                         [](std::int16_t sample) { return sample > 0; }));
+}
+
+TEST_CASE("Unloading a cartridge releases its memory and stops execution")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(1U, 0x7FFFU);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-unload.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE_FALSE(emulator.Pixels().empty());
+
+    REQUIRE(emulator.Unload());
+    REQUIRE(emulator.Pixels().empty());
+    REQUIRE(emulator.AudioSamples().empty());
+    emulator.RunInstructions(1U);
+    REQUIRE(emulator.Diagnostics().instructionsExecuted == 0U);
 }

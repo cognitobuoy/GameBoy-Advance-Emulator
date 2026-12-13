@@ -123,9 +123,13 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
         }
         if (key == KeyCode::Escape && action == KeyAction::Press)
         {
-            page_ = Page::Library;
             gameKeys_ = 0;
             emulator_.SetKeys(gameKeys_);
+            if (emulator_.Unload())
+            {
+                audioOutput_.Stop();
+                page_ = Page::Library;
+            }
         }
         return;
     }
@@ -269,6 +273,8 @@ bool EmulatorApp::StartSelectedGame()
     {
         return false;
     }
+    gameKeys_ = 0U;
+    emulator_.SetKeys(gameKeys_);
     GBA_LOG_INFO("Started GBA ROM: %s", games_[static_cast<std::size_t>(selected_)].title.c_str());
     if (gameFrameTexture_ == 0)
     {
@@ -282,7 +288,6 @@ bool EmulatorApp::StartSelectedGame()
                               static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
     }
     page_ = Page::Playing;
-    gameKeys_ = 0;
     lastEmulatorFrame_ = {};
     return true;
 }

@@ -2,11 +2,13 @@
 
 #include <string_view>
 
-namespace gba {
+namespace gba
+{
 class UI;
 struct UITheme;
 
-namespace components {
-bool PrimaryButton(UI& ui, std::string_view label, float height, const UITheme& theme);
+namespace components
+{
+bool PrimaryButton(UI& ui, std::string_view label, const UITheme& theme);
 } // namespace components
 } // namespace gba

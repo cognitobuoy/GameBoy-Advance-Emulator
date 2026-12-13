@@ -2,11 +2,13 @@
 
 #include <string_view>
 
-namespace gba {
+namespace gba
+{
 class UI;
 struct UITheme;
 
-namespace components {
+namespace components
+{
 void SectionLabel(UI& ui, std::string_view label, float scale, const UITheme& theme);
 } // namespace components
 } // namespace gba

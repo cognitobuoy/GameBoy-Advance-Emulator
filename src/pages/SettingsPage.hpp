@@ -8,9 +8,10 @@
 #include <string>
 #include <string_view>
 
-namespace gba::pages {
+namespace gba::pages
+{
 PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
-                            const std::string& configPath, const std::string& localeDirectory,
-                            std::string_view appVersion, float scale, bool& themeDropdownOpen,
-                            bool& localeDropdownOpen);
+                            const memory::String& configPath, const memory::String& localeDirectory,
+                            std::string_view appVersion, float scale, const UITheme& theme,
+                            bool& themeDropdownOpen, bool& localeDropdownOpen);
 }

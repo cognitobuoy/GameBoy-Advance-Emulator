@@ -8,7 +8,8 @@
 #include <array>
 #include <string_view>
 
-namespace gba::pages {
+namespace gba::pages
+{
 PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& theme, float width,
                            float height, float scale, GLuint badge,
                            const std::array<const char*, 6>& gameKeys, int& selected,

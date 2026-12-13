@@ -13,7 +13,7 @@ if(GBA_EMULATOR_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(Catch2WithMain PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
 endif()
 
-set(TEST_SOURCES TestMain.cpp ../src/Config.cpp)
+set(TEST_SOURCES TestMain.cpp ../src/Config.cpp ../src/MemoryArena.cpp)
 add_executable(${TEST_TARGET} ${TEST_SOURCES})
 set_target_properties(${TEST_TARGET} PROPERTIES OUTPUT_NAME project-tests)
 target_link_libraries(${TEST_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET} ${GLAD_OPENGL_TARGET})

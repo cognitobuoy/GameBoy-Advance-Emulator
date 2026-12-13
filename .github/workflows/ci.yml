@@ -70,8 +70,12 @@ jobs:
           -DGBA_EMULATOR_SANITIZERS=OFF
           -DBUILD_TESTING=ON
 
+      - name: Get system CPU count
+        id: cpu-count
+        run: python -c "import os; count = os.cpu_count() or 1; print(f'count={count}'); open(os.environ['GITHUB_OUTPUT'], 'a').write(f'count={count}\n')"
+
       - name: Build
-        run: cmake --build build/ci --parallel
+        run: cmake --build build/ci --parallel ${{ steps.cpu-count.outputs.count }}
 
       - name: Run clang-tidy checks
         if: runner.os == 'Linux'

@@ -2,7 +2,6 @@
 
 #include "MemoryArena.hpp"
 
-#include <cstdlib>
 #include <optional>
 #include <stdexcept>
 

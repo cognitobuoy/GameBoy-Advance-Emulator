@@ -246,6 +246,15 @@ if(GBA_EMULATOR_BUILD_EXAMPLES)
   target_compile_definitions(${UI_DEMO_TARGET} PRIVATE
     GBA_UI_DEMO_LOCALE_DIR="${UI_DEMO_LOCALE_DIR}"
   )
+
+  add_executable(EmulatorRomDemo
+    examples/EmulatorRomDemo.cpp
+    src/EmulatorCore.cpp
+    src/Logger.cpp
+    src/MemoryArena.cpp
+  )
+  target_include_directories(EmulatorRomDemo PRIVATE ${PROJECT_INCLUDE_DIR})
+  target_link_libraries(EmulatorRomDemo PRIVATE ${PROJECT_OPTIONS_TARGET})
 endif()
 
 if(LINUX_APP_ICON_PNG_PATH)

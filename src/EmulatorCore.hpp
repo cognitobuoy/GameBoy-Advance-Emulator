@@ -2,12 +2,26 @@
 
 #include "MemoryArena.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <string_view>
 
 namespace gba
 {
+struct EmulatorCoreDiagnostics
+{
+    std::uint32_t programCounter{0};
+    std::uint32_t cpsr{0};
+    std::uint32_t displayControl{0};
+    std::array<std::uint32_t, 5> generalRegisters{};
+    std::uint64_t instructionsExecuted{0};
+    std::uint32_t unimplementedInstructionAddress{0};
+    std::uint32_t unimplementedInstruction{0};
+    bool waitingForFrame{false};
+    bool hasUnimplementedInstruction{false};
+};
+
 class EmulatorCore
 {
   public:
@@ -21,10 +35,12 @@ class EmulatorCore
 
     [[nodiscard]] bool Load(std::string_view path);
     void RunFrame();
+    void RunInstructions(std::uint32_t instructionCount);
     void SetKeys(std::uint32_t keys);
     [[nodiscard]] const memory::Vector<std::uint32_t>& Pixels() const;
     [[nodiscard]] unsigned Width() const;
     [[nodiscard]] unsigned Height() const;
+    [[nodiscard]] EmulatorCoreDiagnostics Diagnostics() const;
 
   private:
     [[nodiscard]] std::uint8_t Read8(std::uint32_t address) const;
@@ -35,6 +51,10 @@ class EmulatorCore
     void Write32(std::uint32_t address, std::uint32_t value);
     void StepArm();
     void StepThumb();
+    void AdvanceVideoClock();
+    void ServiceVBlankInterrupt();
+    void SwitchProcessorMode(std::uint32_t cpsr);
+    [[nodiscard]] bool VBlankInterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
     void TriggerDma(std::uint32_t channel);
@@ -50,11 +70,21 @@ class EmulatorCore
     memory::Vector<std::uint8_t> oam_;
     memory::Vector<std::uint8_t> io_;
     std::uint32_t registers_[16]{};
+    std::uint32_t userStackPointer_{0};
+    std::uint32_t userLinkRegister_{0};
+    std::uint32_t irqStackPointer_{0};
+    std::uint32_t irqLinkRegister_{0};
+    std::uint32_t spsrIrq_{0};
     std::uint16_t displayControl_{0};
     std::uint16_t keyInput_{0x03FF};
+    std::uint64_t videoCycles_{0};
     std::uint32_t cpsr_{0x1F};
     bool waitingForFrame_{false};
+    bool runningInterruptHandler_{false};
     bool loggedUnimplementedInstruction_{false};
+    std::uint64_t instructionsExecuted_{0};
+    std::uint32_t unimplementedInstructionAddress_{0};
+    std::uint32_t unimplementedInstruction_{0};
     bool loaded_{false};
 };
 } // namespace gba

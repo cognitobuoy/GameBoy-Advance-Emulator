@@ -16,11 +16,20 @@ endif()
 set(TEST_SOURCES
   TestMain.cpp
   EmulatorCoreTests.cpp
+  EmulatorRomIntegrationTests.cpp
   ../src/Config.cpp
   ../src/EmulatorCore.cpp
   ../src/Logger.cpp
   ../src/MemoryArena.cpp
 )
+
+set(TEST_ROM_DIR "${CMAKE_CURRENT_BINARY_DIR}/roms")
+file(MAKE_DIRECTORY "${TEST_ROM_DIR}")
+foreach(TEST_ROM disabled-bg-semitrans-blend.gba keyirq.gba obj-2d-wrap.gba)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/roms/${TEST_ROM}"
+                 "${TEST_ROM_DIR}/${TEST_ROM}" COPYONLY)
+endforeach()
+
 add_executable(${TEST_TARGET} ${TEST_SOURCES})
 set_target_properties(${TEST_TARGET} PROPERTIES OUTPUT_NAME project-tests)
 target_link_libraries(${TEST_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET} ${GLAD_OPENGL_TARGET})
@@ -33,6 +42,7 @@ target_link_libraries(${TEST_TARGET} PRIVATE Catch2::Catch2WithMain)
 target_include_directories(${TEST_TARGET} SYSTEM PRIVATE ${Catch2_SOURCE_DIR}/src)
 target_include_directories(${TEST_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_compile_definitions(${TEST_TARGET} PRIVATE GBA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_compile_definitions(${TEST_TARGET} PRIVATE GBA_TEST_ROM_DIR="${TEST_ROM_DIR}")
 # Clang diagnoses Catch2's __COUNTER__ macro as a C2y extension. The project
 # options target adds -Werror, so make this exception a later option.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")

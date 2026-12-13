@@ -636,6 +636,22 @@ TEST_CASE("Thumb arithmetic, multiply, conditional branch, and ARM interworking 
     REQUIRE(pixels.front() == ExpandedColor(45));
 }
 
+TEST_CASE("Thumb three-register subtraction uses the encoded source and destination fields")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(ArmRomBuilder::MovImmediate(1, 13));
+    builder.Emit(ArmRomBuilder::MovImmediate(2, 5));
+    builder.LoadLiteral(7, 0x08000041U);
+    builder.Emit(0xE12FFF17U);          // BX r7 enters Thumb at offset 0x40.
+    builder.WriteThumb(0x40U, 0x1A8BU); // SUBS r3, r1, r2 -> 8.
+    builder.WriteThumb(0x42U, 0x8003U); // STRH r3, [r0].
+    builder.WriteThumb(0x44U, 0xE7FEU); // B to self.
+
+    const auto pixels = RunRom(builder, "gba-emulator-thumb-register-subtract.gba");
+    REQUIRE(pixels.front() == ExpandedColor(8));
+}
+
 TEST_CASE("Thumb high-register moves and stack push/pop preserve values")
 {
     ArmRomBuilder builder;
@@ -883,4 +899,100 @@ TEST_CASE("Thumb stack adjustment and SP-relative address generation produce val
 
     const auto pixels = RunRom(builder, "gba-emulator-thumb-stack-pointer.gba");
     REQUIRE(pixels.front() == ExpandedColor(0x7EFCU));
+}
+
+TEST_CASE("ARM CMN updates flags without writing its destination register")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(1, videoRamAddress);
+    builder.LoadLiteral(3, 0xFFFFFFFFU);
+    builder.Emit(0xE3730001U); // CMN r3, #1 -> Z=1 and C=1.
+    builder.Emit(0x13A0001FU); // MOVNE r0, #31; must be skipped.
+    builder.Emit(0x03A00007U); // MOVEQ r0, #7; must execute.
+    builder.Emit(ArmRomBuilder::Strh(0, 1));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-cmn.gba");
+    REQUIRE(pixels.front() == ExpandedColor(7U));
+}
+
+TEST_CASE("VCOUNT advances through visible scanlines and reaches VBlank")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, 0x04000006U);
+    builder.LoadLiteral(1, videoRamAddress);
+    builder.Emit(0xE1D020B0U); // LDRH r2, [r0] -> VCOUNT.
+    builder.Emit(0xE35200A0U); // CMP r2, #160.
+    builder.Emit(0x1AFFFFFCU); // BNE back to the VCOUNT read.
+    builder.Emit(ArmRomBuilder::Strh(2, 1)); // Preserve the first VBlank line in VRAM.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-vcount.gba");
+    REQUIRE(pixels.front() == ExpandedColor(160U));
+}
+
+TEST_CASE("BIOS LZ77 VRAM decompression writes decompressed halfwords")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, 0x08000200U);
+    builder.LoadLiteral(1, videoRamAddress);
+    builder.Emit(0xEF000012U); // SWI LZ77UnCompVram.
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x200U, 0x00000210U); // LZ77 header: two output bytes.
+    builder.WriteWord(0x204U, 0x00123400U); // One literal run: 0x34, 0x12.
+
+    const auto pixels = RunRom(builder, "gba-emulator-lz77-vram.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x1234U));
+}
+
+TEST_CASE("BIOS run-length VRAM decompression repeats the encoded byte")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, 0x08000200U);
+    builder.LoadLiteral(1, videoRamAddress);
+    builder.Emit(0xEF000015U); // SWI RLUnCompVram.
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x200U, 0x000230U); // RLE header: two output bytes.
+    builder.WriteWord(0x204U, 0x00001F80U); // Repeat byte 0x1F at least twice.
+
+    const auto pixels = RunRom(builder, "gba-emulator-rle-vram.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x1F1FU));
+}
+
+TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
+{
+    constexpr std::uint32_t interruptHandlerPointerAddress = 0x03007FFCU;
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, 0x04000200U); // Enable the VBlank interrupt in IE.
+    builder.LoadLiteral(1, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, 0x04000004U); // Enable the VBlank interrupt in DISPSTAT.
+    builder.LoadLiteral(1, 8U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, 0x04000208U); // Enable interrupt delivery in IME.
+    builder.LoadLiteral(1, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, interruptHandlerPointerAddress);
+    builder.LoadLiteral(1, 0x08000100U);
+    builder.Emit(ArmRomBuilder::StrWord(1, 0));
+    builder.Emit(0xEF000002U); // SWI Halt waits for the next interrupt.
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x100U, 0xE3A02001U); // IRQ callback: MOV r2, #1.
+    builder.WriteWord(0x104U, 0xE59F3004U); // LDR r3, [pc, #4] -> VRAM.
+    builder.WriteWord(0x108U, ArmRomBuilder::Strh(2U, 3U)); // Draw from inside the callback.
+    builder.WriteWord(0x10CU, 0xE12FFF1EU); // BX lr.
+    builder.WriteWord(0x110U, videoRamAddress);
+
+    const TemporaryRom rom(builder, "gba-emulator-vblank-irq.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    emulator.RunFrame();
+
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
 }

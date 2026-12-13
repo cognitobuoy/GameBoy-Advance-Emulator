@@ -166,8 +166,6 @@ bool EmulatorApp::StartSelectedGame()
     }
     if (!emulator_.Load(games_[static_cast<std::size_t>(selected_)].path))
     {
-        GBA_LOG_WARNING("Could not load GBA ROM: %s",
-                        games_[static_cast<std::size_t>(selected_)].path.c_str());
         return false;
     }
     GBA_LOG_INFO("Started GBA ROM: %s", games_[static_cast<std::size_t>(selected_)].title.c_str());

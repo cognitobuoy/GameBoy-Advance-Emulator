@@ -65,12 +65,19 @@ Only numeric CMake versions (`major.minor`, optionally followed by patch and twe
 
 ## Testing
 
-The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. Tests cover configuration parsing, path resolution, bundled themes, and synthetic ROM execution for implemented ARM/Thumb CPU operations, memory, immediate DMA, BIOS calls, keypad input, text backgrounds, bitmap modes, and basic objects. They do not create an OpenGL context. Run the suite with:
+The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. Tests cover configuration parsing, path resolution, bundled themes, synthetic ROM execution for implemented ARM/Thumb CPU operations, memory, immediate DMA, BIOS calls, keypad input, text backgrounds, bitmap modes, and basic objects. The suite also runs three bundled ROM-backed startup and graphics checks. They do not create an OpenGL context. Run the suite with:
 
 ```sh
 cmake --preset dev-clang-sanitizers
 cmake --build --preset dev-clang-sanitizers
 ctest --preset dev-clang-sanitizers
+```
+
+With examples enabled, `EmulatorRomDemo` runs a ROM for a chosen number of frames and writes the final image as PPM. It also supports stepping until a requested PC for startup debugging:
+
+```sh
+build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba 120 frame.ppm
+build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba --trace 0800019a 100000
 ```
 
 The test executable target is `ProjectTests`, with output name `project-tests` (`project-tests.exe` on Windows). The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets enable tests and register them with CTest; run the matching `ctest --preset` command after building. Use `UIDemo` for interactive verification of the shared UI layout and component APIs.

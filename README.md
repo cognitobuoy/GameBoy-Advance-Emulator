@@ -79,11 +79,15 @@ The test executable target is `ProjectTests`, with output name `project-tests` (
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on project C++ sources.
 
-Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
+Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and sample cover art from `assets/games/`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
 
 ## Theme screenshots
 
-These screenshots were captured from the running game library with bundled themes.
+These client-area screenshots were captured from the running app at a shared size. The sample game cards use original bundled pixel art.
+
+### Light
+
+![Light game library theme](docs/screenshots/material.png)
 
 ### Catppuccin Mocha
 
@@ -92,6 +96,14 @@ These screenshots were captured from the running game library with bundled theme
 ### Matrix
 
 ![Matrix game library theme](docs/screenshots/matrix.png)
+
+### Nightly Dark
+
+![Nightly Dark game library theme](docs/screenshots/nightly.png)
+
+### Settings
+
+![Settings page with vertical sync option](docs/screenshots/settings.png)
 
 ## Demo screenshots
 
@@ -176,7 +188,7 @@ The application is structured as `EmulatorApp`, making its input and frame rende
 
 ## Settings page
 
-Open Settings from the library screen or press `S`/`F1`. Choose Light, Catppuccin Mocha, Matrix, or Nightly Dark to change the color theme immediately. Choose English or Spanish to change the locale and window title immediately. Escape or Back to Library returns to the game library. These choices currently last for the running session; config-file and command-line defaults are unchanged.
+Open Settings from the library screen or press `S`/`F1`. Choose Light, Catppuccin Mocha, Matrix, or Nightly Dark to change the color theme immediately. Choose English or Spanish to change the locale and window title immediately. Vertical Sync can be enabled or disabled while the app is running. Settings-page changes are saved to the active config file. Escape or Back to Library returns to the game library.
 
 ## Logging and clangd
 

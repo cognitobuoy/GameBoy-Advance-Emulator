@@ -52,6 +52,7 @@ $app = ".\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe"
 & $app --config ".\config\config.conf.example"
 & $app --config ".\config\catppuccin-mocha.conf"
 & $app --config ".\config\matrix.conf"
+& $app --config ".\config\nightly.conf"
 ```
 
 Capture the demos separately:
@@ -63,11 +64,15 @@ Capture the demos separately:
 
 For each window, keep the same display scaling and client-area size, move the pointer away from controls, and use **Win+Shift+S** to open the Windows 11 Snipping Tool. Choose a rectangular snip and capture the application client area only, excluding the title bar, desktop, and taskbar. Open the snip in Snipping Tool, use **Ctrl+S**, and save or overwrite the matching PNG under `docs\screenshots\`:
 
+Capture the Settings page separately by opening the Light library and pressing **S** or **F1** before taking its snip. The settings view should show the vertical sync option.
+
 | Screen | File |
 | --- | --- |
-| Material library | `material.png` |
+| Light library | `material.png` |
 | Catppuccin Mocha library | `catppuccin-mocha.png` |
 | Matrix library | `matrix.png` |
+| Nightly Dark library | `nightly.png` |
+| Settings page | `settings.png` |
 | UI demo | `ui-demo.png` |
 | Renderer 2D demo | `renderer2d-demo.png` |
 

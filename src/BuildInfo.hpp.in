@@ -1,0 +1,7 @@
+#pragma once
+
+#include <string_view>
+
+namespace gba {
+inline constexpr std::string_view applicationVersion{"@PROJECT_VERSION@"};
+} // namespace gba

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Game Boy Advance Library
+Comment=Browse a Game Boy Advance game library
+Exec=@APP_TARGET@
+Icon=gba-emulator
+Terminal=false
+Categories=Game;

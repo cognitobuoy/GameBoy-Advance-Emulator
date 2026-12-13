@@ -1,0 +1,84 @@
+# Repository Guidelines
+
+## Project Structure
+
+This is a desktop OpenGL shell for a Game Boy Advance game library; ROM loading and emulation are not implemented. `src/Main.cpp` handles app startup and configuration, `src/PlatformEntry.cpp` provides the platform entry point, and `src/EmulatorApp.*` owns the main loop, input, and page routing. `src/pages/` contains the library and settings screens. `src/Components/` contains focused reusable widget modules; `src/UI/` contains the layout API and renderer. `Renderer2D` queues indexed quads and flushes on batch/texture capacity, explicit state boundaries, or frame end; rounded rectangles and lines use fragment-shader signed-distance fields, and text uses a generated bitmap glyph atlas. Flush queued geometry before changing graphics state that affects drawing, such as the scissor test. `src/Window.*` implements Win32/WGL on Windows and GLFW elsewhere. `src/Config.*`, `src/Localization.*`, `src/Environment.hpp`, and `src/Logger.*` provide configuration, translations, platform environment access, and logging.
+
+`examples/` contains focused UI and renderer demos. The `UIDemo` executable demonstrates every layout, input, and component feature; the `Renderer2DDemo` executable depends only on `Renderer2D` and exercises its drawing API. `assets/` contains runtime art and optional application icons (`app_icon.ico` for Windows, `app_icon.ppm` for GLFW window icons, and `app_icon.png` for Linux desktop integration); `config/` contains theme presets, and `locales/` contains application and UI-demo catalogs. CMake configures each icon integration only when its matching asset exists. `test/` contains Catch2 tests; `TestMain.cpp` currently covers UI configuration parsing, path resolution, and bundled themes. CMake configuration is in `CMakeLists.txt` and `CMakePresets.json`; generated files belong under `build/`. `.vscode/settings.json` selects the VS Code CMake preset and compile database, `.clangd` configures clangd, and `tools/clangd` is the non-Windows launcher.
+
+## Build and Development
+
+Requirements are CMake 3.24+, a C compiler, a C++20 compiler, OpenGL development libraries, and an OpenGL 4.6 core-capable graphics driver. The Clang presets use Ninja. On non-Windows systems, CMake uses installed GLFW 3.4 or fetches it from GitHub if missing. Windows uses native Win32/WGL and does not discover, fetch, or link GLFW.
+
+- `cmake --preset dev-clang` configures a Clang development build without sanitizers or tests.
+- `cmake --build --preset dev-clang` builds the application and both demos.
+- `cmake --preset dev-clang-sanitizers` configures a Debug build with AddressSanitizer, UndefinedBehaviorSanitizer, and tests enabled.
+- `cmake --build --preset dev-clang-sanitizers` builds that configuration.
+- `ctest --preset dev-clang-sanitizers` runs its CTest suite.
+- `cmake --preset windows-msvc` configures the Windows MSVC build using Visual Studio 2026.
+- `cmake --build --preset windows-msvc` builds the application, demos, and tests.
+- `ctest --preset windows-msvc` runs the Windows test suite.
+- `cmake --preset windows-msvc-release` configures an optimized Windows Release build with tests enabled, examples disabled, and development diagnostics/sanitizers disabled.
+- `cmake --build --preset windows-msvc-release` builds the release application and tests.
+- `ctest --preset windows-msvc-release` runs the release test suite.
+
+Install Visual Studio 2026 with the **Desktop development with C++** workload and a Windows SDK for the `windows-msvc` and `windows-msvc-release` presets. MSVC presets disable sanitizers; the Clang sanitizer preset uses Clang's Windows sanitizer runtime.
+
+Run `build/dev-clang/bin/GameBoyAdvanceEmulator` from a graphical session on non-Windows, or `build\\windows-msvc\\bin\\Debug\\GameBoyAdvanceEmulator.exe` for Windows Debug and `build\\windows-msvc-release\\bin\\Release\\GameBoyAdvanceEmulator.exe` for Windows Release. The `UIDemo` and `Renderer2DDemo` targets are controlled by `GBA_EMULATOR_BUILD_EXAMPLES` (on by default and off in the Release preset). The test target is `ProjectTests`, producing `project-tests` when testing is enabled. Use `--config config/matrix.conf` with the app or UI demo to try a bundled theme and `--locale es` to select Spanish. The renderer demo is intentionally isolated from UI configuration and localization. The Settings page changes themes and locale while running and saves them to the user config. On Linux, `glxgears -info` can report the active GL renderer and version.
+
+The app loads general settings from `--config path/to/config.conf` or `--config=path`. Otherwise, it reads or creates `config.conf` under `$XDG_CONFIG_HOME/gameboy-advance-emulator/`, `$HOME/.config/gameboy-advance-emulator/`, or `%APPDATA%\\gameboy-advance-emulator\\`, as appropriate. Settings-page theme and locale changes are saved immediately. `color_theme` selects the Material, Catppuccin Mocha, or Matrix palette; `component_scale`, `component_spacing`, and `component_padding` tune the layout. Individual surface colors such as canvas and panel are derived from the selected palette. See `config/config.conf.example` for supported keys and formats. The application resolves its badge from the source-tree asset directory configured at CMake time, so keep that directory available when running the executable.
+
+Set `-DGBA_EMULATOR_VERSION=1.2.3` during configuration to embed a numeric version in the application and show it on the Settings page.
+
+## Refreshing screenshots on Windows 11
+
+Build the `windows-msvc` preset from the repository root so all three GUI executables are current:
+
+```powershell
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc
+```
+
+In PowerShell, launch the library once for each bundled theme. Close each window after capturing it before launching the next configuration; passing `--config` avoids changing the user's saved settings:
+
+```powershell
+$app = ".\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe"
+& $app --config ".\config\config.conf.example"
+& $app --config ".\config\catppuccin-mocha.conf"
+& $app --config ".\config\matrix.conf"
+```
+
+Capture the demos separately:
+
+```powershell
+& ".\build\windows-msvc\bin\Debug\UiDemo.exe" --config ".\config\config.conf.example"
+& ".\build\windows-msvc\bin\Debug\Renderer2DDemo.exe"
+```
+
+For each window, keep the same display scaling and client-area size, move the pointer away from controls, and use **Win+Shift+S** to open the Windows 11 Snipping Tool. Choose a rectangular snip and capture the application client area only, excluding the title bar, desktop, and taskbar. Open the snip in Snipping Tool, use **Ctrl+S**, and save or overwrite the matching PNG under `docs\screenshots\`:
+
+| Screen | File |
+| --- | --- |
+| Material library | `material.png` |
+| Catppuccin Mocha library | `catppuccin-mocha.png` |
+| Matrix library | `matrix.png` |
+| UI demo | `ui-demo.png` |
+| Renderer 2D demo | `renderer2d-demo.png` |
+
+Keep the existing filenames so the README image links continue to work. Review each saved PNG at its native size to confirm it shows the intended screen, theme, and full client area before finishing.
+
+## Coding Style
+
+Use C++20 and follow the repository `.clang-format` file. Put project declarations in the `gba` root namespace, using focused namespaces such as `gba::components`, `gba::pages`, and `gba::detail` where appropriate. Keep application entry points and platform-required names in the global namespace.
+
+Name source and header files, types, methods, and free functions in PascalCase (for example, `Renderer2D.hpp`, `EmulatorApp`, and `DrawLibraryPage`). Preserve the `UI` acronym in identifiers and filenames (for example, `UI.hpp` and `UITheme`). Use lowerCamelCase for variables and parameters (for example, `scrollOffset`, `ui`, and `uiTheme`); private fields may retain the trailing underscore convention (for example, `baseTheme_`).
+
+Prefix project-owned preprocessor macros and compile definitions with `GBA_` (for example, `GBA_LOG_INFO`, `GBA_APP_ENTRY_POINT`, and `GBA_SOURCE_DIR`); do not introduce new `TOY_` names. Indent with two spaces and keep braces on the same line for functions and control blocks. Keep compiler warnings enabled: the CMake project treats warnings as errors. Preserve required language and platform entry-point names such as `main`, `wWinMain`, and third-party API names.
+
+## Testing
+
+Tests use Catch2 and CTest and are defined under `test/`. The `ProjectTests` CMake target produces the `project-tests` executable. The `dev-clang` preset has `BUILD_TESTING` disabled; use `dev-clang-sanitizers` for the sanitizer-enabled suite or `windows-msvc` for the MSVC suite. Run `ctest --preset dev-clang-sanitizers` or `ctest --preset windows-msvc` after building. The current unit tests do not create an OpenGL context; use `UIDemo` for interactive UI/component verification and `Renderer2DDemo` for renderer-only verification in a graphical session. Add or update focused tests for behavior changes and run the matching CTest preset.
+
+## Commits and Pull Requests
+
+There is no accessible Git commit history in this checkout, so no established commit convention can be confirmed. Use a short, imperative subject (for example, `Lower requested OpenGL context`). Pull requests should explain the user-visible change, note the build/test commands run, and link any related issue. Include a screenshot when changing rendered output.

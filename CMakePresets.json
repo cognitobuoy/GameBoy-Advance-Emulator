@@ -1,0 +1,120 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "dev-clang-sanitizers",
+      "displayName": "Development (Clang + sanitizers)",
+      "description": "Development build using Clang with AddressSanitizer and UndefinedBehaviorSanitizer enabled.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev-clang-sanitizers",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreadedDLL",
+        "GBA_EMULATOR_DEVELOPMENT": "ON",
+        "GBA_EMULATOR_SANITIZERS": "ON",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "dev-clang",
+      "displayName": "Development (Clang, sanitizers off)",
+      "description": "Development build using Clang without runtime sanitizers.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/dev-clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "GBA_EMULATOR_DEVELOPMENT": "ON",
+        "GBA_EMULATOR_SANITIZERS": "OFF",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows (Visual Studio 2026)",
+      "description": "Windows development build using the Visual Studio 2026 C++ toolchain.",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-msvc",
+      "cacheVariables": {
+        "GBA_EMULATOR_DEVELOPMENT": "ON",
+        "GBA_EMULATOR_SANITIZERS": "ON",
+        "BUILD_TESTING": "ON"
+      }
+    },
+    {
+      "name": "windows-msvc-release",
+      "displayName": "Windows Release (Visual Studio 2026)",
+      "description": "Optimized Windows Release build with tests enabled.",
+      "generator": "Visual Studio 18 2026",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/windows-msvc-release",
+      "cacheVariables": {
+        "GBA_EMULATOR_DEVELOPMENT": "OFF",
+        "GBA_EMULATOR_SANITIZERS": "OFF",
+        "GBA_EMULATOR_BUILD_EXAMPLES": "OFF",
+        "BUILD_TESTING": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev-clang-sanitizers",
+      "configurePreset": "dev-clang-sanitizers"
+    },
+    {
+      "name": "dev-clang",
+      "configurePreset": "dev-clang"
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-msvc-release",
+      "configurePreset": "windows-msvc-release",
+      "configuration": "Release"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev-clang-sanitizers",
+      "configurePreset": "dev-clang-sanitizers",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "dev-clang",
+      "configurePreset": "dev-clang",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-msvc-release",
+      "configurePreset": "windows-msvc-release",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

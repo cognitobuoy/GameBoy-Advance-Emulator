@@ -1,0 +1,3 @@
+#include "ApplicationResource.h"
+
+GBA_APPLICATION_ICON_RESOURCE_ID ICON "@APP_ICON_ICO_PATH@"

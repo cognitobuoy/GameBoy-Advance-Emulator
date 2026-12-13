@@ -1,0 +1,8 @@
+{
+  "cmake.useCMakePresets": "always",
+  "cmake.configureOnOpen": true,
+  "cmake.configurePreset": "dev-clang-sanitizers",
+  "cmake.buildPreset": "dev-clang-sanitizers",
+  "cmake.testPreset": "dev-clang-sanitizers",
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/dev-clang-sanitizers/compile_commands.json"
+}

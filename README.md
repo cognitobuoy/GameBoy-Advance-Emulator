@@ -1,0 +1,184 @@
+# Game Boy Advance Emulator
+
+This project is a desktop OpenGL application shell for a Game Boy Advance library. It currently displays a built-in list of titles and lets the player select one; loading and running ROM files is not implemented yet. Startup is in `src/Main.cpp`; `src/EmulatorApp.*` owns the desktop loop, input, and page routing; individual screens live in `src/pages/`; reusable widgets are split into individual modules in `src/Components/`; the layout and 2D renderer live in `src/UI/`; platform-specific window and OpenGL context handling is in `src/Window.*`; application configuration is in `src/Config.*`, and translated strings are in `locales/` and `src/Localization.*`.
+
+## Build and run
+
+Requirements: CMake 3.24+, a C compiler, a C++20 compiler, OpenGL development libraries, and a graphics driver that supports OpenGL 4.6 core. The Clang presets use Ninja. Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub. Windows builds use native Win32 windowing and WGL and do not use GLFW. From the repository root:
+
+```sh
+cmake --preset dev-clang
+cmake --build --preset dev-clang
+build/dev-clang/bin/GameBoyAdvanceEmulator
+build/dev-clang/bin/UIDemo
+build/dev-clang/bin/Renderer2DDemo
+```
+
+On Windows, install Visual Studio 2026 with the **Desktop development with C++** workload and use the native MSVC preset. The application and both demos are built as Windows GUI executables and use native Win32 windows with WGL OpenGL contexts. CMake uses a Win32 `wWinMain` entry point to convert Windows command-line arguments to UTF-8 before dispatching to each program. Errors are shown in a Windows message box, and diagnostic logs are sent to the debugger:
+
+```powershell
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc
+ctest --preset windows-msvc
+
+cmake --preset windows-msvc-release
+cmake --build --preset windows-msvc-release
+ctest --preset windows-msvc-release
+```
+
+The `GBA_EMULATOR_BUILD_EXAMPLES` option controls whether `UIDemo` and `Renderer2DDemo` are generated; it defaults to `ON`. Set it to `OFF` to skip example targets. The Release preset turns examples off by default; pass `-DGBA_EMULATOR_BUILD_EXAMPLES=ON` when configuring that preset to include them.
+
+The executables are written under `build/windows-msvc/bin/Debug/` (with `.exe` extensions):
+
+```powershell
+.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe
+.\build\windows-msvc\bin\Debug\UIDemo.exe
+.\build\windows-msvc\bin\Debug\Renderer2DDemo.exe
+```
+
+The Release preset builds the optimized application and tests without development diagnostics or sanitizers. Its application executable is under `build/windows-msvc-release/bin/Release/`:
+
+```powershell
+.\build\windows-msvc-release\bin\Release\GameBoyAdvanceEmulator.exe
+```
+
+If examples are enabled for that preset, `UIDemo.exe` and `Renderer2DDemo.exe` are also placed in that directory.
+
+The CMake executable targets and filenames are `GameBoyAdvanceEmulator`, `UIDemo`, and `Renderer2DDemo`. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary. Windows adds the `.exe` suffix to each filename.
+
+When available, `assets/app_icon.ico` is embedded into each Windows application/demo executable, and GLFW windows use `assets/app_icon.ppm` on non-Windows platforms. On Linux, `cmake --install build/dev-clang --prefix "$HOME/.local"` installs the application, desktop launcher, and `assets/app_icon.png` icon when that PNG exists. Missing platform icon assets disable only the corresponding icon integration.
+
+The default application version is `1.0.0`. Set it while configuring CMake to embed a release version in the app and show it on the Settings page:
+
+```sh
+cmake --preset dev-clang -DGBA_EMULATOR_VERSION=1.2.3
+```
+
+For a GitHub Actions release triggered by a `v1.2.3` tag, pass the tag without its leading `v` when configuring:
+
+```sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
+  -DGBA_EMULATOR_VERSION="${GITHUB_REF_NAME#v}"
+```
+
+Only numeric CMake versions (`major.minor`, optionally followed by patch and tweak numbers) are accepted.
+
+## Testing
+
+The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. The current unit tests cover UI configuration parsing, path resolution, and bundled themes; they do not create an OpenGL context. Run the suite with:
+
+```sh
+cmake --preset dev-clang-sanitizers
+cmake --build --preset dev-clang-sanitizers
+ctest --preset dev-clang-sanitizers
+```
+
+The test executable target is `ProjectTests`, with output name `project-tests` (`project-tests.exe` on Windows). The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets enable tests and register them with CTest; run the matching `ctest --preset` command after building. Use `UIDemo` for interactive verification of the shared UI layout and component APIs.
+
+Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
+
+## Theme screenshots
+
+These screenshots were captured from the running game library with each bundled theme.
+
+### Material
+
+![Material game library theme](docs/screenshots/material.png)
+
+### Catppuccin Mocha
+
+![Catppuccin Mocha game library theme](docs/screenshots/catppuccin-mocha.png)
+
+### Matrix
+
+![Matrix game library theme](docs/screenshots/matrix.png)
+
+## Demo screenshots
+
+The UI demo exercises layout, components, input, and scrolling. The renderer demo focuses on renderer drawing and batching.
+
+### UIDemo
+
+![UIDemo screenshot](docs/screenshots/ui-demo.png)
+
+### Renderer2DDemo
+
+![Renderer2DDemo screenshot](docs/screenshots/renderer2d-demo.png)
+
+## Application configuration
+
+The game library and UI demo accept a config path with `--config path` or `--config=path`. Run from the repository root so relative config paths resolve. Use the executable directory for the preset you built:
+
+```sh
+# Clang presets
+build/dev-clang/bin/GameBoyAdvanceEmulator --config config/matrix.conf
+build/dev-clang-sanitizers/bin/GameBoyAdvanceEmulator --config=config/catppuccin-mocha.conf
+build/dev-clang/bin/UIDemo --config config/config.conf.example
+```
+
+For the Windows MSVC preset, use its Debug output directory and Windows-style paths in PowerShell:
+
+```powershell
+.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe --config .\config\matrix.conf
+.\build\windows-msvc\bin\Debug\UIDemo.exe --config=.\config\catppuccin-mocha.conf
+```
+
+On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/gameboy-advance-emulator/` (or `$HOME/.config/gameboy-advance-emulator/`) on non-Windows systems, or `%APPDATA%\gameboy-advance-emulator\` on Windows. The Settings page saves theme and locale selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Material UI, Catppuccin Mocha, or Matrix palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
+
+```sh
+mkdir -p "$HOME/.config/gameboy-advance-emulator"
+cp config/matrix.conf "$HOME/.config/gameboy-advance-emulator/config.conf"
+```
+
+The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `color_theme` accepts `material`, `catppuccin_mocha`, or `matrix`; per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed numbers are errors. Omitted keys keep their built-in values.
+
+| Setting | Purpose |
+| --- | --- |
+| `color_theme` | Selects the Material, Catppuccin Mocha, or Matrix color palette. |
+| `component_scale` | Overall component multiplier, combined with window-resize scaling. |
+| `component_spacing` | Default flex gap between components, in UI pixels. |
+| `component_padding` | Root and component inset between edges and content. |
+| `text_scale` | Additional multiplier for UI text. |
+| `margin` | Distance from the window edge to the root panel. |
+| `radius` | Root and card corner radius. |
+| `border_width` | Game card outline thickness. |
+| `button_height`, `button_radius` | Button dimensions and corner shape. |
+| `hover_brightness` | RGB increase on hover, clamped to the display range. |
+
+Bundled files: [`config.conf.example`](config/config.conf.example), [`catppuccin-mocha.conf`](config/catppuccin-mocha.conf), and [`matrix.conf`](config/matrix.conf).
+
+## Localization
+
+Application labels are stored in `locales/<language>.lang`; UI demo labels are stored in `examples/locales/<language>.lang`. Each catalog has English fallback strings (`en.lang`) and an optional translated catalog (`es.lang`). Select a startup language with either option form:
+
+```sh
+build/dev-clang/bin/GameBoyAdvanceEmulator --locale es
+build/dev-clang-sanitizers/bin/UIDemo --locale=es
+```
+
+For Windows MSVC in PowerShell:
+
+```powershell
+.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe --locale es
+.\build\windows-msvc\bin\Debug\UIDemo.exe --locale=es
+```
+
+The UI demo also lets you switch its color theme and language while it is running.
+
+An explicit `--locale` overrides the saved locale for that run. Otherwise, the application uses the locale saved in `config.conf`; on first start, it initializes this setting from the two-letter language prefix in `LANG` (unset, `C`, and `POSIX` use English). Catalogs are UTF-8 `key=value` files; `#` and `;` start comments. Keep translated keys aligned with the English catalog in the same directory. Missing translated keys use their English value. The current bitmap font supports basic uppercase ASCII, so Spanish catalog copy avoids accented letters. The application and UI demo load their respective catalogs. The renderer demo uses fixed labels and has no UI or localization dependency.
+
+## Controls and demos
+
+Click, scroll, and drag the scrollbar in `UIDemo` to exercise the full UI toolkit: root, fixed and flex containers; row/column and flex-grow layout; text wrapping; theme scaling and button states; component widgets; image placement; mouse input; and scroll-area clipping. This is the only demo that accepts `--config` and `--locale`. `Renderer2DDemo` calls only the `Renderer2D` drawing API and focuses on solid/rounded shapes, circles, shader-rendered capsule lines, PPM textures, bitmap-atlas text at multiple scales, deferred batches, explicit flushing, and frame completion. The atlas is generated from the built-in 5x7 glyphs and uses nearest-neighbor filtering to keep scaled text crisp.
+
+The application is structured as `EmulatorApp`, making its input and frame rendering separate from `Main.cpp` startup/configuration. `src/PlatformEntry.cpp` provides the platform entry point, while `src/Window.*` implements Win32/WGL on Windows and GLFW elsewhere behind a shared interface. `src/pages/` contains the library and settings screens. The flex layout and drawing API are in `src/UI/`; each reusable widget has its own header and implementation in `src/Components/` (`Card`, `PrimaryButton`, `TonalButton`, and `SectionLabel`). Pages and demos include only the components they use. New screens should expose a page drawing function and return a `PageAction`; add shared visual elements as focused component modules so screens share consistent sizing and theme behavior. The library adapts between one, two, and three columns and clips its game cards to a scroll viewport. Scroll with the mouse wheel; arrow keys also move the selection through the list.
+
+## Settings page
+
+Open Settings from the library screen or press `S`/`F1`. Choose Material, Catppuccin Mocha, or Matrix to change the color theme immediately. Choose English or Spanish to change the locale and window title immediately. Escape or Back to Library returns to the game library. These choices currently last for the running session; config-file and command-line defaults are unchanged.
+
+## Logging and clangd
+
+The app uses `GBA_LOG_DEBUG`, `GBA_LOG_INFO`, `GBA_LOG_WARNING`, and `GBA_LOG_ERROR` from `src/Logger.hpp`. Messages are formatted into a fixed-size buffer and serialized across threads before writing, without stream-based output.
+
+The VS Code workspace settings select the `dev-clang-sanitizers` CMake preset and point the C/C++ extension at `build/dev-clang-sanitizers/compile_commands.json`. Root `.clangd` configures the same database and enables clangd's background index. Install the CMake Tools extension and either the Microsoft C/C++ extension or clangd extension. The `windows-msvc` Visual Studio generator does not produce `compile_commands.json`; use a Clang Ninja preset for clangd indexing while building with MSVC separately if needed. On non-Windows systems, `tools/clangd` launches the installed clangd against the selected database.

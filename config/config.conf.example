@@ -1,0 +1,14 @@
+# Copy to the user config directory as config.conf or pass --config /path/to/config.conf
+locale = en
+color_theme = material
+
+component_scale = 1.0
+text_scale = 1.0
+component_spacing = 16
+component_padding = 20
+margin = 24
+radius = 16
+border_width = 1
+button_height = 40
+button_radius = 20
+hover_brightness = 0.05

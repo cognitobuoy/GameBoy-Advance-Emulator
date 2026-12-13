@@ -1,10 +1,10 @@
 # Game Boy Advance Emulator
 
-This project is a desktop OpenGL Game Boy Advance library and emulator. It scans a configurable folder for `.gba` and `.agb` ROMs, reads their internal titles, and runs selected games using the embedded mGBA core. Startup is in `src/Main.cpp`; `src/EmulatorApp.*` owns the desktop loop, input, and page routing; `src/EmulatorCore.*` adapts the mGBA core; individual screens live in `src/pages/`; reusable widgets are split into individual modules in `src/Components/`; the layout and 2D renderer live in `src/UI/`; platform-specific window and OpenGL context handling is in `src/Window.*`; application configuration is in `src/Config.*`, and translated strings are in `locales/` and `src/Localization.*`.
+This project is a desktop OpenGL Game Boy Advance library and an early native emulator core. It scans a configurable folder for `.gba` and `.agb` ROMs, reads their internal titles, and runs ROM code using the in-project ARM/Thumb interpreter and GBA memory/video implementation. Startup is in `src/Main.cpp`; `src/EmulatorApp.*` owns the desktop loop, input, and page routing; `src/EmulatorCore.*` implements ROM loading, CPU execution, memory mapping, input, and initial video modes; individual screens live in `src/pages/`; reusable widgets are split into individual modules in `src/Components/`; the layout and 2D renderer live in `src/UI/`; platform-specific window and OpenGL context handling is in `src/Window.*`; application configuration is in `src/Config.*`, and translated strings are in `locales/` and `src/Localization.*`.
 
 ## Build and run
 
-Requirements: CMake 3.24+, network access on first configure to fetch mGBA 0.10.5, a C compiler, a C++20 compiler, OpenGL development libraries, and a graphics driver that supports OpenGL 4.6 core. The Clang presets use Ninja. Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub. Windows builds use native Win32 windowing and WGL and do not use GLFW. From the repository root:
+Requirements: CMake 3.24+, a C compiler, a C++20 compiler, OpenGL development libraries, and a graphics driver that supports OpenGL 4.6 core. The Clang presets use Ninja. Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub. Windows builds use native Win32 windowing and WGL and do not use GLFW. From the repository root:
 
 ```sh
 cmake --preset dev-clang
@@ -79,7 +79,9 @@ The test executable target is `ProjectTests`, with output name `project-tests` (
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on project C++ sources.
 
-Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and scans `rom_directory` from that config. It defaults to `roms` in the current working directory; add legally obtained `.gba` or `.agb` files there and press **R** to refresh the library. The app reads the title from the ROM header and falls back to the filename if the header title is empty. Select a card or press **Enter** to launch. During gameplay, use arrows for the D-pad, **Z/X** for A/B, **A/S** for L/R, **Enter** for Start, **Backspace** for Select, and **Escape** to return to the library. The mGBA core is fetched at configure time from its [upstream source](https://github.com/mgba-emu/mgba) and is licensed under MPL-2.0.
+Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and scans `rom_directory` from that config. It defaults to `roms` in the current working directory; add legally obtained `.gba` or `.agb` files there and press **R** to refresh the library. The app reads the title from the ROM header and falls back to the filename if the header title is empty. Select a card or press **Enter** to launch. During gameplay, use arrows for the D-pad, **Z/X** for A/B, **A/S** for L/R, **Enter** for Start, **Backspace** for Select, and **Escape** to return to the library.
+
+The in-progress native core implements ARM/Thumb instruction subsets, common GBA memory regions, keypad input, bitmap display modes 3–5, and a basic mode 0 text background. It does not yet provide a BIOS, complete CPU/timing behavior, interrupts, DMA, sound, sprites, or all graphics features. Game compatibility is therefore limited and many commercial ROMs will not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).
 
 ## Theme screenshots
 

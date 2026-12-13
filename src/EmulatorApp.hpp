@@ -8,6 +8,7 @@
 #include "Window.hpp"
 #include "pages/LibraryPage.hpp"
 #include "pages/PageAction.hpp"
+#include "pages/SettingsPage.hpp"
 
 #include <chrono>
 #include <string>
@@ -26,9 +27,11 @@ class EmulatorApp
 
   private:
     void OnKey(KeyCode key, KeyAction action);
+    void OnText(char32_t codepoint);
     void OnScroll(double yOffset);
     void DrawFrame();
     [[nodiscard]] bool StartSelectedGame();
+    void CommitPathEdit();
 
     enum class Page
     {
@@ -56,6 +59,9 @@ class EmulatorApp
     bool themeDropdownOpen_{false};
     bool localeDropdownOpen_{false};
     bool verticalSyncDropdownOpen_{false};
+    pages::SettingsPathField editingPathField_{pages::SettingsPathField::None};
+    memory::String pathEditBuffer_;
+    float settingsScrollOffset_{0.0F};
     bool previousMousePressed_{false};
     float libraryScrollOffset_{0.0F};
     int libraryColumns_{3};

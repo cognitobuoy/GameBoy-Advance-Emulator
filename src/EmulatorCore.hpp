@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace gba
@@ -30,10 +31,12 @@ class EmulatorCore
     static constexpr unsigned screenHeight = 160;
 
     EmulatorCore() = default;
+    ~EmulatorCore();
     EmulatorCore(const EmulatorCore&) = delete;
     EmulatorCore& operator=(const EmulatorCore&) = delete;
 
-    [[nodiscard]] bool Load(std::string_view path);
+    [[nodiscard]] bool Load(std::string_view path, std::string_view saveDirectory = {});
+    void FlushSave();
     void RunFrame();
     void RunInstructions(std::uint32_t instructionCount);
     void SetKeys(std::uint32_t keys);
@@ -49,6 +52,10 @@ class EmulatorCore
     void Write8(std::uint32_t address, std::uint8_t value);
     void Write16(std::uint32_t address, std::uint16_t value);
     void Write32(std::uint32_t address, std::uint32_t value);
+    [[nodiscard]] std::uint8_t ReadCartridgeSave(std::uint32_t address) const;
+    void WriteCartridgeSave(std::uint32_t address, std::uint8_t value);
+    [[nodiscard]] std::uint16_t ReadEepromBit() const;
+    void WriteEepromBit(std::uint16_t value);
     void StepArm();
     void StepThumb();
     void AdvanceVideoClock();
@@ -69,6 +76,17 @@ class EmulatorCore
     memory::Vector<std::uint8_t> palette_;
     memory::Vector<std::uint8_t> oam_;
     memory::Vector<std::uint8_t> io_;
+    memory::Vector<std::uint8_t> saveData_;
+    memory::Vector<std::uint8_t> eepromCommand_;
+    memory::Vector<std::uint8_t> eepromReadBits_;
+    std::string savePath_;
+    std::uint8_t saveType_{0};
+    std::uint8_t flashCommandState_{0};
+    std::uint8_t flashCommand_{0};
+    std::uint8_t flashBank_{0};
+    std::uint8_t eepromAddressBits_{6};
+    mutable std::size_t eepromReadPosition_{0};
+    bool saveDirty_{false};
     std::uint32_t registers_[16]{};
     std::uint32_t userStackPointer_{0};
     std::uint32_t userLinkRegister_{0};

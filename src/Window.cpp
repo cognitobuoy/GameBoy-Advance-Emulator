@@ -97,6 +97,7 @@ std::optional<ApplicationIcon> LoadApplicationIcon()
 struct Window::Impl
 {
     KeyCallback keyCallback;
+    TextCallback textCallback;
     ScrollCallback scrollCallback;
     bool shouldClose{false};
     bool leftMousePressed{false};
@@ -107,6 +108,7 @@ struct Window::Impl
     HDC deviceContext{nullptr};
     HGLRC glContext{nullptr};
     PROC swapIntervalProcedure{nullptr};
+    wchar_t pendingHighSurrogate{L'\0'};
 
     static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
                                             LPARAM lParam);
@@ -183,6 +185,15 @@ struct Window::Impl
                                           : action == GLFW_REPEAT ? KeyAction::Repeat
                                                                   : KeyAction::Release;
             self->keyCallback(TranslateKey(key), translatedAction);
+        }
+    }
+
+    static void CharacterEvent(GLFWwindow* window, unsigned int codepoint)
+    {
+        auto* self = static_cast<Impl*>(glfwGetWindowUserPointer(window));
+        if (self != nullptr && self->textCallback)
+        {
+            self->textCallback(static_cast<char32_t>(codepoint));
         }
     }
 
@@ -302,6 +313,32 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
 
     switch (message)
     {
+    case WM_CHAR:
+        if (self->textCallback)
+        {
+            const auto character = static_cast<wchar_t>(wParam);
+            if (character >= 0xD800 && character <= 0xDBFF)
+            {
+                self->pendingHighSurrogate = character;
+                return 0;
+            }
+            if (character >= 0xDC00 && character <= 0xDFFF)
+            {
+                if (self->pendingHighSurrogate != L'\0')
+                {
+                    const auto codepoint =
+                        0x10000U +
+                        ((static_cast<char32_t>(self->pendingHighSurrogate) - 0xD800U) << 10U) +
+                        (static_cast<char32_t>(character) - 0xDC00U);
+                    self->pendingHighSurrogate = L'\0';
+                    self->textCallback(codepoint);
+                }
+                return 0;
+            }
+            self->pendingHighSurrogate = L'\0';
+            self->textCallback(static_cast<char32_t>(character));
+        }
+        return 0;
     case WM_NCCALCSIZE:
         if (self->themedTitleBar && wParam != FALSE)
         {
@@ -643,6 +680,7 @@ Window::Window(int width, int height, std::string_view title, WindowDecoration d
 #endif
     glfwSetWindowUserPointer(impl_->handle, impl_.get());
     glfwSetKeyCallback(impl_->handle, Impl::KeyEvent);
+    glfwSetCharCallback(impl_->handle, Impl::CharacterEvent);
     glfwSetScrollCallback(impl_->handle, Impl::ScrollEvent);
     glfwMakeContextCurrent(impl_->handle);
     glfwSwapInterval(1);
@@ -696,6 +734,11 @@ Window::~Window()
 void Window::SetKeyCallback(KeyCallback callback)
 {
     impl_->keyCallback = std::move(callback);
+}
+
+void Window::SetTextCallback(TextCallback callback)
+{
+    impl_->textCallback = std::move(callback);
 }
 
 void Window::SetScrollCallback(ScrollCallback callback)

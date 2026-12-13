@@ -7,11 +7,14 @@
 
 namespace gba
 {
+[[nodiscard]] memory::String DefaultSaveDataDirectory();
+
 struct AppConfig
 {
     UITheme uiTheme{defaultUITheme};
     memory::String locale{"en"};
     memory::String romDirectory{"roms"};
+    memory::String saveDataDirectory{DefaultSaveDataDirectory()};
     bool verticalSync{true};
 };
 

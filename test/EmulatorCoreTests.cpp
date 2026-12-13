@@ -11,7 +11,7 @@
 
 namespace
 {
-constexpr std::size_t romSize = 0x400U;
+constexpr std::size_t romSize = 0x800U;
 constexpr std::size_t literalPoolOffset = 0x300U;
 constexpr std::uint32_t displayControlAddress = 0x04000000U;
 constexpr std::uint32_t backgroundControlAddress = 0x04000008U;
@@ -70,9 +70,23 @@ class ArmRomBuilder
         rom_[offset + 1U] = static_cast<std::uint8_t>(instruction >> 8U);
     }
 
+    void WriteHalfword(std::size_t offset, std::uint16_t value)
+    {
+        rom_[offset] = static_cast<std::uint8_t>(value);
+        rom_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    }
+
     void WriteWord(std::size_t offset, std::uint32_t value)
     {
         Write32(offset, value);
+    }
+
+    void WriteText(std::size_t offset, std::string_view value)
+    {
+        for (std::size_t index = 0U; index < value.size(); ++index)
+        {
+            rom_[offset + index] = static_cast<std::uint8_t>(value[index]);
+        }
     }
 
     [[nodiscard]] const std::array<std::uint8_t, romSize>& Bytes() const
@@ -164,6 +178,9 @@ class TemporaryRom
     {
         std::error_code error;
         std::filesystem::remove(path_, error);
+        auto savePath = path_;
+        savePath.replace_extension(".sav");
+        std::filesystem::remove(savePath, error);
     }
 
     TemporaryRom(const TemporaryRom&) = delete;
@@ -172,6 +189,17 @@ class TemporaryRom
     [[nodiscard]] const std::filesystem::path& Path() const
     {
         return path_;
+    }
+
+    void Rewrite(const ArmRomBuilder& builder) const
+    {
+        std::ofstream output(path_, std::ios::binary | std::ios::trunc);
+        if (!output)
+        {
+            throw std::runtime_error("Could not rewrite a synthetic GBA ROM for the test");
+        }
+        output.write(reinterpret_cast<const char*>(builder.Bytes().data()),
+                     static_cast<std::streamsize>(builder.Bytes().size()));
     }
 
   private:
@@ -923,9 +951,9 @@ TEST_CASE("VCOUNT advances through visible scanlines and reaches VBlank")
     builder.EmitMode(3);
     builder.LoadLiteral(0, 0x04000006U);
     builder.LoadLiteral(1, videoRamAddress);
-    builder.Emit(0xE1D020B0U); // LDRH r2, [r0] -> VCOUNT.
-    builder.Emit(0xE35200A0U); // CMP r2, #160.
-    builder.Emit(0x1AFFFFFCU); // BNE back to the VCOUNT read.
+    builder.Emit(0xE1D020B0U);               // LDRH r2, [r0] -> VCOUNT.
+    builder.Emit(0xE35200A0U);               // CMP r2, #160.
+    builder.Emit(0x1AFFFFFCU);               // BNE back to the VCOUNT read.
     builder.Emit(ArmRomBuilder::Strh(2, 1)); // Preserve the first VBlank line in VRAM.
     builder.EmitSelfBranch();
 
@@ -956,7 +984,7 @@ TEST_CASE("BIOS run-length VRAM decompression repeats the encoded byte")
     builder.LoadLiteral(1, videoRamAddress);
     builder.Emit(0xEF000015U); // SWI RLUnCompVram.
     builder.EmitSelfBranch();
-    builder.WriteWord(0x200U, 0x000230U); // RLE header: two output bytes.
+    builder.WriteWord(0x200U, 0x000230U);   // RLE header: two output bytes.
     builder.WriteWord(0x204U, 0x00001F80U); // Repeat byte 0x1F at least twice.
 
     const auto pixels = RunRom(builder, "gba-emulator-rle-vram.gba");
@@ -982,10 +1010,10 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     builder.Emit(ArmRomBuilder::StrWord(1, 0));
     builder.Emit(0xEF000002U); // SWI Halt waits for the next interrupt.
     builder.EmitSelfBranch();
-    builder.WriteWord(0x100U, 0xE3A02001U); // IRQ callback: MOV r2, #1.
-    builder.WriteWord(0x104U, 0xE59F3004U); // LDR r3, [pc, #4] -> VRAM.
+    builder.WriteWord(0x100U, 0xE3A02001U);                 // IRQ callback: MOV r2, #1.
+    builder.WriteWord(0x104U, 0xE59F3004U);                 // LDR r3, [pc, #4] -> VRAM.
     builder.WriteWord(0x108U, ArmRomBuilder::Strh(2U, 3U)); // Draw from inside the callback.
-    builder.WriteWord(0x10CU, 0xE12FFF1EU); // BX lr.
+    builder.WriteWord(0x10CU, 0xE12FFF1EU);                 // BX lr.
     builder.WriteWord(0x110U, videoRamAddress);
 
     const TemporaryRom rom(builder, "gba-emulator-vblank-irq.gba");
@@ -995,4 +1023,134 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     emulator.RunFrame();
 
     REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
+}
+
+TEST_CASE("SRAM cartridge saves persist across emulator reloads")
+{
+    ArmRomBuilder writeBuilder;
+    writeBuilder.LoadLiteral(0U, 0x0E000000U);
+    writeBuilder.LoadLiteral(1U, 0x5AU);
+    writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    writeBuilder.EmitSelfBranch();
+    writeBuilder.WriteText(0x200U, "SRAM_V");
+    const TemporaryRom rom(writeBuilder, "gba-emulator-sram-persistence.gba");
+    const auto saveDirectory =
+        std::filesystem::temp_directory_path() / "gba-emulator-custom-save-directory";
+    std::filesystem::remove_all(saveDirectory);
+    {
+        gba::EmulatorCore emulator;
+        REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
+        emulator.RunFrame();
+    }
+    REQUIRE(std::filesystem::exists(saveDirectory / "gba-emulator-sram-persistence.sav"));
+
+    ArmRomBuilder readBuilder;
+    readBuilder.LoadLiteral(0U, 0x0E000000U);
+    readBuilder.Emit(ArmRomBuilder::LdrByte(2U, 0U));
+    readBuilder.EmitMode(3U);
+    readBuilder.LoadLiteral(1U, videoRamAddress);
+    readBuilder.Emit(ArmRomBuilder::Strh(2U, 1U));
+    readBuilder.EmitSelfBranch();
+    readBuilder.WriteText(0x200U, "SRAM_V");
+    rom.Rewrite(readBuilder);
+
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(0x5AU));
+    std::filesystem::remove_all(saveDirectory);
+}
+
+TEST_CASE("Flash cartridge command sequence programs readable persistent data")
+{
+    ArmRomBuilder writeBuilder;
+    writeBuilder.LoadLiteral(0U, 0x0E005555U);
+    writeBuilder.LoadLiteral(1U, 0xAAU);
+    writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    writeBuilder.LoadLiteral(0U, 0x0E002AAAU);
+    writeBuilder.LoadLiteral(1U, 0x55U);
+    writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    writeBuilder.LoadLiteral(0U, 0x0E005555U);
+    writeBuilder.LoadLiteral(1U, 0xA0U);
+    writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    writeBuilder.LoadLiteral(0U, 0x0E001234U);
+    writeBuilder.LoadLiteral(1U, 0x42U);
+    writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    writeBuilder.EmitSelfBranch();
+    writeBuilder.WriteText(0x200U, "FLASH512_V");
+    const TemporaryRom rom(writeBuilder, "gba-emulator-flash-persistence.gba");
+    {
+        gba::EmulatorCore emulator;
+        REQUIRE(emulator.Load(rom.Path().string()));
+        emulator.RunFrame();
+    }
+
+    ArmRomBuilder readBuilder;
+    readBuilder.LoadLiteral(0U, 0x0E001234U);
+    readBuilder.Emit(ArmRomBuilder::LdrByte(2U, 0U));
+    readBuilder.EmitMode(3U);
+    readBuilder.LoadLiteral(1U, videoRamAddress);
+    readBuilder.Emit(ArmRomBuilder::Strh(2U, 1U));
+    readBuilder.EmitSelfBranch();
+    readBuilder.WriteText(0x200U, "FLASH512_V");
+    rom.Rewrite(readBuilder);
+
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(0x42U));
+}
+
+TEST_CASE("EEPROM DMA writes and reads a serial save block")
+{
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::uint32_t eepromAddress = 0x0D000000U;
+    constexpr std::size_t writeCommandOffset = 0x400U;
+    constexpr std::size_t readCommandOffset = 0x600U;
+    ArmRomBuilder builder;
+    std::array<std::uint16_t, 73U> writeBits{};
+    writeBits[0] = 1U;            // Start bit.
+    writeBits[1] = 1U;            // Write command is binary 10.
+    writeBits[3U + 6U + 1U] = 1U; // Store 0x40 as the first data byte, MSB first.
+    for (std::size_t index = 0U; index < writeBits.size(); ++index)
+    {
+        builder.WriteHalfword(writeCommandOffset + index * 2U, writeBits[index]);
+    }
+    const std::array<std::uint16_t, 9U> readBits{1U, 1U, 1U, 0U, 0U, 0U, 0U, 0U, 0U};
+    for (std::size_t index = 0U; index < readBits.size(); ++index)
+    {
+        builder.WriteHalfword(readCommandOffset + index * 2U, readBits[index]);
+    }
+
+    const auto emitDma3 =
+        [&builder](std::uint32_t source, std::uint32_t destination, std::uint32_t count)
+    {
+        builder.LoadLiteral(0U, dma3Source);
+        builder.LoadLiteral(1U, source);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+        builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+        builder.LoadLiteral(1U, destination);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+        builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+        builder.LoadLiteral(1U, 0x80000000U | count);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    };
+    emitDma3(0x08000000U + static_cast<std::uint32_t>(writeCommandOffset), eepromAddress, 73U);
+    emitDma3(0x08000000U + static_cast<std::uint32_t>(readCommandOffset), eepromAddress, 9U);
+    emitDma3(eepromAddress, workRamAddress, 68U);
+    builder.LoadLiteral(0U, workRamAddress + 8U); // Skip the EEPROM's four dummy read bits.
+    builder.Emit(ArmRomBuilder::Ldrh(2U, 0U));
+    builder.EmitMode(3U);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::Strh(2U, 1U));
+    builder.LoadLiteral(0U, workRamAddress + 10U);
+    builder.Emit(ArmRomBuilder::Ldrh(2U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(1U, 1U, 2U));
+    builder.Emit(ArmRomBuilder::Strh(2U, 1U));
+    builder.EmitSelfBranch();
+    builder.WriteText(0x200U, "EEPROM_V");
+
+    const auto pixels = RunRom(builder, "gba-emulator-eeprom-dma.gba");
+    REQUIRE(pixels[0] == ExpandedColor(0U));
+    REQUIRE(pixels[1] == ExpandedColor(1U));
 }

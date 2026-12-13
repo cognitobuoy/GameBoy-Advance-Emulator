@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <utility>
 
 namespace gba
@@ -28,6 +29,7 @@ EmulatorApp::EmulatorApp(AppConfig config, memory::String configPath, Localizati
     }
     games_ = pages::ScanROMDirectory(config_.romDirectory);
     window_.SetKeyCallback([this](KeyCode key, KeyAction action) { OnKey(key, action); });
+    window_.SetTextCallback([this](char32_t codepoint) { OnText(codepoint); });
     window_.SetScrollCallback([this](double yOffset) { OnScroll(yOffset); });
 }
 
@@ -42,6 +44,33 @@ void EmulatorApp::OnScroll(double yOffset)
 
 void EmulatorApp::OnKey(KeyCode key, KeyAction action)
 {
+    if (page_ == Page::Settings && editingPathField_ != pages::SettingsPathField::None)
+    {
+        if (action != KeyAction::Press && action != KeyAction::Repeat)
+        {
+            return;
+        }
+        if (key == KeyCode::Enter)
+        {
+            CommitPathEdit();
+            return;
+        }
+        if (key == KeyCode::Escape)
+        {
+            editingPathField_ = pages::SettingsPathField::None;
+            pathEditBuffer_.clear();
+            return;
+        }
+        if (key == KeyCode::Backspace && !pathEditBuffer_.empty())
+        {
+            do
+            {
+                pathEditBuffer_.pop_back();
+            } while (!pathEditBuffer_.empty() &&
+                     (static_cast<unsigned char>(pathEditBuffer_.back()) & 0xC0U) == 0x80U);
+        }
+        return;
+    }
     if (page_ == Page::Playing)
     {
         std::uint32_t bit = 0;
@@ -157,6 +186,77 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
     }
 }
 
+void EmulatorApp::OnText(char32_t codepoint)
+{
+    if (page_ != Page::Settings || editingPathField_ == pages::SettingsPathField::None ||
+        pathEditBuffer_.size() >= 4096U || codepoint < 0x20U || codepoint == 0x7FU ||
+        (codepoint >= 0xD800U && codepoint <= 0xDFFFU) || codepoint > 0x10FFFFU)
+    {
+        return;
+    }
+    if (codepoint <= 0x7FU)
+    {
+        pathEditBuffer_.push_back(static_cast<char>(codepoint));
+    }
+    else if (codepoint <= 0x7FFU)
+    {
+        pathEditBuffer_.push_back(static_cast<char>(0xC0U | (codepoint >> 6U)));
+        pathEditBuffer_.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+    }
+    else if (codepoint <= 0xFFFFU)
+    {
+        pathEditBuffer_.push_back(static_cast<char>(0xE0U | (codepoint >> 12U)));
+        pathEditBuffer_.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
+        pathEditBuffer_.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+    }
+    else
+    {
+        pathEditBuffer_.push_back(static_cast<char>(0xF0U | (codepoint >> 18U)));
+        pathEditBuffer_.push_back(static_cast<char>(0x80U | ((codepoint >> 12U) & 0x3FU)));
+        pathEditBuffer_.push_back(static_cast<char>(0x80U | ((codepoint >> 6U) & 0x3FU)));
+        pathEditBuffer_.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+    }
+}
+
+void EmulatorApp::CommitPathEdit()
+{
+    if (pathEditBuffer_.empty())
+    {
+        GBA_LOG_WARNING("Directory settings cannot be empty");
+        return;
+    }
+    try
+    {
+        auto updatedConfig = config_;
+        const bool romDirectory = editingPathField_ == pages::SettingsPathField::RomDirectory;
+        if (romDirectory)
+        {
+            updatedConfig.romDirectory = pathEditBuffer_;
+        }
+        else
+        {
+            updatedConfig.saveDataDirectory = pathEditBuffer_;
+        }
+        std::filesystem::create_directories(pathEditBuffer_);
+        SaveConfig(configPath_, updatedConfig);
+        config_ = std::move(updatedConfig);
+        if (romDirectory)
+        {
+            games_ = pages::ScanROMDirectory(config_.romDirectory);
+            selected_ = 0;
+            libraryScrollOffset_ = 0.0F;
+        }
+        GBA_LOG_INFO("Updated %s directory to %s", romDirectory ? "ROM" : "save data",
+                     pathEditBuffer_.c_str());
+        editingPathField_ = pages::SettingsPathField::None;
+        pathEditBuffer_.clear();
+    }
+    catch (const std::exception& error)
+    {
+        GBA_LOG_ERROR("Could not save directory setting: %s", error.what());
+    }
+}
+
 bool EmulatorApp::StartSelectedGame()
 {
     launchRequested_ = false;
@@ -164,7 +264,8 @@ bool EmulatorApp::StartSelectedGame()
     {
         return false;
     }
-    if (!emulator_.Load(games_[static_cast<std::size_t>(selected_)].path))
+    if (!emulator_.Load(games_[static_cast<std::size_t>(selected_)].path,
+                        config_.saveDataDirectory))
     {
         return false;
     }
@@ -288,7 +389,8 @@ void EmulatorApp::DrawFrame()
         const bool oldVerticalSync = config_.verticalSync;
         action = pages::DrawSettingsPage(ui_, localization_, config_, configPath_, localeDirectory_,
                                          applicationVersion, scale, theme, themeDropdownOpen_,
-                                         localeDropdownOpen_, verticalSyncDropdownOpen_);
+                                         localeDropdownOpen_, verticalSyncDropdownOpen_,
+                                         editingPathField_, pathEditBuffer_, settingsScrollOffset_);
         if (config_.verticalSync != oldVerticalSync)
         {
             window_.SetVerticalSync(config_.verticalSync);

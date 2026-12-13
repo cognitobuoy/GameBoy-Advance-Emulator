@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -55,6 +56,11 @@ constexpr std::uint32_t ioSize = 1024U;
 constexpr std::uint32_t paletteRamSize = 1024U;
 constexpr std::uint32_t objectRamSize = 1024U;
 constexpr std::uint32_t cartridgeMaxSize = 32U * 1024U * 1024U;
+constexpr std::uint8_t saveTypeNone = 0U;
+constexpr std::uint8_t saveTypeSram = 1U;
+constexpr std::uint8_t saveTypeFlash64 = 2U;
+constexpr std::uint8_t saveTypeFlash128 = 3U;
+constexpr std::uint8_t saveTypeEeprom = 4U;
 
 // Instruction field masks: these identify opcode families before their fields are decoded.
 constexpr std::uint32_t armConditionShift = 28U;
@@ -260,8 +266,14 @@ struct ShiftedOperand
 }
 } // namespace
 
-bool EmulatorCore::Load(std::string_view path)
+EmulatorCore::~EmulatorCore()
 {
+    FlushSave();
+}
+
+bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
+{
+    FlushSave();
     const std::string nativePath(path);
     std::ifstream file(nativePath, std::ios::binary | std::ios::ate);
     if (!file)
@@ -289,6 +301,56 @@ bool EmulatorCore::Load(std::string_view path)
         rom_.clear();
         return false;
     }
+    const std::string_view romText(reinterpret_cast<const char*>(rom_.data()), rom_.size());
+    saveType_ = romText.find("FLASH1M_V") != std::string_view::npos    ? saveTypeFlash128
+                : romText.find("FLASH512_V") != std::string_view::npos ? saveTypeFlash64
+                : romText.find("FLASH_V") != std::string_view::npos    ? saveTypeFlash64
+                : (romText.find("SRAM_V") != std::string_view::npos ||
+                   romText.find("SRAM_F_V") != std::string_view::npos)
+                    ? saveTypeSram
+                : (romText.find("EEPROM_V") != std::string_view::npos ||
+                   romText.find("EEPROM_F_V") != std::string_view::npos)
+                    ? saveTypeEeprom
+                    : saveTypeNone;
+    auto romFilePath = std::filesystem::path(nativePath);
+    auto saveFileName = romFilePath.filename();
+    saveFileName.replace_extension(".sav");
+    auto saveFilePath = saveDirectory.empty() ? romFilePath.parent_path() / saveFileName
+                                              : std::filesystem::path(saveDirectory) / saveFileName;
+    savePath_ = saveFilePath.string();
+    const auto saveSize = saveType_ == saveTypeSram       ? 32U * 1024U
+                          : saveType_ == saveTypeFlash64  ? 64U * 1024U
+                          : saveType_ == saveTypeFlash128 ? 128U * 1024U
+                          : saveType_ == saveTypeEeprom   ? 8U * 1024U
+                                                          : 0U;
+    saveData_.assign(saveSize, 0xFFU);
+    if (saveSize != 0U)
+    {
+        std::ifstream saveFile(savePath_, std::ios::binary | std::ios::ate);
+        if (saveFile)
+        {
+            const auto saveLength = saveFile.tellg();
+            if (saveLength > 0)
+            {
+                const auto copyLength =
+                    std::min<std::size_t>(saveData_.size(), static_cast<std::size_t>(saveLength));
+                saveFile.seekg(0);
+                [[maybe_unused]] const bool saveRead =
+                    saveFile
+                        .read(reinterpret_cast<char*>(saveData_.data()),
+                              static_cast<std::streamsize>(copyLength))
+                        .good();
+            }
+        }
+    }
+    eepromCommand_.clear();
+    eepromReadBits_.clear();
+    eepromReadPosition_ = 0U;
+    eepromAddressBits_ = 6U;
+    flashCommandState_ = 0U;
+    flashCommand_ = 0U;
+    flashBank_ = 0U;
+    saveDirty_ = false;
     ewram_.assign(externalWorkRamSize, 0);
     iwram_.assign(internalWorkRamSize, 0);
     vram_.assign(videoRamSize, 0);
@@ -318,9 +380,47 @@ bool EmulatorCore::Load(std::string_view path)
     return true;
 }
 
+void EmulatorCore::FlushSave()
+{
+    if (!saveDirty_ || savePath_.empty())
+    {
+        return;
+    }
+    const std::filesystem::path saveFilePath(savePath_);
+    std::error_code directoryError;
+    if (saveFilePath.has_parent_path())
+    {
+        std::filesystem::create_directories(saveFilePath.parent_path(), directoryError);
+    }
+    if (directoryError)
+    {
+        GBA_LOG_WARNING("Could not create cartridge save directory: %s",
+                        saveFilePath.parent_path().string().c_str());
+        return;
+    }
+    std::ofstream saveFile(savePath_, std::ios::binary | std::ios::trunc);
+    if (saveFile)
+    {
+        saveFile.write(reinterpret_cast<const char*>(saveData_.data()),
+                       static_cast<std::streamsize>(saveData_.size()));
+        if (saveFile)
+        {
+            saveDirty_ = false;
+            return;
+        }
+    }
+    GBA_LOG_WARNING("Could not persist cartridge save: %s", savePath_.c_str());
+}
+
 std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
 {
     const auto region = address >> 24U;
+    if ((region == 0x0EU || region == 0x0FU) &&
+        (saveType_ == saveTypeSram || saveType_ == saveTypeFlash64 ||
+         saveType_ == saveTypeFlash128))
+    {
+        return ReadCartridgeSave(address);
+    }
     if (region == (externalWorkRamBase >> 24U))
     {
         return ewram_[(address - externalWorkRamBase) & (externalWorkRamSize - 1U)];
@@ -333,8 +433,8 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
     {
         if (address >= displayStatusAddress && address < displayStatusAddress + 2U)
         {
-            const auto line = static_cast<std::uint32_t>(
-                (videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
+            const auto line =
+                static_cast<std::uint32_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
             const auto cycleInLine = static_cast<std::uint32_t>(videoCycles_ % cyclesPerScanline);
             auto status = static_cast<std::uint16_t>(io_[displayStatusAddress - ioBase] & 0xF8U);
             status |= line >= visibleScanlines ? 1U : 0U;
@@ -344,8 +444,8 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
         }
         if (address >= verticalCountAddress && address < verticalCountAddress + 2U)
         {
-            const auto line = static_cast<std::uint16_t>(
-                (videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
+            const auto line =
+                static_cast<std::uint16_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
             return static_cast<std::uint8_t>(line >> ((address & 1U) * 8U));
         }
         if (address >= keypadAddress && address <= keypadAddress + 1U)
@@ -382,6 +482,10 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
 
 std::uint16_t EmulatorCore::Read16(std::uint32_t address) const
 {
+    if ((address >> 24U) == 0x0DU && saveType_ == saveTypeEeprom)
+    {
+        return ReadEepromBit();
+    }
     const auto alignedAddress = address & ~1U;
     return static_cast<std::uint16_t>(
         Read8(alignedAddress) | (static_cast<std::uint16_t>(Read8(alignedAddress + 1U)) << 8U));
@@ -397,6 +501,13 @@ std::uint32_t EmulatorCore::Read32(std::uint32_t address) const
 void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
 {
     const auto region = address >> 24U;
+    if ((region == 0x0EU || region == 0x0FU) &&
+        (saveType_ == saveTypeSram || saveType_ == saveTypeFlash64 ||
+         saveType_ == saveTypeFlash128))
+    {
+        WriteCartridgeSave(address, value);
+        return;
+    }
     if (region == (externalWorkRamBase >> 24U))
     {
         ewram_[(address - externalWorkRamBase) & (externalWorkRamSize - 1U)] = value;
@@ -457,6 +568,11 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
 
 void EmulatorCore::Write16(std::uint32_t address, std::uint16_t value)
 {
+    if ((address >> 24U) == 0x0DU && saveType_ == saveTypeEeprom)
+    {
+        WriteEepromBit(value);
+        return;
+    }
     Write8(address, static_cast<std::uint8_t>(value));
     Write8(address + 1U, static_cast<std::uint8_t>(value >> 8U));
 }
@@ -465,6 +581,200 @@ void EmulatorCore::Write32(std::uint32_t address, std::uint32_t value)
 {
     Write16(address, static_cast<std::uint16_t>(value));
     Write16(address + 2U, static_cast<std::uint16_t>(value >> 16U));
+}
+
+std::uint8_t EmulatorCore::ReadCartridgeSave(std::uint32_t address) const
+{
+    const auto offset = static_cast<std::size_t>(address & 0xFFFFU);
+    if (saveType_ == saveTypeSram)
+    {
+        return saveData_[offset & (saveData_.size() - 1U)];
+    }
+    if (flashCommand_ == 0x90U)
+    {
+        if (offset == 0U)
+        {
+            return 0xC2U;
+        }
+        if (offset == 1U)
+        {
+            return saveType_ == saveTypeFlash128 ? 0x09U : 0x1CU;
+        }
+    }
+    if (flashCommand_ == 0xB0U && offset == 0U)
+    {
+        return flashBank_;
+    }
+    const auto bankOffset =
+        saveType_ == saveTypeFlash128 ? static_cast<std::size_t>(flashBank_) * 0x10000U : 0U;
+    return saveData_[(bankOffset + offset) % saveData_.size()];
+}
+
+void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
+{
+    const auto offset = static_cast<std::size_t>(address & 0xFFFFU);
+    if (saveType_ == saveTypeSram)
+    {
+        const auto saveOffset = offset & (saveData_.size() - 1U);
+        if (saveData_[saveOffset] != value)
+        {
+            saveData_[saveOffset] = value;
+            saveDirty_ = true;
+        }
+        return;
+    }
+
+    switch (flashCommandState_)
+    {
+    case 0U:
+        if (offset == 0x5555U && value == 0xAAU)
+        {
+            flashCommandState_ = 1U;
+        }
+        else if (value == 0xF0U)
+        {
+            flashCommand_ = 0U;
+        }
+        break;
+    case 1U:
+        flashCommandState_ = offset == 0x2AAAU && value == 0x55U ? 2U : 0U;
+        break;
+    case 2U:
+        flashCommandState_ = 0U;
+        if (offset == 0x5555U)
+        {
+            flashCommand_ = value;
+            if (value == 0xA0U)
+            {
+                flashCommandState_ = 3U;
+            }
+            else if (value == 0x80U)
+            {
+                flashCommandState_ = 4U;
+            }
+            else if (value == 0xB0U)
+            {
+                flashCommandState_ = 7U;
+            }
+        }
+        break;
+    case 3U:
+    {
+        const auto bankOffset =
+            saveType_ == saveTypeFlash128 ? static_cast<std::size_t>(flashBank_) * 0x10000U : 0U;
+        const auto saveOffset = (bankOffset + offset) % saveData_.size();
+        saveData_[saveOffset] &= value;
+        saveDirty_ = true;
+        flashCommandState_ = 0U;
+        flashCommand_ = 0U;
+        break;
+    }
+    case 4U:
+        flashCommandState_ = offset == 0x5555U && value == 0xAAU ? 5U : 0U;
+        break;
+    case 5U:
+        flashCommandState_ = offset == 0x2AAAU && value == 0x55U ? 6U : 0U;
+        break;
+    case 6U:
+        if (value == 0x10U && offset == 0x5555U)
+        {
+            std::fill(saveData_.begin(), saveData_.end(), 0xFFU);
+            saveDirty_ = true;
+        }
+        else if (value == 0x30U)
+        {
+            const auto sectorBase =
+                (static_cast<std::size_t>(flashBank_) * 0x10000U + offset) & ~std::size_t{0x0FFFU};
+            const auto sectorEnd = std::min(sectorBase + 0x1000U, saveData_.size());
+            std::fill(saveData_.begin() + static_cast<std::ptrdiff_t>(sectorBase),
+                      saveData_.begin() + static_cast<std::ptrdiff_t>(sectorEnd), 0xFFU);
+            saveDirty_ = true;
+        }
+        flashCommandState_ = 0U;
+        flashCommand_ = 0U;
+        break;
+    case 7U:
+        if (offset == 0U && saveType_ == saveTypeFlash128)
+        {
+            flashBank_ = value & 1U;
+        }
+        flashCommandState_ = 0U;
+        flashCommand_ = 0U;
+        break;
+    default:
+        flashCommandState_ = 0U;
+        break;
+    }
+}
+
+std::uint16_t EmulatorCore::ReadEepromBit() const
+{
+    if (eepromReadPosition_ < eepromReadBits_.size())
+    {
+        return eepromReadBits_[eepromReadPosition_++];
+    }
+    return 1U;
+}
+
+void EmulatorCore::WriteEepromBit(std::uint16_t value)
+{
+    if (eepromCommand_.empty() && (value & 1U) == 0U)
+    {
+        return;
+    }
+    eepromCommand_.push_back(static_cast<std::uint8_t>(value & 1U));
+    if (eepromCommand_.size() > 82U)
+    {
+        eepromCommand_.clear();
+        return;
+    }
+    const auto prefixLength = 3U + eepromAddressBits_;
+    if (eepromCommand_.size() < prefixLength)
+    {
+        return;
+    }
+    const bool writeCommand = eepromCommand_[2] == 0U;
+    const auto expectedLength = prefixLength + (writeCommand ? 64U : 0U);
+    if (eepromCommand_.size() < expectedLength)
+    {
+        return;
+    }
+
+    std::size_t block = 0U;
+    for (std::size_t bit = 0U; bit < eepromAddressBits_; ++bit)
+    {
+        block = (block << 1U) | eepromCommand_[3U + bit];
+    }
+    const auto offset = (block * 8U) % saveData_.size();
+    if (writeCommand)
+    {
+        for (std::size_t byte = 0U; byte < 8U; ++byte)
+        {
+            std::uint8_t data = 0U;
+            for (std::size_t bit = 0U; bit < 8U; ++bit)
+            {
+                data = static_cast<std::uint8_t>((data << 1U) |
+                                                 eepromCommand_[prefixLength + byte * 8U + bit]);
+            }
+            saveData_[offset + byte] = data;
+        }
+        saveDirty_ = true;
+    }
+    else
+    {
+        eepromReadBits_.clear();
+        eepromReadBits_.insert(eepromReadBits_.end(), 4U, 0U);
+        for (std::size_t byte = 0U; byte < 8U; ++byte)
+        {
+            for (int bit = 7; bit >= 0; --bit)
+            {
+                eepromReadBits_.push_back(
+                    static_cast<std::uint8_t>((saveData_[offset + byte] >> bit) & 1U));
+            }
+        }
+        eepromReadPosition_ = 0U;
+    }
+    eepromCommand_.clear();
 }
 
 void EmulatorCore::StepArm()
@@ -507,11 +817,8 @@ void EmulatorCore::StepArm()
     {
         const auto destination = (instruction >> 12U) & 15U;
         const bool savedStatus = (instruction & (1U << 22U)) != 0U;
-        registers_[destination] = savedStatus
-                                      ? ((cpsr_ & processorModeMask) == processorModeIrq
-                                             ? spsrIrq_
-                                             : 0U)
-                                      : cpsr_;
+        registers_[destination] =
+            savedStatus ? ((cpsr_ & processorModeMask) == processorModeIrq ? spsrIrq_ : 0U) : cpsr_;
         return;
     }
     if ((instruction & armMsrRegisterMask) == armMsrRegisterPattern ||
@@ -841,8 +1148,7 @@ void EmulatorCore::StepArm()
         LogUnimplementedInstruction(address, instruction, false);
         return;
     }
-    if (writeResult && rd == 15U && setFlags &&
-        (cpsr_ & processorModeMask) == processorModeIrq)
+    if (writeResult && rd == 15U && setFlags && (cpsr_ & processorModeMask) == processorModeIrq)
     {
         SwitchProcessorMode(spsrIrq_);
         registers_[15] = result & (IsThumb(cpsr_) ? ~1U : ~3U);
@@ -1380,10 +1686,10 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
         const auto source = registers_[0];
         const auto destination = registers_[1];
         const auto header = Read32(source);
-        const bool lz77 = number == softwareInterruptLz77Wram ||
-                          number == softwareInterruptLz77Vram;
-        const bool vramDestination = number == softwareInterruptLz77Vram ||
-                                     number == softwareInterruptRunLengthVram;
+        const bool lz77 =
+            number == softwareInterruptLz77Wram || number == softwareInterruptLz77Vram;
+        const bool vramDestination =
+            number == softwareInterruptLz77Vram || number == softwareInterruptRunLengthVram;
         const auto expectedType = lz77 ? 0x10U : 0x30U;
         const auto outputSize = (header >> 8U) & 0x00FFFFFFU;
         constexpr std::uint32_t maximumDecompressedSize = 16U * 1024U * 1024U;
@@ -1417,9 +1723,8 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
                     for (std::size_t copied = 0U;
                          copied < copyLength && outputOffset < output.size(); ++copied)
                     {
-                        output[outputOffset] = displacement <= outputOffset
-                                                   ? output[outputOffset - displacement]
-                                                   : 0U;
+                        output[outputOffset] =
+                            displacement <= outputOffset ? output[outputOffset - displacement] : 0U;
                         ++outputOffset;
                     }
                 }
@@ -1598,6 +1903,16 @@ void EmulatorCore::TriggerDma(std::uint32_t channel)
     {
         count = channel == 3U ? 0x10000U : 0x4000U;
     }
+    if (saveType_ == saveTypeEeprom && (destination >> 24U) == 0x0DU)
+    {
+        eepromAddressBits_ =
+            count == 17U || count == 18U || count == 81U || count == 82U ? 14U : 6U;
+        eepromCommand_.clear();
+    }
+    if (saveType_ == saveTypeEeprom && (source >> 24U) == 0x0DU)
+    {
+        eepromReadPosition_ = 0U;
+    }
     const bool transfer32 = (control & transfer32Bit) != 0U;
     const auto transferSize = transfer32 ? 4U : 2U;
     const auto sourceControl = (control & sourceControlMask) >> 7U;
@@ -1640,6 +1955,7 @@ void EmulatorCore::RunFrame()
     if (loaded_)
     {
         Render();
+        FlushSave();
     }
 }
 
@@ -1682,11 +1998,11 @@ void EmulatorCore::RunInstructions(std::uint32_t instructionCount)
 
 void EmulatorCore::AdvanceVideoClock()
 {
-    const auto previousLine = static_cast<std::uint32_t>(
-        (videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
+    const auto previousLine =
+        static_cast<std::uint32_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
     ++videoCycles_;
-    const auto currentLine = static_cast<std::uint32_t>(
-        (videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
+    const auto currentLine =
+        static_cast<std::uint32_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
     if (previousLine != currentLine && currentLine == visibleScanlines)
     {
         io_[interruptFlagAddress - ioBase] |= 1U;
@@ -1763,15 +2079,14 @@ void EmulatorCore::ServiceVBlankInterrupt()
     const auto savedIrqCpsr = spsrIrq_;
     const bool handlerIsThumb = (handler & 1U) != 0U;
     spsrIrq_ = savedCpsr;
-    const auto irqCpsr = (savedCpsr & ~(processorModeMask | thumbStateMask)) |
-                         processorModeIrq | interruptDisableBit;
+    const auto irqCpsr = (savedCpsr & ~(processorModeMask | thumbStateMask)) | processorModeIrq |
+                         interruptDisableBit;
     SwitchProcessorMode(irqCpsr);
     if (handlerIsThumb)
     {
         cpsr_ |= thumbStateMask;
     }
-    registers_[14] = handlerIsThumb ? interruptReturnAddress | 1U
-                                    : interruptReturnAddress + 4U;
+    registers_[14] = handlerIsThumb ? interruptReturnAddress | 1U : interruptReturnAddress + 4U;
     registers_[15] = handler & (handlerIsThumb ? ~1U : ~3U);
     waitingForFrame_ = false;
     runningInterruptHandler_ = true;
@@ -2084,17 +2399,14 @@ void EmulatorCore::RenderObjects()
                 }
                 const auto tileX = sourceX / 8U;
                 const auto tileY = sourceY / 8U;
-                const auto tileOffset = oneDimensionalMapping
-                                            ? tileNumber * 32U +
-                                                  tileY * (objectWidth / 8U) * bytesPerTile +
-                                                  tileX * bytesPerTile
-                                            : (tileNumber / 32U + tileY) * 1024U +
-                                                  ((tileNumber + tileX * (eightBit ? 2U : 1U)) %
-                                                   32U) *
-                                                      32U;
-                const auto pixelOffset = tileOffset +
-                                        (sourceY & 7U) * (eightBit ? 8U : 4U) +
-                                        (eightBit ? sourceX & 7U : (sourceX & 7U) / 2U);
+                const auto tileOffset =
+                    oneDimensionalMapping
+                        ? tileNumber * 32U + tileY * (objectWidth / 8U) * bytesPerTile +
+                              tileX * bytesPerTile
+                        : (tileNumber / 32U + tileY) * 1024U +
+                              ((tileNumber + tileX * (eightBit ? 2U : 1U)) % 32U) * 32U;
+                const auto pixelOffset = tileOffset + (sourceY & 7U) * (eightBit ? 8U : 4U) +
+                                         (eightBit ? sourceX & 7U : (sourceX & 7U) / 2U);
                 const auto vramOffset = 0x10000U + pixelOffset;
                 if (vramOffset >= 0x18000U)
                 {
@@ -2120,27 +2432,24 @@ void EmulatorCore::RenderObjects()
                     const auto secondTargets = (blendControl >> 8U) & 0x003FU;
                     const auto blendAlpha = Read16(blendAlphaAddress);
                     if ((blendControl & (3U << 6U)) == (1U << 6U) &&
-                        (firstTargets & (1U << 4U)) != 0U &&
-                        (secondTargets & (1U << 5U)) != 0U)
+                        (firstTargets & (1U << 4U)) != 0U && (secondTargets & (1U << 5U)) != 0U)
                     {
                         const auto eva = std::min<std::uint32_t>(blendAlpha & 31U, 16U);
                         const auto evb = std::min<std::uint32_t>((blendAlpha >> 8U) & 31U, 16U);
-                        const auto backgroundColor = static_cast<std::uint16_t>(
-                            ((pixels_[index] >> 19U) & 31U) |
-                            (((pixels_[index] >> 11U) & 31U) << 5U) |
-                            (((pixels_[index] >> 3U) & 31U) << 10U));
-                        const auto blendChannel = [eva, evb](std::uint32_t foreground,
-                                                             std::uint32_t background)
-                        {
-                            return std::min((foreground * eva + background * evb) / 16U, 31U);
-                        };
+                        const auto backgroundColor =
+                            static_cast<std::uint16_t>(((pixels_[index] >> 19U) & 31U) |
+                                                       (((pixels_[index] >> 11U) & 31U) << 5U) |
+                                                       (((pixels_[index] >> 3U) & 31U) << 10U));
+                        const auto blendChannel =
+                            [eva, evb](std::uint32_t foreground, std::uint32_t background)
+                        { return std::min((foreground * eva + background * evb) / 16U, 31U); };
                         const auto red = blendChannel(color & 31U, backgroundColor & 31U);
-                        const auto green = blendChannel((color >> 5U) & 31U,
-                                                        (backgroundColor >> 5U) & 31U);
-                        const auto blue = blendChannel((color >> 10U) & 31U,
-                                                       (backgroundColor >> 10U) & 31U);
-                        pixels_[index] = ExpandColor(static_cast<std::uint16_t>(
-                            red | (green << 5U) | (blue << 10U)));
+                        const auto green =
+                            blendChannel((color >> 5U) & 31U, (backgroundColor >> 5U) & 31U);
+                        const auto blue =
+                            blendChannel((color >> 10U) & 31U, (backgroundColor >> 10U) & 31U);
+                        pixels_[index] = ExpandColor(
+                            static_cast<std::uint16_t>(red | (green << 5U) | (blue << 10U)));
                     }
                     else
                     {

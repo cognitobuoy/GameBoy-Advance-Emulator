@@ -20,12 +20,20 @@ target_link_libraries(${TEST_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET} ${GLAD_OP
 # Catch2's headers are third-party code; keep the project's strict warning
 # policy on our test source without treating vendor headers as project code.
 target_link_libraries(${TEST_TARGET} PRIVATE Catch2::Catch2WithMain)
+# Catch2 uses __COUNTER__ to generate unique test names. Recent Clang versions
+# warn about this extension in C++20 mode; keep that vendor macro warning from
+# failing the project test target under -Werror.
 target_include_directories(${TEST_TARGET} SYSTEM PRIVATE ${Catch2_SOURCE_DIR}/src)
 target_include_directories(${TEST_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_compile_definitions(${TEST_TARGET} PRIVATE GBA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
+# Clang diagnoses Catch2's __COUNTER__ macro as a C2y extension. The project
+# options target adds -Werror, so make this exception a later option.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(${TEST_TARGET} PRIVATE -Wno-error=c2y-extensions)
+endif()
 if(MSVC)
   add_test(NAME ${TEST_TARGET} COMMAND ${TEST_TARGET})
 else()
   include(Catch)
-  catch_discover_tests(${TEST_TARGET})
+  catch_discover_tests(${TEST_TARGET} DISCOVERY_MODE PRE_TEST)
 endif()

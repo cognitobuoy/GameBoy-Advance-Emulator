@@ -16,7 +16,8 @@ namespace gba::pages
 PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                             const memory::String& configPath, const memory::String& localeDirectory,
                             std::string_view appVersion, float scale, const UITheme& theme,
-                            bool& themeDropdownOpen, bool& localeDropdownOpen)
+                            bool& themeDropdownOpen, bool& localeDropdownOpen,
+                            bool& verticalSyncDropdownOpen)
 {
     const float textScale = scale * theme.textScale;
     ui.Text(strings.Text("settings.heading"), theme.settingsHeadingWidth * scale,
@@ -64,6 +65,7 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     if (themeDropdownOpen && !themeWasOpen)
     {
         localeDropdownOpen = false;
+        verticalSyncDropdownOpen = false;
     }
 
     components::SectionLabel(ui, strings.Text("settings.locale"), scale, theme);
@@ -97,6 +99,40 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     if (localeDropdownOpen && !localeWasOpen)
     {
         themeDropdownOpen = false;
+        verticalSyncDropdownOpen = false;
+    }
+
+    components::SectionLabel(ui, strings.Text("settings.vsync"), scale, theme);
+    constexpr std::array<std::pair<const char*, bool>, 2> verticalSyncOptions{
+        {{"settings.vsync_on", true}, {"settings.vsync_off", false}}};
+    std::array<std::string_view, verticalSyncOptions.size()> verticalSyncLabels{};
+    std::size_t selectedVerticalSync = config.verticalSync ? 0U : 1U;
+    for (std::size_t index = 0; index < verticalSyncOptions.size(); ++index)
+    {
+        verticalSyncLabels[index] = strings.Text(verticalSyncOptions[index].first);
+    }
+    const bool verticalSyncWasOpen = verticalSyncDropdownOpen;
+    if (components::Dropdown(ui, verticalSyncLabels, selectedVerticalSync,
+                             verticalSyncDropdownOpen, theme))
+    {
+        const auto& option = verticalSyncOptions[selectedVerticalSync];
+        try
+        {
+            auto updatedConfig = config;
+            updatedConfig.verticalSync = option.second;
+            SaveConfig(configPath, updatedConfig);
+            config = std::move(updatedConfig);
+            GBA_LOG_INFO("Vertical sync changed to %s", option.second ? "on" : "off");
+        }
+        catch (const std::exception& error)
+        {
+            GBA_LOG_ERROR("Could not save vertical sync setting: %s", error.what());
+        }
+    }
+    if (verticalSyncDropdownOpen && !verticalSyncWasOpen)
+    {
+        themeDropdownOpen = false;
+        localeDropdownOpen = false;
     }
     ui.Text(strings.Text("settings.session_note"), theme.settingsNoteWidth * scale, textScale,
             theme.mutedText);

@@ -56,6 +56,7 @@ class EmulatorApp
     Page page_{Page::Library};
     bool themeDropdownOpen_{false};
     bool localeDropdownOpen_{false};
+    bool verticalSyncDropdownOpen_{false};
     bool previousMousePressed_{false};
     float libraryScrollOffset_{0.0F};
     int libraryColumns_{3};

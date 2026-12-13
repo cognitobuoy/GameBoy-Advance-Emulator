@@ -11,6 +11,7 @@ struct AppConfig
 {
     UITheme uiTheme{defaultUITheme};
     memory::String locale{"en"};
+    bool verticalSync{true};
 };
 
 struct LoadedConfig

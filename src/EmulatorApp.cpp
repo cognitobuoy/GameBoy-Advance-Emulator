@@ -22,6 +22,10 @@ EmulatorApp::EmulatorApp(AppConfig config, memory::String configPath, Localizati
       localization_(std::move(localization)), configPath_(std::move(configPath)),
       localeDirectory_(std::move(localeDirectory)), badge_(renderer_.LoadImage(badgePath))
 {
+    if (!config_.verticalSync)
+    {
+        window_.SetVerticalSync(false);
+    }
     for (auto& game : games_)
     {
         memory::String artworkPath = memory::Concatenate(GBA_EMULATOR_ASSET_DIR, "/games/");
@@ -186,9 +190,14 @@ void EmulatorApp::DrawFrame()
     if (page_ == Page::Settings)
     {
         const auto oldLanguage = localization_.Language();
+        const bool oldVerticalSync = config_.verticalSync;
         action = pages::DrawSettingsPage(ui_, localization_, config_, configPath_, localeDirectory_,
                                          applicationVersion, scale, theme, themeDropdownOpen_,
-                                         localeDropdownOpen_);
+                                         localeDropdownOpen_, verticalSyncDropdownOpen_);
+        if (config_.verticalSync != oldVerticalSync)
+        {
+            window_.SetVerticalSync(config_.verticalSync);
+        }
         if (oldLanguage != localization_.Language())
         {
             window_.SetTitle(localization_.Text("window.title"));

@@ -66,6 +66,7 @@ class Window
     void SetKeyCallback(KeyCallback callback);
     void SetScrollCallback(ScrollCallback callback);
     void SetTitle(std::string_view title);
+    void SetVerticalSync(bool enabled);
     [[nodiscard]] bool ShouldClose() const;
     [[nodiscard]] bool LeftMousePressed() const;
     void Close();

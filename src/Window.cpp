@@ -106,6 +106,7 @@ struct Window::Impl
     HWND handle{nullptr};
     HDC deviceContext{nullptr};
     HGLRC glContext{nullptr};
+    PROC swapIntervalProcedure{nullptr};
 
     static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
                                             LPARAM lParam);
@@ -548,10 +549,11 @@ Window::Window(int width, int height, std::string_view title, WindowDecoration d
         {
             throw std::runtime_error("Could not create an OpenGL 4.6 core context");
         }
-        const PROC swapIntervalProcedure = wglGetProcAddress("wglSwapIntervalEXT");
-        if (IsValidWglProcedure(swapIntervalProcedure))
+        impl_->swapIntervalProcedure = wglGetProcAddress("wglSwapIntervalEXT");
+        if (IsValidWglProcedure(impl_->swapIntervalProcedure))
         {
-            const auto swapInterval = reinterpret_cast<SwapInterval>(swapIntervalProcedure);
+            const auto swapInterval =
+                reinterpret_cast<SwapInterval>(impl_->swapIntervalProcedure);
             swapInterval(1);
         }
         if (gladLoadGL(LoadOpenGLFunction) == 0)
@@ -687,6 +689,24 @@ void Window::SetTitle(std::string_view title)
 #else
     const memory::String windowTitle(title);
     glfwSetWindowTitle(impl_->handle, windowTitle.c_str());
+#endif
+}
+
+void Window::SetVerticalSync(bool enabled)
+{
+#if defined(_WIN32)
+    if (!IsValidWglProcedure(impl_->swapIntervalProcedure))
+    {
+        GBA_LOG_WARNING("The graphics driver does not support changing vertical sync");
+        return;
+    }
+    const auto swapInterval = reinterpret_cast<SwapInterval>(impl_->swapIntervalProcedure);
+    if (swapInterval(enabled ? 1 : 0) == 0)
+    {
+        GBA_LOG_WARNING("Could not change vertical sync to %s", enabled ? "on" : "off");
+    }
+#else
+    glfwSwapInterval(enabled ? 1 : 0);
 #endif
 }
 

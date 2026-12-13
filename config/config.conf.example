@@ -1,5 +1,6 @@
 # Copy to the user config directory as config.conf or pass --config /path/to/config.conf
 locale = en
+vsync = on
 color_theme = light
 
 component_scale = 1.0

@@ -267,6 +267,22 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
             }
             config.locale = value;
         }
+        else if (key == "vsync")
+        {
+            if (value == "on")
+            {
+                config.verticalSync = true;
+            }
+            else if (value == "off")
+            {
+                config.verticalSync = false;
+            }
+            else
+            {
+                throw std::runtime_error("VSync must be 'on' or 'off' on config line " +
+                                         std::to_string(lineNumber));
+            }
+        }
         else if (key == "color_theme")
         {
             SetColorTheme(theme, ParseColorTheme(value, lineNumber));
@@ -359,6 +375,7 @@ void SaveConfig(std::string_view path, const AppConfig& config)
     file << "# Game Boy Advance Emulator configuration\n"
          << std::setprecision(std::numeric_limits<float>::max_digits10)
          << "locale = " << config.locale << "\n"
+         << "vsync = " << (config.verticalSync ? "on" : "off") << "\n"
          << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n"
          << "component_scale = " << theme.componentScale << "\n"
          << "text_scale = " << theme.textScale << "\n"

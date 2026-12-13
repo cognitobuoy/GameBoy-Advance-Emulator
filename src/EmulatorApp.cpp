@@ -22,6 +22,12 @@ EmulatorApp::EmulatorApp(AppConfig config, memory::String configPath, Localizati
       localization_(std::move(localization)), configPath_(std::move(configPath)),
       localeDirectory_(std::move(localeDirectory)), badge_(renderer_.LoadImage(badgePath))
 {
+    for (auto& game : games_)
+    {
+        memory::String artworkPath = memory::Concatenate(GBA_EMULATOR_ASSET_DIR, "/games/");
+        artworkPath.append(game.artworkPath);
+        game.artwork = renderer_.LoadImage(artworkPath);
+    }
     window_.SetKeyCallback([this](KeyCode key, KeyAction action) { OnKey(key, action); });
     window_.SetScrollCallback([this](double yOffset) { OnScroll(yOffset); });
 }

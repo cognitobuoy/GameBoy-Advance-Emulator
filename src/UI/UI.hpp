@@ -65,14 +65,13 @@ struct UITheme
     float libraryScrollBottomInset{300.0F};
     float libraryCoverWidth{102.0F};
     float libraryCoverWidthRatio{0.31F};
-    float libraryCoverImageSize{64.0F};
-    float libraryCoverImageHeightRatio{0.43F};
+    float libraryCoverImageSize{96.0F};
+    float libraryCoverImageHeightRatio{0.82F};
+    float libraryCoverAspectRatio{0.75F};
     float libraryHeadingWidth{48.0F};
     float libraryHeadingTextScale{2.3F};
     float librarySubtitleWidth{30.0F};
     float librarySubtitleTextScale{1.2F};
-    float libraryCoverLabelWidth{22.0F};
-    float libraryCoverLabelTextScale{0.9F};
     float libraryGameTitleWidth{58.0F};
     float libraryGameTitleTextScale{1.25F};
     float libraryPlatformWidth{24.0F};
@@ -90,7 +89,6 @@ struct UITheme
     float dropdownGapFactor{0.15F};
     float dropdownOuterPaddingFactor{2.0F};
     float libraryCoverGapFactor{0.25F};
-    float libraryCoverPaddingFactor{0.35F};
     float libraryTextGapFactor{0.5F};
     float libraryCoverRadiusFactor{0.75F};
     float titleBarBadgeSize{22.0F};

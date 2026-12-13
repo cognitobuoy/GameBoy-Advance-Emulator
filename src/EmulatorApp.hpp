@@ -5,6 +5,7 @@
 #include "UI/Renderer2D.hpp"
 #include "UI/UI.hpp"
 #include "Window.hpp"
+#include "pages/LibraryPage.hpp"
 #include "pages/PageAction.hpp"
 
 #include <array>
@@ -34,9 +35,14 @@ class EmulatorApp
         Settings
     };
 
-    static constexpr std::array<const char*, 6> games_{"game.pokemon", "game.zelda",
-                                                       "game.metroid", "game.advance_wars",
-                                                       "game.kirby",   "game.mario_kart"};
+    std::array<pages::LibraryGame, 6> games_{{
+        {"game.pokemon", "genre.rpg", "emerald.ppm", 2004},
+        {"game.zelda", "genre.adventure", "zelda.ppm", 2002},
+        {"game.metroid", "genre.action", "metroid.ppm", 2002},
+        {"game.advance_wars", "genre.strategy", "advance_wars.ppm", 2001},
+        {"game.kirby", "genre.platform", "kirby.ppm", 2004},
+        {"game.mario_kart", "genre.racing", "mario_kart.ppm", 2001},
+    }};
     Window window_;
     Renderer2D renderer_;
     AppConfig config_;

@@ -378,7 +378,7 @@ Window::Window(int width, int height, std::string_view title) : impl_(std::make_
     throw std::runtime_error("Failed to create OpenGL 4.6 window");
   }
 #if defined(GBA_APPLICATION_ICON_PATH)
-  const auto iconData = LoadApplicationIcon();
+  auto iconData = LoadApplicationIcon();
   if (iconData.has_value()) {
     GLFWimage iconImage{iconData->width, iconData->height, iconData->pixels.data()};
     glfwSetWindowIcon(impl_->handle, 1, &iconImage);

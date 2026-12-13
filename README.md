@@ -75,6 +75,10 @@ ctest --preset dev-clang-sanitizers
 
 The test executable target is `ProjectTests`, with output name `project-tests` (`project-tests.exe` on Windows). The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets enable tests and register them with CTest; run the matching `ctest --preset` command after building. Use `UIDemo` for interactive verification of the shared UI layout and component APIs.
 
+## Continuous integration
+
+The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on project C++ sources.
+
 Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
 
 ## Theme screenshots

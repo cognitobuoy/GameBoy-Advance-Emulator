@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and clang-tidy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            c_compiler: clang
+            cxx_compiler: clang++
+          - os: windows-latest
+            c_compiler: clang-cl
+            cxx_compiler: clang-cl
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang clang-tidy ninja-build libgl1-mesa-dev xorg-dev
+
+      - name: Set up MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Windows LLVM and Ninja
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install llvm ninja --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$env:ProgramFiles\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Configure
+        run: >
+          cmake -S . -B build/ci -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx_compiler }}
+          -DGBA_EMULATOR_SANITIZERS=OFF
+          -DBUILD_TESTING=ON
+
+      - name: Build
+        run: cmake --build build/ci --parallel 2
+
+      - name: Run clang-tidy checks
+        if: runner.os == 'Linux'
+        run: find src examples test -type f -name '*.cpp' -print0 | xargs -0 clang-tidy --checks=clang-analyzer-* --warnings-as-errors=* -p build/ci
+
+      - name: Run clang-tidy checks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem src, examples, test -Recurse -Filter *.cpp | ForEach-Object { $_.FullName }
+          foreach ($file in $files) {
+            clang-tidy --checks=clang-analyzer-* --warnings-as-errors=* -p build/ci $file
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run tests
+        run: ctest --test-dir build/ci --output-on-failure

@@ -790,7 +790,10 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
     }
     else if (region == (paletteRamBase >> 24U))
     {
-        palette_[(address - paletteRamBase) & (paletteRamSize - 1U)] = value;
+        const auto offset = (address - paletteRamBase) & (paletteRamSize - 2U);
+        // Palette memory is halfword-only; byte stores drive both byte lanes.
+        palette_[offset] = value;
+        palette_[offset + 1U] = value;
     }
     else if (region == (videoRamBase >> 24U))
     {
@@ -800,11 +803,20 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
         {
             offset -= 0x8000U;
         }
-        vram_[offset] = value;
+        const auto mode = displayControl_ & 7U;
+        const auto backgroundVramSize = mode <= 2U ? 0x10000U : mode <= 5U ? 0x14000U : 0U;
+        if (offset < backgroundVramSize)
+        {
+            // Background VRAM byte stores duplicate the byte across its halfword.
+            const auto halfwordOffset = offset & ~std::size_t{1U};
+            vram_[halfwordOffset] = value;
+            vram_[halfwordOffset + 1U] = value;
+        }
+        // OBJ VRAM is halfword-only, so byte stores there have no effect.
     }
     else if (region == (objectRamBase >> 24U))
     {
-        oam_[(address - objectRamBase) & (objectRamSize - 1U)] = value;
+        // OAM is halfword-only; byte stores are ignored by the GBA.
     }
 }
 
@@ -813,6 +825,33 @@ void EmulatorCore::Write16(std::uint32_t address, std::uint16_t value)
     if ((address >> 24U) == 0x0DU && saveType_ == saveTypeEeprom)
     {
         WriteEepromBit(value);
+        return;
+    }
+    const auto region = address >> 24U;
+    if (region == (paletteRamBase >> 24U))
+    {
+        const auto offset = (address - paletteRamBase) & (paletteRamSize - 2U);
+        palette_[offset] = static_cast<std::uint8_t>(value);
+        palette_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+        return;
+    }
+    if (region == (videoRamBase >> 24U))
+    {
+        auto offset = (address - videoRamBase) & 0x1FFFFU;
+        // Keep the 96 KiB physical VRAM mirror consistent for halfword writes.
+        if (offset >= videoRamSize)
+        {
+            offset -= 0x8000U;
+        }
+        vram_[offset] = static_cast<std::uint8_t>(value);
+        vram_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+        return;
+    }
+    if (region == (objectRamBase >> 24U))
+    {
+        const auto offset = (address - objectRamBase) & (objectRamSize - 2U);
+        oam_[offset] = static_cast<std::uint8_t>(value);
+        oam_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
         return;
     }
     Write8(address, static_cast<std::uint8_t>(value));
@@ -3291,8 +3330,15 @@ void EmulatorCore::RenderObjects(
 
 void EmulatorCore::SetKeys(std::uint32_t keys)
 {
+    const auto pressedKeys = static_cast<std::uint16_t>(keys & 0x03FFU);
+    const auto currentPressedKeys = static_cast<std::uint16_t>(~keyInput_) & 0x03FFU;
+    if (pressedKeys == currentPressedKeys)
+    {
+        return;
+    }
+
     const auto previousKeysPressed = static_cast<std::uint16_t>(~keyInput_) & 0x03FFU;
-    keyInput_ = static_cast<std::uint16_t>(~keys) & 0x03FFU;
+    keyInput_ = static_cast<std::uint16_t>(~pressedKeys) & 0x03FFU;
     if (!loaded_)
     {
         return;

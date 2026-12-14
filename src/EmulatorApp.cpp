@@ -111,6 +111,7 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
         }
         if (bit != 0U)
         {
+            const auto previousGameKeys = gameKeys_;
             if (action == KeyAction::Release)
             {
                 gameKeys_ &= ~bit;
@@ -119,7 +120,10 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
             {
                 gameKeys_ |= bit;
             }
-            emulator_.SetKeys(gameKeys_);
+            if (gameKeys_ != previousGameKeys)
+            {
+                emulator_.SetKeys(gameKeys_);
+            }
         }
         if (key == KeyCode::Escape && action == KeyAction::Press)
         {

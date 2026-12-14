@@ -455,6 +455,24 @@ TEST_CASE("ARM keypad register reports active-low button state")
     REQUIRE(pixels.front() == ExpandedColor(0x03FEU));
 }
 
+TEST_CASE("Keypad state masks buttons, replaces held inputs, and ignores repeated states")
+{
+    ArmRomBuilder builder;
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-keypad-state.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+
+    emulator.SetKeys((1U << 0U) | (1U << 9U) | (1U << 15U));
+    REQUIRE(emulator.Diagnostics().keyInput == 0x01FEU);
+
+    emulator.SetKeys(1U << 1U);
+    REQUIRE(emulator.Diagnostics().keyInput == 0x03FDU);
+
+    emulator.SetKeys(1U << 1U);
+    REQUIRE(emulator.Diagnostics().keyInput == 0x03FDU);
+}
+
 TEST_CASE("Bitmap modes 4 and 5 render indexed and bounded direct-color pixels")
 {
     SECTION("Mode 4 uses palette indices and the selected page")

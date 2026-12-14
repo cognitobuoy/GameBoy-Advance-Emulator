@@ -652,6 +652,12 @@ std::uint32_t EmulatorCore::Read32(std::uint32_t address) const
            (static_cast<std::uint32_t>(Read16(alignedAddress + 2U)) << 16U);
 }
 
+std::uint32_t EmulatorCore::ReadCpuWord(std::uint32_t address) const
+{
+    // ARM7TDMI aligns LDR/SWP reads, then rotates the word by the discarded address bits.
+    return std::rotr(Read32(address), static_cast<int>((address & 3U) * 8U));
+}
+
 void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
 {
     const auto region = address >> 24U;
@@ -1199,7 +1205,7 @@ void EmulatorCore::StepArm()
         }
         else
         {
-            const auto previous = Read32(base);
+            const auto previous = ReadCpuWord(base);
             Write32(base, source);
             registers_[destination] = previous;
         }
@@ -1325,7 +1331,7 @@ void EmulatorCore::StepArm()
         const bool byte = (instruction & (1U << 22U)) != 0U;
         if ((instruction & (1U << 20U)) != 0U)
         {
-            registers_[rd] = byte ? Read8(transferAddress) : Read32(transferAddress);
+            registers_[rd] = byte ? Read8(transferAddress) : ReadCpuWord(transferAddress);
             if (rd == 15U)
             {
                 registers_[15] &= ~3U;
@@ -1591,7 +1597,7 @@ void EmulatorCore::StepThumb()
                 static_cast<std::int32_t>(static_cast<std::int8_t>(Read8(address))));
             break;
         case 4: // LDR
-            registers_[destination] = Read32(address);
+            registers_[destination] = ReadCpuWord(address);
             break;
         case 5: // LDRH
             registers_[destination] = Read16(address);
@@ -1855,7 +1861,7 @@ void EmulatorCore::StepThumb()
         const auto destination = (instruction >> 8U) & 7U;
         if (load)
         {
-            registers_[destination] = Read32(address);
+            registers_[destination] = ReadCpuWord(address);
         }
         else
         {
@@ -1958,7 +1964,7 @@ void EmulatorCore::StepThumb()
         const auto address = registers_[rb] + offset;
         if (load)
         {
-            registers_[rd] = byte ? Read8(address) : Read32(address);
+            registers_[rd] = byte ? Read8(address) : ReadCpuWord(address);
         }
         else if (byte)
         {

@@ -113,6 +113,12 @@ class ArmRomBuilder
         return 0xE2800000U | (source << 16U) | (destination << 12U) | immediate;
     }
 
+    [[nodiscard]] static constexpr std::uint32_t
+    SubImmediate(std::uint32_t destination, std::uint32_t source, std::uint32_t immediate)
+    {
+        return 0xE2400000U | (source << 16U) | (destination << 12U) | immediate;
+    }
+
     [[nodiscard]] static constexpr std::uint32_t Strh(std::uint32_t source, std::uint32_t base,
                                                       std::uint32_t offset = 0)
     {
@@ -359,6 +365,61 @@ TEST_CASE("ARM word swap returns the old memory value and stores the new value")
 
     const auto pixels = RunRom(builder, "gba-emulator-arm-swp.gba");
     REQUIRE(pixels.front() == ExpandedColor(13));
+}
+
+TEST_CASE("ARM7 unaligned word loads and swaps rotate reads while stores align down")
+{
+    SECTION("LDR rotates the aligned word according to the byte address")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4U, workRamAddress);
+        builder.LoadLiteral(1U, 0x12345678U);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 4U));
+        builder.Emit(ArmRomBuilder::AddImmediate(4U, 4U, 1U));
+        builder.Emit(ArmRomBuilder::LdrWord(2U, 4U));
+        builder.Emit(ArmRomBuilder::Strh(2U, 0U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-unaligned-ldr.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x3456U));
+    }
+    SECTION("STR rounds down to a word address without rotating its value")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4U, workRamAddress);
+        builder.LoadLiteral(1U, 0x12345678U);
+        builder.Emit(ArmRomBuilder::AddImmediate(4U, 4U, 1U));
+        builder.Emit(ArmRomBuilder::StrWord(1U, 4U));
+        builder.Emit(ArmRomBuilder::SubImmediate(4U, 4U, 1U));
+        builder.Emit(ArmRomBuilder::LdrWord(2U, 4U));
+        builder.Emit(ArmRomBuilder::Strh(2U, 0U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-unaligned-str.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x5678U));
+    }
+    SECTION("SWP rotates its returned word but aligns the stored word")
+    {
+        ArmRomBuilder builder;
+        EmitMode3AndVRAM(builder);
+        builder.LoadLiteral(4U, workRamAddress);
+        builder.Emit(0xE1A05004U); // MOV r5, r4 preserves the aligned RAM address.
+        builder.LoadLiteral(1U, 0x12345678U);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 4U));
+        builder.Emit(ArmRomBuilder::AddImmediate(4U, 4U, 1U));
+        builder.LoadLiteral(1U, 0xABCDEF00U);
+        builder.Emit(0xE1042091U); // SWP r2, r1, [r4].
+        builder.Emit(ArmRomBuilder::Strh(2U, 0U));
+        builder.Emit(ArmRomBuilder::LdrWord(3U, 5U));
+        builder.Emit(ArmRomBuilder::Strh(3U, 0U, 2U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-unaligned-swp.gba");
+        REQUIRE(pixels[0] == ExpandedColor(0x3456U));
+        REQUIRE(pixels[1] == ExpandedColor(0xEF00U));
+    }
 }
 
 TEST_CASE("ARM multiply, multiply-accumulate, and block transfers preserve register values")

@@ -39,12 +39,24 @@ constexpr std::uint32_t interruptEnableAddress = ioBase + 0x200U;
 constexpr std::uint32_t interruptFlagAddress = ioBase + 0x202U;
 constexpr std::uint32_t interruptMasterEnableAddress = ioBase + 0x208U;
 constexpr std::uint32_t userInterruptHandlerAddress = 0x03007FFCU;
+constexpr std::uint32_t biosInterruptCheckFlagAddress = 0x03007FF8U;
 constexpr std::uint32_t blendControlAddress = ioBase + 0x50U;
 constexpr std::uint32_t blendAlphaAddress = ioBase + 0x52U;
 constexpr std::uint32_t keypadAddress = 0x04000130U;
+constexpr std::uint16_t vblankInterruptBit = 1U;
+constexpr std::uint16_t keypadInterruptBit = 1U << 12U;
+constexpr std::uint16_t vblankIrqEnableBit = 1U << 3U;
+constexpr std::uint16_t keypadIrqEnableBit = 1U << 14U;
+constexpr std::uint16_t keypadIrqConditionBit = 1U << 15U;
 constexpr std::uint32_t dmaRegisterBase = ioBase + 0xB0U;
 constexpr std::uint32_t dmaChannelStride = 12U;
 constexpr std::uint32_t dmaControlOffset = 10U;
+constexpr std::uint32_t timerRegisterBase = ioBase + 0x100U;
+constexpr std::uint32_t timerRegisterStride = 4U;
+constexpr std::uint16_t timerCascadeBit = 1U << 2U;
+constexpr std::uint16_t timerIrqEnableBit = 1U << 6U;
+constexpr std::uint16_t timerEnableBit = 1U << 7U;
+constexpr std::uint16_t timerInterruptMask = (1U << 3U) | (1U << 4U) | (1U << 5U) | (1U << 6U);
 constexpr std::uint32_t paletteRamBase = 0x05000000U;
 constexpr std::uint32_t videoRamBase = 0x06000000U;
 constexpr std::uint32_t objectRamBase = 0x07000000U;
@@ -322,17 +334,52 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
                    romText.find("EEPROM_F_V") != std::string_view::npos)
                     ? saveTypeEeprom
                     : saveTypeNone;
+    saveTypeInferred_ = saveType_ == saveTypeNone;
+    if (saveTypeInferred_)
+    {
+        saveType_ = saveTypeSram;
+    }
     auto romFilePath = std::filesystem::path(nativePath);
     auto saveFileName = romFilePath.filename();
     saveFileName.replace_extension(".sav");
     auto saveFilePath = saveDirectory.empty() ? romFilePath.parent_path() / saveFileName
                                               : std::filesystem::path(saveDirectory) / saveFileName;
     savePath_ = saveFilePath.string();
+    eepromAddressBits_ = 6U;
+    std::error_code fileSizeError;
+    const auto existingSaveSize = std::filesystem::file_size(saveFilePath, fileSizeError);
+    if (!fileSizeError)
+    {
+        if (saveTypeInferred_)
+        {
+            if (existingSaveSize == 512U || existingSaveSize == 8U * 1024U)
+            {
+                saveType_ = saveTypeEeprom;
+                saveTypeInferred_ = false;
+                eepromAddressBits_ = existingSaveSize == 512U ? 6U : 14U;
+            }
+            else if (existingSaveSize == 64U * 1024U)
+            {
+                saveType_ = saveTypeFlash64;
+                saveTypeInferred_ = false;
+            }
+            else if (existingSaveSize == 128U * 1024U)
+            {
+                saveType_ = saveTypeFlash128;
+                saveTypeInferred_ = false;
+            }
+        }
+        else if (saveType_ == saveTypeEeprom && existingSaveSize == 8U * 1024U)
+        {
+            eepromAddressBits_ = 14U;
+        }
+    }
     const auto saveSize = saveType_ == saveTypeSram       ? 32U * 1024U
                           : saveType_ == saveTypeFlash64  ? 64U * 1024U
                           : saveType_ == saveTypeFlash128 ? 128U * 1024U
-                          : saveType_ == saveTypeEeprom   ? 8U * 1024U
-                                                          : 0U;
+                          : saveType_ == saveTypeEeprom
+                              ? eepromAddressBits_ == 6U ? 512U : 8U * 1024U
+                              : 0U;
     saveData_.assign(saveSize, 0xFFU);
     if (saveSize != 0U)
     {
@@ -356,12 +403,14 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     eepromCommand_.clear();
     eepromReadBits_.clear();
     eepromReadPosition_ = 0U;
-    eepromAddressBits_ = 6U;
     std::fill(soundPhase_.begin(), soundPhase_.end(), 0.0);
     std::fill(soundFifoRead_.begin(), soundFifoRead_.end(), 0U);
     std::fill(soundFifoWrite_.begin(), soundFifoWrite_.end(), 0U);
     std::fill(soundFifoCount_.begin(), soundFifoCount_.end(), 0U);
     std::fill(directSoundPhase_.begin(), directSoundPhase_.end(), 0.0);
+    directSoundSample_.fill(0);
+    timerCounter_.fill(0U);
+    timerPrescalerPhase_.fill(0U);
     soundChannelEnabled_.fill(false);
     noiseLfsr_ = 0x7FFFU;
     audioSampleRemainder_ = 0U;
@@ -369,6 +418,8 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     flashCommandState_ = 0U;
     flashCommand_ = 0U;
     flashBank_ = 0U;
+    saveProbeOffsets_.fill(0U);
+    saveProbeValues_.fill(0U);
     saveDirty_ = false;
     ewram_.assign(externalWorkRamSize, 0);
     iwram_.assign(internalWorkRamSize, 0);
@@ -388,13 +439,19 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     cpsr_ = 0x1FU;
     displayControl_ = 0;
     keyInput_ = 0x03FF;
+    waitingInterruptMask_ = 0U;
     videoCycles_ = 0U;
     waitingForFrame_ = false;
+    waitingForInterrupt_ = false;
+    waitingRequiresEnabledInterrupt_ = false;
     runningInterruptHandler_ = false;
     loggedUnimplementedInstruction_ = false;
     instructionsExecuted_ = 0U;
     unimplementedInstructionAddress_ = 0U;
     unimplementedInstruction_ = 0U;
+    unsupportedSoftwareInterruptAddress_ = 0U;
+    unsupportedSoftwareInterruptNumber_ = 0U;
+    loggedUnsupportedSoftwareInterrupt_ = false;
     loaded_ = true;
     return true;
 }
@@ -423,15 +480,24 @@ bool EmulatorCore::Unload()
     flashCommandState_ = 0U;
     flashCommand_ = 0U;
     flashBank_ = 0U;
+    saveProbeOffsets_.fill(0U);
+    saveProbeValues_.fill(0U);
     eepromAddressBits_ = 6U;
     eepromReadPosition_ = 0U;
     saveDirty_ = false;
+    saveTypeInferred_ = false;
     soundPhase_.fill(0.0);
     soundFifoRead_.fill(0U);
     soundFifoWrite_.fill(0U);
     soundFifoCount_.fill(0U);
     directSoundPhase_.fill(0.0);
+    directSoundSample_.fill(0);
+    timerCounter_.fill(0U);
+    timerPrescalerPhase_.fill(0U);
     soundChannelEnabled_.fill(false);
+    waitingInterruptMask_ = 0U;
+    waitingForInterrupt_ = false;
+    waitingRequiresEnabledInterrupt_ = false;
     noiseLfsr_ = 0x7FFFU;
     audioSampleRemainder_ = 0U;
     std::fill(std::begin(registers_), std::end(registers_), 0U);
@@ -450,6 +516,9 @@ bool EmulatorCore::Unload()
     instructionsExecuted_ = 0U;
     unimplementedInstructionAddress_ = 0U;
     unimplementedInstruction_ = 0U;
+    unsupportedSoftwareInterruptAddress_ = 0U;
+    unsupportedSoftwareInterruptNumber_ = 0U;
+    loggedUnsupportedSoftwareInterrupt_ = false;
     loaded_ = false;
     return true;
 }
@@ -525,6 +594,16 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
         if (address >= keypadAddress && address <= keypadAddress + 1U)
         {
             return static_cast<std::uint8_t>(keyInput_ >> ((address & 1U) * 8U));
+        }
+        if (address >= timerRegisterBase && address < timerRegisterBase + 4U * timerRegisterStride)
+        {
+            const auto timerOffset = address - timerRegisterBase;
+            const auto timer = timerOffset / timerRegisterStride;
+            const auto registerOffset = timerOffset % timerRegisterStride;
+            if (registerOffset < 2U)
+            {
+                return static_cast<std::uint8_t>(timerCounter_[timer] >> (registerOffset * 8U));
+            }
         }
         return io_[(address - ioBase) & (ioSize - 1U)];
     }
@@ -620,6 +699,41 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
         {
             // IF is a write-one-to-clear register on GBA hardware.
             io_[ioOffset] &= static_cast<std::uint8_t>(~value);
+        }
+        else if (ioOffset >= timerRegisterBase - ioBase &&
+                 ioOffset < timerRegisterBase - ioBase + 4U * timerRegisterStride)
+        {
+            const auto timerOffset = ioOffset - (timerRegisterBase - ioBase);
+            const auto timer = timerOffset / timerRegisterStride;
+            const auto registerOffset = timerOffset % timerRegisterStride;
+            const auto timerRegisterOffset =
+                timerRegisterBase - ioBase + timer * timerRegisterStride;
+            const auto controlOffset = timerRegisterOffset + 2U;
+            const bool wasEnabled = (io_[controlOffset + 1U] & timerEnableBit) != 0U;
+            io_[ioOffset] = value;
+            const auto reload = static_cast<std::uint16_t>(
+                io_[timerRegisterOffset] |
+                (static_cast<std::uint16_t>(io_[timerRegisterOffset + 1U]) << 8U));
+            if (registerOffset < 2U)
+            {
+                if (!wasEnabled)
+                {
+                    timerCounter_[timer] = reload;
+                }
+            }
+            else if (registerOffset == 3U)
+            {
+                const bool isEnabled = (io_[controlOffset + 1U] & timerEnableBit) != 0U;
+                if (!wasEnabled && isEnabled)
+                {
+                    timerCounter_[timer] = reload;
+                    timerPrescalerPhase_[timer] = 0U;
+                }
+                else if (!isEnabled)
+                {
+                    timerPrescalerPhase_[timer] = 0U;
+                }
+            }
         }
         else
         {
@@ -741,6 +855,56 @@ std::uint8_t EmulatorCore::ReadCartridgeSave(std::uint32_t address) const
 void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
 {
     const auto offset = static_cast<std::size_t>(address & 0xFFFFU);
+    if (saveType_ == saveTypeSram && saveTypeInferred_)
+    {
+        const auto replaySaveProbe = [this](std::size_t count)
+        {
+            for (std::size_t index = 0U; index < count; ++index)
+            {
+                const auto saveOffset =
+                    static_cast<std::size_t>(saveProbeOffsets_[index]) & (saveData_.size() - 1U);
+                if (saveData_[saveOffset] != saveProbeValues_[index])
+                {
+                    saveData_[saveOffset] = saveProbeValues_[index];
+                    saveDirty_ = true;
+                }
+            }
+            flashCommandState_ = 0U;
+        };
+        if (flashCommandState_ == 0U && offset == 0x5555U && value == 0xAAU)
+        {
+            saveProbeOffsets_[0] = static_cast<std::uint16_t>(offset);
+            saveProbeValues_[0] = value;
+            flashCommandState_ = 1U;
+            return;
+        }
+        if (flashCommandState_ == 1U)
+        {
+            if (offset == 0x2AAAU && value == 0x55U)
+            {
+                saveProbeOffsets_[1] = static_cast<std::uint16_t>(offset);
+                saveProbeValues_[1] = value;
+                flashCommandState_ = 2U;
+                return;
+            }
+            replaySaveProbe(1U);
+        }
+        else if (flashCommandState_ == 2U)
+        {
+            if (offset == 0x5555U && (value == 0x90U || value == 0xF0U || value == 0xA0U ||
+                                      value == 0x80U || value == 0xB0U))
+            {
+                saveType_ = saveTypeFlash64;
+                saveTypeInferred_ = false;
+                saveData_.assign(64U * 1024U, 0xFFU);
+                saveDirty_ = true;
+            }
+            else
+            {
+                replaySaveProbe(2U);
+            }
+        }
+    }
     if (saveType_ == saveTypeSram)
     {
         const auto saveOffset = offset & (saveData_.size() - 1U);
@@ -1931,11 +2095,43 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
     {
         registers_[0] = static_cast<std::uint32_t>(std::sqrt(static_cast<double>(registers_[0])));
     }
-    else if (number == softwareInterruptHalt || number == softwareInterruptIntrWait ||
-             number == softwareInterruptVBlankIntrWait)
+    else if (number == softwareInterruptHalt)
     {
-        // Yield until the next host frame; the display continues to run while the CPU waits.
+        waitingInterruptMask_ = 0xFFFFU;
+        waitingRequiresEnabledInterrupt_ = true;
+        waitingForInterrupt_ = true;
         waitingForFrame_ = true;
+    }
+    else if (number == softwareInterruptIntrWait || number == softwareInterruptVBlankIntrWait)
+    {
+        const auto interruptMask = number == softwareInterruptVBlankIntrWait ? 1U : registers_[1];
+        waitingInterruptMask_ = static_cast<std::uint16_t>(interruptMask);
+        waitingRequiresEnabledInterrupt_ = false;
+        io_[interruptMasterEnableAddress - ioBase] = 1U;
+        io_[interruptMasterEnableAddress + 1U - ioBase] = 0U;
+        if (number == softwareInterruptVBlankIntrWait || registers_[0] != 0U)
+        {
+            const auto interruptFlags =
+                static_cast<std::uint16_t>(Read16(interruptFlagAddress) & ~interruptMask);
+            io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
+            io_[interruptFlagAddress + 1U - ioBase] =
+                static_cast<std::uint8_t>(interruptFlags >> 8U);
+            Write16(
+                biosInterruptCheckFlagAddress,
+                static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) & ~interruptMask));
+        }
+        const auto pendingInterrupts =
+            Read16(interruptFlagAddress) &
+            (waitingRequiresEnabledInterrupt_ ? Read16(interruptEnableAddress) : 0xFFFFU);
+        const auto biosPending = Read16(biosInterruptCheckFlagAddress) & interruptMask;
+        waitingForInterrupt_ = ((pendingInterrupts | biosPending) & interruptMask) == 0U;
+        if (!waitingForInterrupt_)
+        {
+            Write16(
+                biosInterruptCheckFlagAddress,
+                static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) & ~interruptMask));
+        }
+        waitingForFrame_ = waitingForInterrupt_;
     }
     else if (number == softwareInterruptCpuSet || number == softwareInterruptCpuFastSet)
     {
@@ -2006,9 +2202,18 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
         io_[0] = 0x80U;
         io_[1] = 0;
     }
+    else if (!loggedUnsupportedSoftwareInterrupt_)
+    {
+        loggedUnsupportedSoftwareInterrupt_ = true;
+        unsupportedSoftwareInterruptAddress_ = registers_[15] - (IsThumb(cpsr_) ? 2U : 4U);
+        unsupportedSoftwareInterruptNumber_ = number;
+        GBA_LOG_WARNING("Unimplemented BIOS SWI 0x%02X at 0x%08X",
+                        static_cast<unsigned int>(number),
+                        static_cast<unsigned int>(unsupportedSoftwareInterruptAddress_));
+    }
 }
 
-void EmulatorCore::TriggerDma(std::uint32_t channel)
+void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
 {
     const auto channelBase = dmaRegisterBase + channel * dmaChannelStride;
     const auto control = Read16(channelBase + dmaControlOffset);
@@ -2017,13 +2222,18 @@ void EmulatorCore::TriggerDma(std::uint32_t channel)
     constexpr std::uint16_t destinationControlMask = 3U << 5U;
     constexpr std::uint16_t sourceControlMask = 3U << 7U;
     constexpr std::uint16_t startTimingMask = 3U << 12U;
+    constexpr std::uint16_t repeatBit = 1U << 9U;
     const auto destination = Read32(channelBase + 4U);
     const bool directSoundDestination =
         destination == ioBase + soundFifoAOffset || destination == ioBase + soundFifoBOffset;
-    if ((control & enableBit) == 0U ||
-        ((control & startTimingMask) != 0U && !directSoundDestination))
+    const auto timing = (control & startTimingMask) >> 12U;
+    const auto expectedTiming = static_cast<std::uint16_t>(event == DmaEvent::VBlank      ? 1U
+                                                           : event == DmaEvent::HBlank    ? 2U
+                                                           : event == DmaEvent::SoundFifo ? 3U
+                                                                                          : 0U);
+    if ((control & enableBit) == 0U || timing != expectedTiming ||
+        (event == DmaEvent::SoundFifo && (!directSoundDestination || channel == 0U)))
     {
-        // Timed DMA waits for a video/timer event; immediate DMA starts on enable.
         return;
     }
 
@@ -2035,11 +2245,29 @@ void EmulatorCore::TriggerDma(std::uint32_t channel)
     {
         count = channel == 3U ? 0x10000U : 0x4000U;
     }
+    const bool eepromWriteTransfer =
+        (destination >> 24U) == 0x0DU && (saveType_ == saveTypeEeprom || saveTypeInferred_);
+    const bool eepromReadTransfer = (source >> 24U) == 0x0DU && saveTypeInferred_ &&
+                                    (count == 9U || count == 17U || count == 68U || count == 73U ||
+                                     count == 81U || count == 82U);
+    if (saveTypeInferred_ && (eepromWriteTransfer || eepromReadTransfer))
+    {
+        saveType_ = saveTypeEeprom;
+        saveTypeInferred_ = false;
+    }
     if (saveType_ == saveTypeEeprom && (destination >> 24U) == 0x0DU)
     {
         eepromAddressBits_ =
             count == 17U || count == 18U || count == 81U || count == 82U ? 14U : 6U;
         eepromCommand_.clear();
+    }
+    if (saveType_ == saveTypeEeprom && ((destination >> 24U) == 0x0DU || (source >> 24U) == 0x0DU))
+    {
+        const auto eepromSize = eepromAddressBits_ == 6U ? 512U : 8U * 1024U;
+        if (saveData_.size() != eepromSize)
+        {
+            saveData_.resize(eepromSize, 0xFFU);
+        }
     }
     if (saveType_ == saveTypeEeprom && (source >> 24U) == 0x0DU)
     {
@@ -2078,8 +2306,8 @@ void EmulatorCore::TriggerDma(std::uint32_t channel)
     }
     Write32(channelBase, source);
     Write32(channelBase + 4U, transferDestination);
-    const bool repeatingSoundDma = directSoundDestination && (control & (1U << 9U)) != 0U;
-    if (repeatingSoundDma)
+    const bool repeatingTimedDma = (control & repeatBit) != 0U && timing != 0U;
+    if (repeatingTimedDma)
     {
         io_[channelBase + dmaControlOffset - ioBase] = static_cast<std::uint8_t>(control & 0xFFU);
         io_[channelBase + dmaControlOffset + 1U - ioBase] =
@@ -2118,6 +2346,8 @@ void EmulatorCore::MixAudioFrame()
     if ((soundControlMaster & soundMasterEnable) == 0U)
     {
         soundChannelEnabled_.fill(false);
+        directSoundPhase_.fill(0.0);
+        directSoundSample_.fill(0);
         io_[soundControlMasterOffset] &= static_cast<std::uint8_t>(~soundChannelStatusMask);
         return;
     }
@@ -2128,6 +2358,32 @@ void EmulatorCore::MixAudioFrame()
     const auto directSoundControl = static_cast<std::uint16_t>(
         io_[soundControlHighOffset] |
         (static_cast<std::uint16_t>(io_[soundControlHighOffset + 1U]) << 8U));
+    const auto timerSampleRate = [this](std::size_t timer)
+    {
+        constexpr std::array<std::uint32_t, 4U> prescalers{1U, 64U, 256U, 1024U};
+        const auto timerOffset = 0x100U + static_cast<std::uint32_t>(timer) * timerRegisterStride;
+        const auto reload = static_cast<std::uint16_t>(
+            io_[timerOffset] | (static_cast<std::uint16_t>(io_[timerOffset + 1U]) << 8U));
+        const auto control = static_cast<std::uint16_t>(
+            io_[timerOffset + 2U] | (static_cast<std::uint16_t>(io_[timerOffset + 3U]) << 8U));
+        if ((control & (1U << 7U)) == 0U)
+        {
+            return 0.0;
+        }
+        const auto period = 0x10000U - static_cast<std::uint32_t>(reload);
+        const auto prescaler = prescalers[control & 3U];
+        return static_cast<double>(soundSampleClock) / static_cast<double>(period * prescaler);
+    };
+    std::array<double, 2U> directSoundRates{};
+    for (std::size_t fifo = 0U; fifo < directSoundRates.size(); ++fifo)
+    {
+        const auto timer = (directSoundControl & (1U << (fifo == 0U ? 10U : 14U))) != 0U ? 1U : 0U;
+        directSoundRates[fifo] = timerSampleRate(timer);
+        if (directSoundRates[fifo] == 0.0)
+        {
+            directSoundRates[fifo] = directSoundSampleRate;
+        }
+    }
     const auto squareSample = [this, &dutyRatios](std::size_t channel, std::size_t dutyOffset,
                                                   std::size_t envelopeOffset,
                                                   std::size_t frequencyOffset)
@@ -2231,33 +2487,37 @@ void EmulatorCore::MixAudioFrame()
                     if (Read32(dmaBase + 4U) ==
                         ioBase + (fifo == 0U ? soundFifoAOffset : soundFifoBOffset))
                     {
-                        TriggerDma(channel);
+                        TriggerDma(channel, DmaEvent::SoundFifo);
                     }
                 }
             }
-            directSoundPhase_[fifo] += static_cast<double>(directSoundSampleRate) / audioSampleRate;
-            if (directSoundPhase_[fifo] >= 1.0)
+            directSoundPhase_[fifo] += directSoundRates[fifo] / audioSampleRate;
+            while (directSoundPhase_[fifo] >= 1.0)
             {
                 directSoundPhase_[fifo] -= 1.0;
                 if (soundFifoCount_[fifo] != 0U)
                 {
-                    const auto fifoSample = soundFifo_[fifo][soundFifoRead_[fifo]];
+                    directSoundSample_[fifo] = soundFifo_[fifo][soundFifoRead_[fifo]];
                     soundFifoRead_[fifo] = (soundFifoRead_[fifo] + 1U) % soundFifo_[fifo].size();
                     --soundFifoCount_[fifo];
-                    const auto ratio =
-                        (directSoundControl & (1U << (fifo == 0U ? 2U : 3U))) != 0U ? 64 : 32;
-                    const auto amplitude = static_cast<std::int32_t>(fifoSample) * ratio;
-                    const auto rightRoute = fifo == 0U ? 1U << 8U : 1U << 12U;
-                    const auto leftRoute = fifo == 0U ? 1U << 9U : 1U << 13U;
-                    if ((directSoundControl & rightRoute) != 0U)
-                    {
-                        right += amplitude;
-                    }
-                    if ((directSoundControl & leftRoute) != 0U)
-                    {
-                        left += amplitude;
-                    }
                 }
+                else
+                {
+                    directSoundSample_[fifo] = 0;
+                }
+            }
+            const auto ratio =
+                (directSoundControl & (1U << (fifo == 0U ? 2U : 3U))) != 0U ? 64 : 32;
+            const auto amplitude = static_cast<std::int32_t>(directSoundSample_[fifo]) * ratio;
+            const auto rightRoute = fifo == 0U ? 1U << 8U : 1U << 12U;
+            const auto leftRoute = fifo == 0U ? 1U << 9U : 1U << 13U;
+            if ((directSoundControl & rightRoute) != 0U)
+            {
+                right += amplitude;
+            }
+            if ((directSoundControl & leftRoute) != 0U)
+            {
+                left += amplitude;
             }
         }
 
@@ -2274,12 +2534,44 @@ void EmulatorCore::RunInstructions(std::uint32_t instructionCount)
     {
         return;
     }
+    if (waitingForInterrupt_)
+    {
+        const auto pendingInterrupts =
+            Read16(interruptFlagAddress) &
+            (waitingRequiresEnabledInterrupt_ ? Read16(interruptEnableAddress) : 0xFFFFU);
+        const auto biosPending =
+            waitingRequiresEnabledInterrupt_
+                ? 0U
+                : Read16(biosInterruptCheckFlagAddress) & waitingInterruptMask_;
+        const auto pending = (pendingInterrupts | biosPending) & waitingInterruptMask_;
+        if (pending == 0U)
+        {
+            const auto frameAdvance =
+                static_cast<std::uint32_t>(cyclesPerFrame - videoCycles_ % cyclesPerFrame);
+            AdvanceVideoCycles(frameAdvance);
+            waitingForFrame_ = true;
+            return;
+        }
+        if (InterruptPending())
+        {
+            ServiceInterrupt();
+        }
+        const auto interruptFlags =
+            static_cast<std::uint16_t>(Read16(interruptFlagAddress) & ~waitingInterruptMask_);
+        io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
+        io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
+        Write16(biosInterruptCheckFlagAddress,
+                static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) &
+                                           ~waitingInterruptMask_));
+        waitingForInterrupt_ = false;
+        waitingRequiresEnabledInterrupt_ = false;
+    }
     waitingForFrame_ = false;
     for (std::uint32_t cycle = 0; cycle < instructionCount && !waitingForFrame_; ++cycle)
     {
-        if (!runningInterruptHandler_ && VBlankInterruptPending())
+        if (!runningInterruptHandler_ && InterruptPending())
         {
-            ServiceVBlankInterrupt();
+            ServiceInterrupt();
         }
         if (waitingForFrame_)
         {
@@ -2293,39 +2585,147 @@ void EmulatorCore::RunInstructions(std::uint32_t instructionCount)
         {
             StepArm();
         }
-        if (!runningInterruptHandler_ && VBlankInterruptPending())
+        if (!runningInterruptHandler_ && InterruptPending())
         {
-            ServiceVBlankInterrupt();
+            ServiceInterrupt();
         }
     }
     if (waitingForFrame_)
     {
-        io_[interruptFlagAddress - ioBase] |= 1U;
-        videoCycles_ += cyclesPerFrame - videoCycles_ % cyclesPerFrame;
+        const auto frameAdvance =
+            static_cast<std::uint32_t>(cyclesPerFrame - videoCycles_ % cyclesPerFrame);
+        AdvanceVideoCycles(frameAdvance);
     }
 }
 
 void EmulatorCore::AdvanceVideoClock()
 {
-    const auto previousLine =
-        static_cast<std::uint32_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
-    ++videoCycles_;
-    const auto currentLine =
-        static_cast<std::uint32_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
-    if (previousLine != currentLine && currentLine == visibleScanlines)
+    AdvanceVideoCycles(1U);
+}
+
+void EmulatorCore::AdvanceVideoCycles(std::uint32_t cycles)
+{
+    if (cycles == 0U)
     {
-        io_[interruptFlagAddress - ioBase] |= 1U;
+        return;
+    }
+    const auto previousCycle = videoCycles_;
+    const auto currentCycle = videoCycles_ + cycles;
+    AdvanceTimers(cycles);
+
+    const auto firstLine = previousCycle / cyclesPerScanline;
+    const auto lastLine = currentCycle / cyclesPerScanline;
+    for (auto absoluteLine = firstLine; absoluteLine <= lastLine; ++absoluteLine)
+    {
+        const auto lineStart = static_cast<std::uint64_t>(absoluteLine) * cyclesPerScanline;
+        const auto hblankCycle = lineStart + hblankStartCycle;
+        if (hblankCycle > previousCycle && hblankCycle <= currentCycle)
+        {
+            if ((io_[displayStatusAddress - ioBase] & (1U << 4U)) != 0U)
+            {
+                io_[interruptFlagAddress - ioBase] |= 1U << 1U;
+            }
+            for (std::uint32_t channel = 0U; channel < 4U; ++channel)
+            {
+                TriggerDma(channel, DmaEvent::HBlank);
+            }
+        }
+
+        if (lineStart <= previousCycle || lineStart > currentCycle)
+        {
+            continue;
+        }
+        const auto line = static_cast<std::uint32_t>(absoluteLine % scanlinesPerFrame);
+        if (line == visibleScanlines)
+        {
+            io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(vblankInterruptBit);
+            for (std::uint32_t channel = 0U; channel < 4U; ++channel)
+            {
+                TriggerDma(channel, DmaEvent::VBlank);
+            }
+        }
+        const auto displayStatus = Read16(displayStatusAddress);
+        const auto compareLine = static_cast<std::uint32_t>(displayStatus >> 8U);
+        if ((displayStatus & (1U << 5U)) != 0U && line == compareLine)
+        {
+            io_[interruptFlagAddress - ioBase] |= 1U << 2U;
+        }
+    }
+    videoCycles_ = currentCycle;
+}
+
+void EmulatorCore::AdvanceTimers(std::uint32_t cycles)
+{
+    constexpr std::array<std::uint32_t, 4U> prescalers{1U, 64U, 256U, 1024U};
+    std::array<std::uint32_t, 4U> overflowCounts{};
+    for (std::size_t timer = 0U; timer < timerCounter_.size(); ++timer)
+    {
+        const auto registerOffset =
+            0x100U + static_cast<std::uint32_t>(timer) * timerRegisterStride;
+        const auto control = static_cast<std::uint16_t>(
+            io_[registerOffset + 2U] |
+            (static_cast<std::uint16_t>(io_[registerOffset + 3U]) << 8U));
+        if ((control & timerEnableBit) == 0U)
+        {
+            continue;
+        }
+
+        std::uint32_t ticks = 0U;
+        if (timer != 0U && (control & timerCascadeBit) != 0U)
+        {
+            ticks = overflowCounts[timer - 1U];
+        }
+        else
+        {
+            const auto prescaler = prescalers[control & 3U];
+            const auto elapsed = static_cast<std::uint32_t>(timerPrescalerPhase_[timer]) + cycles;
+            ticks = elapsed / prescaler;
+            timerPrescalerPhase_[timer] = static_cast<std::uint16_t>(elapsed % prescaler);
+        }
+        overflowCounts[timer] = AdvanceTimer(timer, ticks);
     }
 }
 
-bool EmulatorCore::VBlankInterruptPending() const
+std::uint32_t EmulatorCore::AdvanceTimer(std::size_t timer, std::uint32_t ticks)
 {
-    constexpr std::uint16_t vblankInterruptBit = 1U;
-    constexpr std::uint16_t vblankIrqEnableBit = 1U << 3U;
-    return (Read16(interruptMasterEnableAddress) & 1U) != 0U &&
-           (Read16(interruptEnableAddress) & Read16(interruptFlagAddress) & vblankInterruptBit) !=
-               0U &&
-           (Read16(displayStatusAddress) & vblankIrqEnableBit) != 0U;
+    if (ticks == 0U)
+    {
+        return 0U;
+    }
+    const auto registerOffset = 0x100U + static_cast<std::uint32_t>(timer) * timerRegisterStride;
+    const auto reload = static_cast<std::uint16_t>(
+        io_[registerOffset] | (static_cast<std::uint16_t>(io_[registerOffset + 1U]) << 8U));
+    const auto ticksToOverflow = 0x10000U - static_cast<std::uint32_t>(timerCounter_[timer]);
+    if (ticks < ticksToOverflow)
+    {
+        timerCounter_[timer] = static_cast<std::uint16_t>(timerCounter_[timer] + ticks);
+        return 0U;
+    }
+
+    ticks -= ticksToOverflow;
+    const auto period = 0x10000U - static_cast<std::uint32_t>(reload);
+    const auto overflowCount = 1U + ticks / period;
+    const auto remainder = ticks % period;
+    timerCounter_[timer] = static_cast<std::uint16_t>(reload + remainder);
+    const auto control = static_cast<std::uint16_t>(
+        io_[registerOffset + 2U] | (static_cast<std::uint16_t>(io_[registerOffset + 3U]) << 8U));
+    if ((control & timerIrqEnableBit) != 0U)
+    {
+        io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(1U << (3U + timer));
+    }
+    return overflowCount;
+}
+
+bool EmulatorCore::InterruptPending() const
+{
+    if ((Read16(interruptMasterEnableAddress) & 1U) == 0U)
+    {
+        return false;
+    }
+    const auto pending = Read16(interruptEnableAddress) & Read16(interruptFlagAddress);
+    const bool vblankPending = (pending & vblankInterruptBit) != 0U &&
+                               (Read16(displayStatusAddress) & vblankIrqEnableBit) != 0U;
+    return vblankPending || (pending & (keypadInterruptBit | timerInterruptMask)) != 0U;
 }
 
 void EmulatorCore::SwitchProcessorMode(std::uint32_t cpsr)
@@ -2359,20 +2759,40 @@ void EmulatorCore::SwitchProcessorMode(std::uint32_t cpsr)
     cpsr_ = cpsr;
 }
 
-void EmulatorCore::ServiceVBlankInterrupt()
+void EmulatorCore::ServiceInterrupt()
 {
+    auto pending = Read16(interruptEnableAddress) & Read16(interruptFlagAddress);
+    if ((Read16(displayStatusAddress) & vblankIrqEnableBit) == 0U)
+    {
+        pending &= static_cast<std::uint16_t>(~vblankInterruptBit);
+    }
+    pending &=
+        static_cast<std::uint16_t>(vblankInterruptBit | keypadInterruptBit | timerInterruptMask);
+    if (pending == 0U)
+    {
+        return;
+    }
+    const auto interruptBit =
+        static_cast<std::uint16_t>(1U << std::countr_zero(static_cast<unsigned int>(pending)));
+    Write16(biosInterruptCheckFlagAddress,
+            static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) | interruptBit));
     const auto handler = Read32(userInterruptHandlerAddress);
     if (handler == 0U || handler == 0xFFFFFFFFU)
     {
         return;
     }
-    const auto vblankStart = static_cast<std::uint64_t>(visibleScanlines) * cyclesPerScanline;
-    const auto framePosition = videoCycles_ % cyclesPerFrame;
-    if (framePosition < vblankStart)
+    if (interruptBit == vblankInterruptBit)
     {
-        videoCycles_ += vblankStart - framePosition;
+        const auto vblankStart = static_cast<std::uint64_t>(visibleScanlines) * cyclesPerScanline;
+        const auto framePosition = videoCycles_ % cyclesPerFrame;
+        if (framePosition < vblankStart)
+        {
+            AdvanceVideoCycles(static_cast<std::uint32_t>(vblankStart - framePosition));
+        }
     }
-    io_[interruptFlagAddress - ioBase] |= 1U;
+    auto interruptFlags = static_cast<std::uint16_t>(Read16(interruptFlagAddress) | interruptBit);
+    io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
+    io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
 
     constexpr std::uint32_t interruptReturnAddress = 0xFFFF0000U;
     constexpr std::uint32_t thumbStateMask = 1U << 5U;
@@ -2413,7 +2833,9 @@ void EmulatorCore::ServiceVBlankInterrupt()
             StepArm();
         }
     }
-    io_[interruptFlagAddress - ioBase] &= static_cast<std::uint8_t>(~1U);
+    interruptFlags = static_cast<std::uint16_t>(Read16(interruptFlagAddress) & ~interruptBit);
+    io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
+    io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
     runningInterruptHandler_ = false;
     std::copy(savedRegisters.begin(), savedRegisters.end(), std::begin(registers_));
     cpsr_ = savedCpsr;
@@ -2434,9 +2856,13 @@ void EmulatorCore::Render()
         return;
     }
     const auto mode = displayControl_ & 7U;
+    constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
+    std::array<std::uint8_t, pixelCount> backgroundPriority{};
+    backgroundPriority.fill(4U);
     // Mode 3 is a full-screen 240x160 bitmap of direct 15-bit colors.
     if (mode == 3U)
     {
+        backgroundPriority.fill(static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U));
         for (std::size_t index = 0; index < pixels_.size(); ++index)
         {
             const auto byteOffset = index * 2U;
@@ -2448,6 +2874,7 @@ void EmulatorCore::Render()
     // Mode 4 is an indexed 240x160 bitmap; DISPCNT selects one of two pages.
     else if (mode == 4U)
     {
+        backgroundPriority.fill(static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U));
         const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
         for (std::size_t index = 0; index < pixels_.size(); ++index)
         {
@@ -2462,6 +2889,7 @@ void EmulatorCore::Render()
     // Mode 5 is a smaller 160x128 direct-color bitmap centered on a black backdrop.
     else if (mode == 5U)
     {
+        backgroundPriority.fill(static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U));
         const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
         for (std::size_t index = 0; index < pixels_.size(); ++index)
         {
@@ -2478,40 +2906,119 @@ void EmulatorCore::Render()
             pixels_[index] = ExpandColor(color);
         }
     }
-    // Mode 0/1 text backgrounds layer screen maps and character tiles by priority.
-    else if (mode <= 1U)
+    // Text and affine backgrounds are layered by hardware priority.
+    else if (mode <= 2U)
     {
-        constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
-        std::array<std::uint8_t, pixelCount> bestPriority{};
         std::array<std::uint8_t, pixelCount> bestBackground{};
-        bestPriority.fill(4U);
         bestBackground.fill(4U);
         const auto backdrop = static_cast<std::uint16_t>(
             palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
         std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
 
-        const auto backgroundCount = mode == 0U ? 4U : 2U;
-        for (std::uint32_t background = 0; background < backgroundCount; ++background)
+        const auto firstBackground = mode == 2U ? 2U : 0U;
+        const auto backgroundCount = mode == 0U ? 4U : mode == 1U ? 3U : 4U;
+        for (std::uint32_t background = firstBackground; background < backgroundCount; ++background)
         {
             if ((displayControl_ & (1U << (8U + background))) == 0U)
             {
                 continue;
             }
-            const auto controlAddress = 0x04000008U + background * 2U;
+            const auto controlAddress = ioBase + 0x08U + background * 2U;
             const auto backgroundControl = Read16(controlAddress);
             const auto characterBase =
                 static_cast<std::size_t>((backgroundControl >> 2U) & 3U) * 0x4000U;
             const auto screenBase =
                 static_cast<std::size_t>((backgroundControl >> 8U) & 31U) * 0x800U;
+            const auto priority = static_cast<std::uint8_t>(backgroundControl & 3U);
+            if (mode != 0U && background >= 2U)
+            {
+                const auto size = (backgroundControl >> 14U) & 3U;
+                const auto dimension = 128U << size;
+                const auto tilesAcross = dimension / 8U;
+                const auto matrixAddress = ioBase + 0x20U + (background - 2U) * 0x10U;
+                const auto pa = static_cast<std::int16_t>(Read16(matrixAddress));
+                const auto pb = static_cast<std::int16_t>(Read16(matrixAddress + 2U));
+                const auto pc = static_cast<std::int16_t>(Read16(matrixAddress + 4U));
+                const auto pd = static_cast<std::int16_t>(Read16(matrixAddress + 6U));
+                const auto signExtendReference = [](std::uint32_t value)
+                {
+                    value &= 0x0FFFFFFFU;
+                    if ((value & 0x08000000U) != 0U)
+                    {
+                        value |= 0xF0000000U;
+                    }
+                    return std::bit_cast<std::int32_t>(value);
+                };
+                const auto referenceX = signExtendReference(Read32(matrixAddress + 8U));
+                const auto referenceY = signExtendReference(Read32(matrixAddress + 12U));
+                const bool wrap = (backgroundControl & (1U << 13U)) != 0U;
+                for (std::size_t y = 0U; y < screenHeight; ++y)
+                {
+                    for (std::size_t x = 0U; x < screenWidth; ++x)
+                    {
+                        const auto transformedX =
+                            referenceX +
+                            static_cast<std::int32_t>(pa) * static_cast<std::int32_t>(x) +
+                            static_cast<std::int32_t>(pb) * static_cast<std::int32_t>(y);
+                        const auto transformedY =
+                            referenceY +
+                            static_cast<std::int32_t>(pc) * static_cast<std::int32_t>(x) +
+                            static_cast<std::int32_t>(pd) * static_cast<std::int32_t>(y);
+                        auto sourceX = transformedX >> 8U;
+                        auto sourceY = transformedY >> 8U;
+                        if (wrap)
+                        {
+                            sourceX = static_cast<std::int32_t>(
+                                static_cast<std::uint32_t>(sourceX) & (dimension - 1U));
+                            sourceY = static_cast<std::int32_t>(
+                                static_cast<std::uint32_t>(sourceY) & (dimension - 1U));
+                        }
+                        else if (sourceX < 0 || sourceY < 0 ||
+                                 sourceX >= static_cast<std::int32_t>(dimension) ||
+                                 sourceY >= static_cast<std::int32_t>(dimension))
+                        {
+                            continue;
+                        }
+
+                        const auto worldX = static_cast<std::uint32_t>(sourceX);
+                        const auto worldY = static_cast<std::uint32_t>(sourceY);
+                        const auto mapOffset =
+                            screenBase + (worldY / 8U) * tilesAcross + worldX / 8U;
+                        const auto tileNumber = vram_[mapOffset];
+                        const auto characterOffset = characterBase +
+                                                     static_cast<std::size_t>(tileNumber) * 64U +
+                                                     (worldY & 7U) * 8U + (worldX & 7U);
+                        const auto colorIndex = vram_[characterOffset];
+                        if (colorIndex == 0U)
+                        {
+                            continue;
+                        }
+                        const auto index = y * screenWidth + x;
+                        if (priority > backgroundPriority[index] ||
+                            (priority == backgroundPriority[index] &&
+                             background >= bestBackground[index]))
+                        {
+                            continue;
+                        }
+                        const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
+                        const auto color = static_cast<std::uint16_t>(
+                            palette_[paletteOffset] |
+                            (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
+                        pixels_[index] = ExpandColor(color);
+                        backgroundPriority[index] = priority;
+                        bestBackground[index] = static_cast<std::uint8_t>(background);
+                    }
+                }
+                continue;
+            }
             const auto size = (backgroundControl >> 14U) & 3U;
             const auto width = (size & 1U) != 0U ? 512U : 256U;
             const auto height = (size & 2U) != 0U ? 512U : 256U;
-            const auto scrollAddress = 0x04000010U + background * 4U;
+            const auto scrollAddress = ioBase + 0x10U + background * 4U;
             const auto horizontalScroll = Read16(scrollAddress) & 0x1FFU;
             const auto verticalScroll = Read16(scrollAddress + 2U) & 0x1FFU;
             const bool eightBit = (backgroundControl & (1U << 7U)) != 0U;
             const auto blocksAcross = width / 256U;
-            const auto priority = static_cast<std::uint8_t>(backgroundControl & 3U);
             for (std::size_t y = 0; y < screenHeight; ++y)
             {
                 for (std::size_t x = 0; x < screenWidth; ++x)
@@ -2556,8 +3063,9 @@ void EmulatorCore::Render()
                         continue;
                     }
                     const auto index = y * screenWidth + x;
-                    if (priority > bestPriority[index] ||
-                        (priority == bestPriority[index] && background >= bestBackground[index]))
+                    if (priority > backgroundPriority[index] ||
+                        (priority == backgroundPriority[index] &&
+                         background >= bestBackground[index]))
                     {
                         continue;
                     }
@@ -2566,7 +3074,7 @@ void EmulatorCore::Render()
                         palette_[paletteOffset] |
                         (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
                     pixels_[index] = ExpandColor(color);
-                    bestPriority[index] = priority;
+                    backgroundPriority[index] = priority;
                     bestBackground[index] = static_cast<std::uint8_t>(background);
                 }
             }
@@ -2576,10 +3084,11 @@ void EmulatorCore::Render()
     {
         std::fill(pixels_.begin(), pixels_.end(), 0xFF000000U);
     }
-    RenderObjects();
+    RenderObjects(backgroundPriority);
 }
 
-void EmulatorCore::RenderObjects()
+void EmulatorCore::RenderObjects(
+    const std::array<std::uint8_t, screenWidth * screenHeight>& backgroundPriority)
 {
     constexpr std::uint32_t objectEnableBit = 1U << 12U;
     if ((displayControl_ & objectEnableBit) == 0U)
@@ -2676,6 +3185,10 @@ void EmulatorCore::RenderObjects()
                 }
                 const auto index = static_cast<std::size_t>(screenY) * screenWidth +
                                    static_cast<std::size_t>(screenX);
+                if (priority > backgroundPriority[index])
+                {
+                    continue;
+                }
                 if (priority > bestPriority[index] ||
                     (priority == bestPriority[index] && object >= bestObject[index]))
                 {
@@ -2778,7 +3291,33 @@ void EmulatorCore::RenderObjects()
 
 void EmulatorCore::SetKeys(std::uint32_t keys)
 {
+    const auto previousKeysPressed = static_cast<std::uint16_t>(~keyInput_) & 0x03FFU;
     keyInput_ = static_cast<std::uint16_t>(~keys) & 0x03FFU;
+    if (!loaded_)
+    {
+        return;
+    }
+
+    const auto keyControl = Read16(keypadAddress + 2U);
+    if ((keyControl & keypadIrqEnableBit) == 0U)
+    {
+        return;
+    }
+    const auto keyMask = keyControl & 0x03FFU;
+    const auto keysPressed = static_cast<std::uint16_t>(~keyInput_) & 0x03FFU;
+    const bool conditionMet = (keyControl & keypadIrqConditionBit) != 0U
+                                  ? (keysPressed & keyMask) == keyMask
+                                  : (keysPressed & keyMask) != 0U;
+    const bool keyWasPressed = (keyControl & keypadIrqConditionBit) != 0U
+                                   ? (previousKeysPressed & keyMask) == keyMask
+                                   : (previousKeysPressed & keyMask) != 0U;
+    if (conditionMet && !keyWasPressed)
+    {
+        const auto interruptFlags =
+            static_cast<std::uint16_t>(Read16(interruptFlagAddress) | keypadInterruptBit);
+        io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
+        io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
+    }
 }
 
 const memory::Vector<std::uint32_t>& EmulatorCore::Pixels() const
@@ -2803,14 +3342,58 @@ unsigned EmulatorCore::Height() const
 
 EmulatorCoreDiagnostics EmulatorCore::Diagnostics() const
 {
+    const auto countNonZero = [](const auto& bytes)
+    {
+        return static_cast<std::size_t>(std::count_if(
+            bytes.begin(), bytes.end(), [](std::uint8_t value) { return value != 0U; }));
+    };
+    auto bitmapOffset = std::size_t{0U};
+    auto bitmapSize = std::size_t{0U};
+    if ((displayControl_ & 7U) == 3U)
+    {
+        bitmapSize = screenWidth * screenHeight * 2U;
+    }
+    else if ((displayControl_ & 7U) == 4U)
+    {
+        bitmapOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
+        bitmapSize = screenWidth * screenHeight;
+    }
+    else if ((displayControl_ & 7U) == 5U)
+    {
+        bitmapOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
+        bitmapSize = 160U * 128U * 2U;
+    }
+    auto nonZeroBitmapBytes = std::size_t{0U};
+    if (bitmapSize != 0U && vram_.size() >= bitmapOffset + bitmapSize)
+    {
+        nonZeroBitmapBytes = static_cast<std::size_t>(
+            std::count_if(vram_.begin() + static_cast<std::ptrdiff_t>(bitmapOffset),
+                          vram_.begin() + static_cast<std::ptrdiff_t>(bitmapOffset + bitmapSize),
+                          [](std::uint8_t value) { return value != 0U; }));
+    }
     return {registers_[15],
             cpsr_,
             displayControl_,
+            static_cast<std::uint16_t>(loaded_ ? Read16(interruptEnableAddress) : 0U),
+            static_cast<std::uint16_t>(loaded_ ? Read16(interruptFlagAddress) : 0U),
+            static_cast<std::uint16_t>(loaded_ ? Read16(interruptMasterEnableAddress) : 0U),
+            static_cast<std::uint16_t>(loaded_ ? Read16(keypadAddress) : 0x03FFU),
+            static_cast<std::uint16_t>(loaded_ ? Read16(keypadAddress + 2U) : 0U),
+            waitingInterruptMask_,
+            static_cast<std::uint16_t>(loaded_ ? Read16(biosInterruptCheckFlagAddress) : 0U),
+            waitingRequiresEnabledInterrupt_,
+            countNonZero(vram_),
+            nonZeroBitmapBytes,
+            countNonZero(palette_),
             {registers_[0], registers_[1], registers_[2], registers_[3], registers_[4]},
             instructionsExecuted_,
             unimplementedInstructionAddress_,
             unimplementedInstruction_,
+            unsupportedSoftwareInterruptAddress_,
+            unsupportedSoftwareInterruptNumber_,
             waitingForFrame_,
-            loggedUnimplementedInstruction_};
+            waitingForInterrupt_,
+            loggedUnimplementedInstruction_,
+            loggedUnsupportedSoftwareInterrupt_};
 }
 } // namespace gba

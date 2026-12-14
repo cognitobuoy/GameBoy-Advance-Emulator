@@ -265,6 +265,15 @@ if(GBA_EMULATOR_BUILD_EXAMPLES)
   )
   target_include_directories(EmulatorRomDemo PRIVATE ${PROJECT_INCLUDE_DIR})
   target_link_libraries(EmulatorRomDemo PRIVATE ${PROJECT_OPTIONS_TARGET})
+
+  add_executable(EmulatorRomTester
+    examples/EmulatorRomTester.cpp
+    src/EmulatorCore.cpp
+    src/Logger.cpp
+    src/MemoryArena.cpp
+  )
+  target_include_directories(EmulatorRomTester PRIVATE ${PROJECT_INCLUDE_DIR})
+  target_link_libraries(EmulatorRomTester PRIVATE ${PROJECT_OPTIONS_TARGET})
 endif()
 
 if(LINUX_APP_ICON_PNG_PATH)

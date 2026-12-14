@@ -15,12 +15,27 @@ struct EmulatorCoreDiagnostics
     std::uint32_t programCounter{0};
     std::uint32_t cpsr{0};
     std::uint32_t displayControl{0};
+    std::uint16_t interruptEnable{0};
+    std::uint16_t interruptFlags{0};
+    std::uint16_t interruptMasterEnable{0};
+    std::uint16_t keyInput{0};
+    std::uint16_t keyControl{0};
+    std::uint16_t waitingInterruptMask{0};
+    std::uint16_t biosInterruptCheckFlags{0};
+    bool waitingRequiresEnabledInterrupt{false};
+    std::size_t nonZeroVideoRamBytes{0};
+    std::size_t nonZeroBitmapBytes{0};
+    std::size_t nonZeroPaletteBytes{0};
     std::array<std::uint32_t, 5> generalRegisters{};
     std::uint64_t instructionsExecuted{0};
     std::uint32_t unimplementedInstructionAddress{0};
     std::uint32_t unimplementedInstruction{0};
+    std::uint32_t unsupportedSoftwareInterruptAddress{0};
+    std::uint32_t unsupportedSoftwareInterruptNumber{0};
     bool waitingForFrame{false};
+    bool waitingForInterrupt{false};
     bool hasUnimplementedInstruction{false};
+    bool hasUnsupportedSoftwareInterrupt{false};
 };
 
 class EmulatorCore
@@ -49,6 +64,14 @@ class EmulatorCore
     [[nodiscard]] EmulatorCoreDiagnostics Diagnostics() const;
 
   private:
+    enum class DmaEvent : std::uint8_t
+    {
+        Immediate,
+        HBlank,
+        VBlank,
+        SoundFifo
+    };
+
     [[nodiscard]] std::uint8_t Read8(std::uint32_t address) const;
     [[nodiscard]] std::uint16_t Read16(std::uint32_t address) const;
     [[nodiscard]] std::uint32_t Read32(std::uint32_t address) const;
@@ -62,14 +85,18 @@ class EmulatorCore
     void StepArm();
     void StepThumb();
     void AdvanceVideoClock();
-    void ServiceVBlankInterrupt();
+    void AdvanceVideoCycles(std::uint32_t cycles);
+    void AdvanceTimers(std::uint32_t cycles);
+    [[nodiscard]] std::uint32_t AdvanceTimer(std::size_t timer, std::uint32_t ticks);
+    void ServiceInterrupt();
     void SwitchProcessorMode(std::uint32_t cpsr);
-    [[nodiscard]] bool VBlankInterruptPending() const;
+    [[nodiscard]] bool InterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
-    void TriggerDma(std::uint32_t channel);
+    void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
     void Render();
-    void RenderObjects();
+    void
+    RenderObjects(const std::array<std::uint8_t, screenWidth * screenHeight>& backgroundPriority);
     void MixAudioFrame();
 
     memory::Vector<std::uint8_t> rom_;
@@ -90,6 +117,9 @@ class EmulatorCore
     std::array<std::size_t, 2U> soundFifoWrite_{};
     std::array<std::size_t, 2U> soundFifoCount_{};
     std::array<double, 2U> directSoundPhase_{};
+    std::array<std::int8_t, 2U> directSoundSample_{};
+    std::array<std::uint16_t, 4U> timerCounter_{};
+    std::array<std::uint16_t, 4U> timerPrescalerPhase_{};
     std::uint16_t noiseLfsr_{0x7FFFU};
     std::uint64_t audioSampleRemainder_{0U};
     std::string savePath_;
@@ -97,9 +127,12 @@ class EmulatorCore
     std::uint8_t flashCommandState_{0};
     std::uint8_t flashCommand_{0};
     std::uint8_t flashBank_{0};
+    std::array<std::uint16_t, 2U> saveProbeOffsets_{};
+    std::array<std::uint8_t, 2U> saveProbeValues_{};
     std::uint8_t eepromAddressBits_{6};
     mutable std::size_t eepromReadPosition_{0};
     bool saveDirty_{false};
+    bool saveTypeInferred_{false};
     std::array<bool, 4U> soundChannelEnabled_{};
     std::uint32_t registers_[16]{};
     std::uint32_t userStackPointer_{0};
@@ -109,14 +142,20 @@ class EmulatorCore
     std::uint32_t spsrIrq_{0};
     std::uint16_t displayControl_{0};
     std::uint16_t keyInput_{0x03FF};
+    std::uint16_t waitingInterruptMask_{0};
     std::uint64_t videoCycles_{0};
     std::uint32_t cpsr_{0x1F};
     bool waitingForFrame_{false};
+    bool waitingForInterrupt_{false};
+    bool waitingRequiresEnabledInterrupt_{false};
     bool runningInterruptHandler_{false};
     bool loggedUnimplementedInstruction_{false};
     std::uint64_t instructionsExecuted_{0};
     std::uint32_t unimplementedInstructionAddress_{0};
     std::uint32_t unimplementedInstruction_{0};
+    std::uint32_t unsupportedSoftwareInterruptAddress_{0};
+    std::uint32_t unsupportedSoftwareInterruptNumber_{0};
+    bool loggedUnsupportedSoftwareInterrupt_{false};
     bool loaded_{false};
 };
 } // namespace gba

@@ -80,6 +80,14 @@ build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba 120 frame.ppm
 build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba --trace 0800019a 100000
 ```
 
+`EmulatorRomTester` boots every `.gba` and `.agb` in a directory, records an initial frame, presses each GBA button, and compares each result against a neutral run at the same frame. It writes `summary.csv`, `buttons.csv`, and per-ROM PPM captures; generated saves go into the output directory instead of the ROM folder:
+
+```powershell
+.\build\dev-clang\bin\EmulatorRomTester.exe "C:\Users\you\Downloads\roms" ".\build\rom-tester-results"
+```
+
+The optional arguments set startup frames and frames held per button (defaults: 60 and 5).
+
 The test executable target is `ProjectTests`, with output name `project-tests` (`project-tests.exe` on Windows). The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets enable tests and register them with CTest; run the matching `ctest --preset` command after building. Use `UIDemo` for interactive verification of the shared UI layout and component APIs.
 
 ## Continuous integration
@@ -88,7 +96,7 @@ The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ub
 
 Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and scans `rom_directory` from that config. It defaults to `roms` in the current working directory; add legally obtained `.gba` or `.agb` files there and press **R** to refresh the library. The app reads the title from the ROM header and falls back to the filename if the header title is empty. Select a card or press **Enter** to launch. During gameplay, use arrows for the D-pad, **Z/X** for A/B, **A/S** for L/R, **Enter** for Start, **Backspace** for Select, and **Escape** to return to the library.
 
-The in-progress native core implements ARM/Thumb instruction subsets, common GBA memory regions, keypad input, bitmap display modes 3–5, a basic mode 0 text background, selected BIOS services, immediate and Direct Sound DMA, basic VBlank interrupts, PSG and Direct Sound mixing, and cartridge SRAM/Flash/EEPROM saves. Windows plays audio through waveOut; Linux uses ALSA when its development package is available. CPU/timer timing, sound envelopes and length counters, sprites, and graphics support remain incomplete, so many commercial ROMs will not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).
+The in-progress native core implements ARM/Thumb instruction subsets, common GBA memory regions, keypad input and keypad interrupts, bitmap display modes 3–5, mode 0 text backgrounds, mode 1/2 affine backgrounds, selected BIOS services, immediate and Direct Sound DMA, basic VBlank interrupts, PSG and Direct Sound mixing, and cartridge SRAM/Flash/EEPROM saves. Windows plays audio through waveOut; Linux uses ALSA when its development package is available. CPU/timer timing, sound envelopes and length counters, sprites, and other graphics features remain incomplete, so many commercial ROMs will not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).
 
 Cartridge saves use the ROM basename with a `.sav` extension inside `save_data_directory`. The default is `%LOCALAPPDATA%/GameBoy Advance Emulator/saves` on Windows, `$HOME/Library/Application Support/GameBoy Advance Emulator/saves` on macOS, and `$XDG_DATA_HOME/gameboy-advance-emulator/saves` or `$HOME/.local/share/gameboy-advance-emulator/saves` on Linux. The Settings page lets you edit the ROM and save directories by clicking the path, typing, and pressing Enter. Theme, language, vertical sync, and every configurable layout value are also available there. The emulator recognizes ROM save markers for SRAM, 64/128 KiB Flash, and EEPROM; existing save files load at launch and changed data is written at frame boundaries and when the emulator closes.
 

@@ -508,6 +508,30 @@ TEST_CASE("Mode 0 renders a palette-colored text tile")
     REQUIRE(pixels.front() == ExpandedColor(31));
 }
 
+TEST_CASE("Mode 1 renders an affine tiled background")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x0401U); // Enable affine BG2 in video mode 1.
+    builder.LoadLiteral(0U, 0x0400000CU);
+    builder.LoadLiteral(1U, 4U); // BG2 uses character block 1.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x04000020U);
+    builder.LoadLiteral(1U, 0x0100U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // PA = 1.0.
+    builder.LoadLiteral(0U, 0x04000026U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // PD = 1.0.
+    builder.LoadLiteral(0U, paletteAddress);
+    builder.LoadLiteral(1U, 31U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U));
+    builder.LoadLiteral(0U, videoRamAddress + 0x4000U);
+    builder.LoadLiteral(1U, 1U);
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-mode1-affine-background.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31U));
+}
+
 TEST_CASE("Mode 0 composites multiple tile backgrounds using their priority")
 {
     ArmRomBuilder builder;
@@ -548,6 +572,33 @@ TEST_CASE("Mode 0 renders an enabled 4-bit object using object palette RAM")
 
     const auto pixels = RunRom(builder, "gba-emulator-object-4bit.gba");
     REQUIRE(pixels.front() == ExpandedColor(31));
+}
+
+TEST_CASE("Lower-priority objects render behind opaque backgrounds")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x1100U); // Enable BG0 and OBJ in text mode.
+    builder.LoadLiteral(0U, backgroundControlAddress);
+    builder.LoadLiteral(1U, 4U); // BG0 uses character block 1 and priority 0.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, paletteAddress);
+    builder.LoadLiteral(1U, 31U << 5U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U)); // BG palette index 1 is green.
+    builder.LoadLiteral(0U, paletteAddress + 0x200U);
+    builder.LoadLiteral(1U, 31U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U)); // OBJ palette index 1 is red.
+    builder.LoadLiteral(0U, videoRamAddress + 0x4000U);
+    builder.LoadLiteral(1U, 1U);
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U)); // BG0 tile pixel uses index 1.
+    builder.LoadLiteral(0U, videoRamAddress + 0x10020U);
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U)); // OBJ tile pixel uses index 1.
+    builder.LoadLiteral(0U, 0x07000004U);
+    builder.LoadLiteral(1U, 0x0401U); // Tile 1, priority 1, behind BG0 priority 0.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-object-background-priority.gba");
+    REQUIRE(pixels.front() == ExpandedColor(static_cast<std::uint16_t>(31U << 5U)));
 }
 
 TEST_CASE("BIOS CpuSet copies words and reset applies forced blank")
@@ -962,6 +1013,92 @@ TEST_CASE("VCOUNT advances through visible scanlines and reaches VBlank")
     REQUIRE(pixels.front() == ExpandedColor(160U));
 }
 
+TEST_CASE("VBlank timed DMA copies data when the visible frame ends")
+{
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::uint32_t dma3Destination = 0x040000D8U;
+    constexpr std::uint32_t dma3CountControl = 0x040000DCU;
+    constexpr std::size_t sourceOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.WriteWord(sourceOffset, 0x00007FFFU);
+    builder.LoadLiteral(0U, dma3Source);
+    builder.LoadLiteral(1U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma3Destination);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma3CountControl);
+    builder.LoadLiteral(1U, 0x94000001U); // Enable 32-bit DMA3 on VBlank, one word.
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-vblank-dma.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(0x7FFFU));
+}
+
+TEST_CASE("HBlank timed DMA copies data during scanline blanking")
+{
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::uint32_t dma3Destination = 0x040000D8U;
+    constexpr std::uint32_t dma3CountControl = 0x040000DCU;
+    constexpr std::size_t sourceOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.WriteWord(sourceOffset, 0x00007FFFU);
+    builder.LoadLiteral(0U, dma3Source);
+    builder.LoadLiteral(1U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma3Destination);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma3CountControl);
+    builder.LoadLiteral(1U, 0xA4000001U); // Enable 32-bit DMA3 on HBlank, one word.
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-hblank-dma.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(0x7FFFU));
+}
+
+TEST_CASE("Repeating HBlank DMA transfers on successive scanlines")
+{
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::uint32_t dma3Destination = 0x040000D8U;
+    constexpr std::uint32_t dma3CountControl = 0x040000DCU;
+    constexpr std::size_t sourceOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.WriteWord(sourceOffset, 0x00007FFFU);
+    builder.WriteWord(sourceOffset + 4U, 0x000003E0U);
+    builder.LoadLiteral(0U, dma3Source);
+    builder.LoadLiteral(1U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma3Destination);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, dma3CountControl);
+    builder.LoadLiteral(1U, 0xA6000001U); // Repeat one 32-bit transfer on every HBlank.
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-hblank-dma-repeat.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    REQUIRE(emulator.Pixels()[0] == ExpandedColor(0x7FFFU));
+    REQUIRE(emulator.Pixels()[2] == ExpandedColor(0x03E0U));
+}
+
 TEST_CASE("BIOS LZ77 VRAM decompression writes decompressed halfwords")
 {
     ArmRomBuilder builder;
@@ -975,6 +1112,23 @@ TEST_CASE("BIOS LZ77 VRAM decompression writes decompressed halfwords")
 
     const auto pixels = RunRom(builder, "gba-emulator-lz77-vram.gba");
     REQUIRE(pixels.front() == ExpandedColor(0x1234U));
+}
+
+TEST_CASE("Diagnostics identify an unimplemented BIOS software interrupt")
+{
+    ArmRomBuilder builder;
+    builder.Emit(0xEF000010U); // SWI BitUnPack is not implemented yet.
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-unimplemented-swi.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+
+    emulator.RunInstructions(2U);
+
+    const auto diagnostics = emulator.Diagnostics();
+    REQUIRE(diagnostics.hasUnsupportedSoftwareInterrupt);
+    REQUIRE(diagnostics.unsupportedSoftwareInterruptAddress == 0x080000C0U);
+    REQUIRE(diagnostics.unsupportedSoftwareInterruptNumber == 0x10U);
 }
 
 TEST_CASE("BIOS run-length VRAM decompression repeats the encoded byte")
@@ -1024,6 +1178,88 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     emulator.RunFrame();
 
     REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
+    REQUIRE((emulator.Diagnostics().biosInterruptCheckFlags & 1U) != 0U);
+}
+
+TEST_CASE("Keypad input services the registered ARM keypad interrupt handler")
+{
+    constexpr std::uint32_t interruptHandlerPointerAddress = 0x03007FFCU;
+    constexpr std::uint32_t keypadControlAddress = 0x04000132U;
+    constexpr std::uint32_t interruptEnableAddress = 0x04000200U;
+    constexpr std::uint32_t interruptMasterEnableAddress = 0x04000208U;
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(0U, interruptEnableAddress);
+    builder.LoadLiteral(1U, 1U << 12U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, keypadControlAddress);
+    builder.LoadLiteral(1U, 0x4001U); // Enable an IRQ when A is pressed.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, interruptMasterEnableAddress);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, interruptHandlerPointerAddress);
+    builder.LoadLiteral(1U, 0x08000100U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x100U, 0xE3A02001U);                 // IRQ callback: MOV r2, #1.
+    builder.WriteWord(0x104U, 0xE59F3004U);                 // LDR r3, [pc, #4] -> VRAM.
+    builder.WriteWord(0x108U, ArmRomBuilder::Strh(2U, 3U)); // Draw from inside the callback.
+    builder.WriteWord(0x10CU, 0xE12FFF1EU);                 // BX lr.
+    builder.WriteWord(0x110U, videoRamAddress);
+
+    const TemporaryRom rom(builder, "gba-emulator-keypad-irq.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Pixels().front() == 0xFF000000U);
+
+    emulator.SetKeys(1U);
+    emulator.RunFrame();
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
+}
+
+TEST_CASE("BIOS VBlankIntrWait resumes when the requested flag is set")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.Emit(0xEF000005U); // SWI VBlankIntrWait.
+    builder.LoadLiteral(0U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-vblank-intr-wait.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Pixels().front() == 0xFF000000U);
+    emulator.RunFrame();
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(31U));
+}
+
+TEST_CASE("BIOS IntrWait accepts an existing BIOS interrupt check flag")
+{
+    constexpr std::uint32_t biosInterruptFlags = 0x03007FF8U;
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, biosInterruptFlags);
+    builder.LoadLiteral(1U, 1U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(ArmRomBuilder::MovImmediate(0U, 0U));
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(0xEF000004U); // SWI IntrWait returns immediately for the preexisting flag.
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-intrwait-bios-flags.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(31U));
+    REQUIRE(emulator.Diagnostics().biosInterruptCheckFlags == 0U);
 }
 
 TEST_CASE("SRAM cartridge saves persist across emulator reloads")
@@ -1033,7 +1269,6 @@ TEST_CASE("SRAM cartridge saves persist across emulator reloads")
     writeBuilder.LoadLiteral(1U, 0x5AU);
     writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
     writeBuilder.EmitSelfBranch();
-    writeBuilder.WriteText(0x200U, "SRAM_V");
     const TemporaryRom rom(writeBuilder, "gba-emulator-sram-persistence.gba");
     const auto saveDirectory =
         std::filesystem::temp_directory_path() / "gba-emulator-custom-save-directory";
@@ -1054,7 +1289,6 @@ TEST_CASE("SRAM cartridge saves persist across emulator reloads")
     readBuilder.LoadLiteral(1U, videoRamAddress);
     readBuilder.Emit(ArmRomBuilder::Strh(2U, 1U));
     readBuilder.EmitSelfBranch();
-    readBuilder.WriteText(0x200U, "SRAM_V");
     rom.Rewrite(readBuilder);
 
     gba::EmulatorCore emulator;
@@ -1071,7 +1305,6 @@ TEST_CASE("Failed save writes prevent unloading the cartridge")
     builder.LoadLiteral(1U, 0x5AU);
     builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
     builder.EmitSelfBranch();
-    builder.WriteText(0x200U, "SRAM_V");
     const TemporaryRom rom(builder, "gba-emulator-sram-unload-failure.gba");
     const auto savePath = std::filesystem::temp_directory_path() / "gba-emulator-save-path-blocker";
     std::filesystem::remove(savePath);
@@ -1113,7 +1346,6 @@ TEST_CASE("Flash cartridge command sequence programs readable persistent data")
     writeBuilder.LoadLiteral(1U, 0x42U);
     writeBuilder.Emit(ArmRomBuilder::StrByte(1U, 0U));
     writeBuilder.EmitSelfBranch();
-    writeBuilder.WriteText(0x200U, "FLASH512_V");
     const TemporaryRom rom(writeBuilder, "gba-emulator-flash-persistence.gba");
     {
         gba::EmulatorCore emulator;
@@ -1128,7 +1360,6 @@ TEST_CASE("Flash cartridge command sequence programs readable persistent data")
     readBuilder.LoadLiteral(1U, videoRamAddress);
     readBuilder.Emit(ArmRomBuilder::Strh(2U, 1U));
     readBuilder.EmitSelfBranch();
-    readBuilder.WriteText(0x200U, "FLASH512_V");
     rom.Rewrite(readBuilder);
 
     gba::EmulatorCore emulator;
@@ -1184,7 +1415,6 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
     builder.Emit(ArmRomBuilder::AddImmediate(1U, 1U, 2U));
     builder.Emit(ArmRomBuilder::Strh(2U, 1U));
     builder.EmitSelfBranch();
-    builder.WriteText(0x200U, "EEPROM_V");
 
     const auto pixels = RunRom(builder, "gba-emulator-eeprom-dma.gba");
     REQUIRE(pixels[0] == ExpandedColor(0U));
@@ -1250,6 +1480,40 @@ TEST_CASE("Direct Sound FIFO bytes are mixed into the stereo output")
                         [](std::int16_t sample) { return sample < 0; }));
     REQUIRE(std::any_of(samples.begin(), samples.end(),
                         [](std::int16_t sample) { return sample > 0; }));
+}
+
+TEST_CASE("Direct Sound holds each FIFO sample between timer overflows")
+{
+    constexpr std::uint32_t soundMaster = 0x04000084U;
+    constexpr std::uint32_t directSoundControl = 0x04000082U;
+    constexpr std::uint32_t timer0Reload = 0x04000100U;
+    constexpr std::uint32_t soundFifoA = 0x040000A0U;
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, soundMaster);
+    builder.LoadLiteral(1U, 0x0080U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, directSoundControl);
+    builder.LoadLiteral(1U, 0x0700U); // Route FIFO A and select timer 0.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, timer0Reload);
+    builder.LoadLiteral(1U, 0x0080F800U); // Timer 0 at 8192 Hz.
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.LoadLiteral(0U, soundFifoA);
+    builder.LoadLiteral(1U, 0x7F7F7F7FU);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-direct-sound-timer.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto& samples = emulator.AudioSamples();
+    const auto firstPositive =
+        std::find(samples.begin(), samples.end(), static_cast<std::int16_t>(4064));
+    REQUIRE(firstPositive != samples.end());
+    REQUIRE(std::distance(firstPositive, samples.end()) > 2);
+    REQUIRE(*(firstPositive + 2) == 4064);
 }
 
 TEST_CASE("Repeating timed DMA feeds Direct Sound FIFO output")

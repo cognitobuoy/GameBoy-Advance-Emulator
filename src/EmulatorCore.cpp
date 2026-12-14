@@ -44,7 +44,10 @@ constexpr std::uint32_t blendControlAddress = ioBase + 0x50U;
 constexpr std::uint32_t blendAlphaAddress = ioBase + 0x52U;
 constexpr std::uint32_t keypadAddress = 0x04000130U;
 constexpr std::uint16_t vblankInterruptBit = 1U;
+constexpr std::uint16_t hblankInterruptBit = 1U << 1U;
+constexpr std::uint16_t vcountInterruptBit = 1U << 2U;
 constexpr std::uint16_t keypadInterruptBit = 1U << 12U;
+constexpr std::uint16_t dmaInterruptMask = (1U << 8U) | (1U << 9U) | (1U << 10U) | (1U << 11U);
 constexpr std::uint16_t vblankIrqEnableBit = 1U << 3U;
 constexpr std::uint16_t keypadIrqEnableBit = 1U << 14U;
 constexpr std::uint16_t keypadIrqConditionBit = 1U << 15U;
@@ -574,6 +577,11 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
     }
     if (region == (ioBase >> 24U))
     {
+        // GBA I/O has no general 0x400-byte mirrors; unmapped reads are open bus here.
+        if (address >= ioBase + ioSize)
+        {
+            return 0U;
+        }
         if (address >= displayStatusAddress && address < displayStatusAddress + 2U)
         {
             const auto line =
@@ -656,6 +664,23 @@ std::uint32_t EmulatorCore::ReadCpuWord(std::uint32_t address) const
 {
     // ARM7TDMI aligns LDR/SWP reads, then rotates the word by the discarded address bits.
     return std::rotr(Read32(address), static_cast<int>((address & 3U) * 8U));
+}
+
+std::uint16_t EmulatorCore::ReadCpuHalfword(std::uint32_t address) const
+{
+    // ARM7TDMI LDRH discards address bit zero and rotates an odd read by eight bits.
+    const auto value = Read16(address & ~1U);
+    return (address & 1U) == 0U ? value : static_cast<std::uint16_t>((value >> 8U) | (value << 8U));
+}
+
+std::int32_t EmulatorCore::ReadCpuSignedHalfword(std::uint32_t address) const
+{
+    // Odd LDRSH is defined as a signed byte read at the original address.
+    if ((address & 1U) != 0U)
+    {
+        return static_cast<std::int8_t>(Read8(address));
+    }
+    return static_cast<std::int16_t>(Read16(address));
 }
 
 void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
@@ -1286,7 +1311,7 @@ void EmulatorCore::StepArm()
         {
             if (type == 1U)
             {
-                registers_[destination] = Read16(transferAddress);
+                registers_[destination] = ReadCpuHalfword(transferAddress);
             }
             else if (type == 2U)
             {
@@ -1295,8 +1320,8 @@ void EmulatorCore::StepArm()
             }
             else if (type == 3U)
             {
-                registers_[destination] = static_cast<std::uint32_t>(
-                    static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(transferAddress))));
+                registers_[destination] =
+                    static_cast<std::uint32_t>(ReadCpuSignedHalfword(transferAddress));
             }
         }
         else if (type == 1U)
@@ -1600,14 +1625,13 @@ void EmulatorCore::StepThumb()
             registers_[destination] = ReadCpuWord(address);
             break;
         case 5: // LDRH
-            registers_[destination] = Read16(address);
+            registers_[destination] = ReadCpuHalfword(address);
             break;
         case 6: // LDRB
             registers_[destination] = Read8(address);
             break;
         case 7: // LDSH
-            registers_[destination] = static_cast<std::uint32_t>(
-                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(address))));
+            registers_[destination] = static_cast<std::uint32_t>(ReadCpuSignedHalfword(address));
             break;
         default:
             break;
@@ -1845,7 +1869,7 @@ void EmulatorCore::StepThumb()
         const auto destination = instruction & 7U;
         if (load)
         {
-            registers_[destination] = Read16(base + offset);
+            registers_[destination] = ReadCpuHalfword(base + offset);
         }
         else
         {
@@ -2280,7 +2304,8 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
                                                            : event == DmaEvent::SoundFifo ? 3U
                                                                                           : 0U);
     if ((control & enableBit) == 0U || timing != expectedTiming ||
-        (event == DmaEvent::SoundFifo && (!directSoundDestination || channel == 0U)))
+        (event == DmaEvent::SoundFifo &&
+         (!directSoundDestination || channel == 0U || channel > 2U || (control & repeatBit) == 0U)))
     {
         return;
     }
@@ -2321,14 +2346,25 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
     {
         eepromReadPosition_ = 0U;
     }
-    const bool transfer32 = (control & transfer32Bit) != 0U;
-    const auto transferSize = transfer32 ? 4U : 2U;
+    // Sound FIFO DMA always transfers four words to a fixed FIFO address.
+    const bool soundTransfer = event == DmaEvent::SoundFifo;
+    const bool transfer32 = soundTransfer || (control & transfer32Bit) != 0U;
     const auto sourceControl = (control & sourceControlMask) >> 7U;
     const auto destinationControl = (control & destinationControlMask) >> 5U;
+    if (sourceControl == 3U)
+    {
+        return;
+    }
+    if (soundTransfer)
+    {
+        count = 4U;
+    }
+    const auto transferSize = transfer32 ? 4U : 2U;
     const auto sourceStep = sourceControl == 0U   ? static_cast<std::int32_t>(transferSize)
                             : sourceControl == 1U ? -static_cast<std::int32_t>(transferSize)
                                                   : 0;
-    const auto destinationStep = destinationControl == 0U || destinationControl == 3U
+    const auto destinationStep = soundTransfer ? 0
+                                 : destinationControl == 0U || destinationControl == 3U
                                      ? static_cast<std::int32_t>(transferSize)
                                  : destinationControl == 1U
                                      ? -static_cast<std::int32_t>(transferSize)
@@ -2346,6 +2382,11 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
         source = static_cast<std::uint32_t>(static_cast<std::int32_t>(source) + sourceStep);
         transferDestination = static_cast<std::uint32_t>(
             static_cast<std::int32_t>(transferDestination) + destinationStep);
+    }
+
+    if ((control & (1U << 14U)) != 0U)
+    {
+        io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(1U << (8U + channel));
     }
 
     if (destinationControl == 3U)
@@ -2766,14 +2807,19 @@ std::uint32_t EmulatorCore::AdvanceTimer(std::size_t timer, std::uint32_t ticks)
 
 bool EmulatorCore::InterruptPending() const
 {
-    if ((Read16(interruptMasterEnableAddress) & 1U) == 0U)
+    if ((Read16(interruptMasterEnableAddress) & 1U) == 0U || (cpsr_ & interruptDisableBit) != 0U)
     {
         return false;
     }
     const auto pending = Read16(interruptEnableAddress) & Read16(interruptFlagAddress);
     const bool vblankPending = (pending & vblankInterruptBit) != 0U &&
                                (Read16(displayStatusAddress) & vblankIrqEnableBit) != 0U;
-    return vblankPending || (pending & (keypadInterruptBit | timerInterruptMask)) != 0U;
+    const bool hblankPending =
+        (pending & hblankInterruptBit) != 0U && (Read16(displayStatusAddress) & (1U << 4U)) != 0U;
+    const bool vcountPending =
+        (pending & vcountInterruptBit) != 0U && (Read16(displayStatusAddress) & (1U << 5U)) != 0U;
+    return vblankPending || hblankPending || vcountPending ||
+           (pending & (keypadInterruptBit | timerInterruptMask | dmaInterruptMask)) != 0U;
 }
 
 void EmulatorCore::SwitchProcessorMode(std::uint32_t cpsr)
@@ -2814,8 +2860,17 @@ void EmulatorCore::ServiceInterrupt()
     {
         pending &= static_cast<std::uint16_t>(~vblankInterruptBit);
     }
+    if ((Read16(displayStatusAddress) & (1U << 4U)) == 0U)
+    {
+        pending &= static_cast<std::uint16_t>(~hblankInterruptBit);
+    }
+    if ((Read16(displayStatusAddress) & (1U << 5U)) == 0U)
+    {
+        pending &= static_cast<std::uint16_t>(~vcountInterruptBit);
+    }
     pending &=
-        static_cast<std::uint16_t>(vblankInterruptBit | keypadInterruptBit | timerInterruptMask);
+        static_cast<std::uint16_t>(vblankInterruptBit | hblankInterruptBit | vcountInterruptBit |
+                                   keypadInterruptBit | timerInterruptMask | dmaInterruptMask);
     if (pending == 0U)
     {
         return;
@@ -2931,22 +2986,34 @@ void EmulatorCore::Render()
     // Mode 4 is an indexed 240x160 bitmap; DISPCNT selects one of two pages.
     else if (mode == 4U)
     {
-        backgroundPriority.fill(static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U));
+        const auto backgroundPriorityValue = static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U);
+        const auto backdrop = static_cast<std::uint16_t>(
+            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
+        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
         const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
         for (std::size_t index = 0; index < pixels_.size(); ++index)
         {
             const auto colorIndex = vram_[pageOffset + index];
+            // Mode 4 palette index zero is transparent, so OBJ and backdrop remain visible.
+            if (colorIndex == 0U)
+            {
+                continue;
+            }
             const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
             const auto color = static_cast<std::uint16_t>(
                 palette_[paletteOffset] |
                 (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
             pixels_[index] = ExpandColor(color);
+            backgroundPriority[index] = backgroundPriorityValue;
         }
     }
-    // Mode 5 is a smaller 160x128 direct-color bitmap centered on a black backdrop.
+    // Mode 5 pixels outside the 160x128 bitmap are transparent over palette entry zero.
     else if (mode == 5U)
     {
-        backgroundPriority.fill(static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U));
+        const auto backgroundPriorityValue = static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U);
+        const auto backdrop = static_cast<std::uint16_t>(
+            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
+        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
         const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
         for (std::size_t index = 0; index < pixels_.size(); ++index)
         {
@@ -2954,13 +3021,13 @@ void EmulatorCore::Render()
             const auto y = index / screenWidth;
             if (x >= 160U || y >= 128U)
             {
-                pixels_[index] = 0xFF000000U;
                 continue;
             }
             const auto byteOffset = pageOffset + (y * 160U + x) * 2U;
             const auto color = static_cast<std::uint16_t>(
                 vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
             pixels_[index] = ExpandColor(color);
+            backgroundPriority[index] = backgroundPriorityValue;
         }
     }
     // Text and affine backgrounds are layered by hardware priority.
@@ -3287,7 +3354,9 @@ void EmulatorCore::RenderObjects(
                 const auto pixelOffset = tileOffset + (sourceY & 7U) * (eightBit ? 8U : 4U) +
                                          (eightBit ? sourceX & 7U : (sourceX & 7U) / 2U);
                 const auto vramOffset = 0x10000U + pixelOffset;
-                if (vramOffset >= 0x18000U)
+                const bool bitmapMode = (displayControl_ & 7U) >= 3U;
+                // Bitmap modes reserve OBJ character units 0-511 for the bitmap itself.
+                if (vramOffset >= 0x18000U || (bitmapMode && vramOffset < 0x14000U))
                 {
                     continue;
                 }

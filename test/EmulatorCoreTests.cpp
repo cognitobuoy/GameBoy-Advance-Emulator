@@ -572,6 +572,69 @@ TEST_CASE("Bitmap modes 4 and 5 render indexed and bounded direct-color pixels")
     }
 }
 
+TEST_CASE("Bitmap transparency preserves the palette backdrop")
+{
+    SECTION("Mode 4 index zero is transparent")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(4U | (1U << 10U));
+        builder.LoadLiteral(0U, paletteAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-mode4-transparent.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31U));
+    }
+
+    SECTION("Mode 5 pixels outside the bitmap are transparent")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(5U | (1U << 10U));
+        builder.LoadLiteral(0U, paletteAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.EmitSelfBranch();
+        const auto pixels = RunRom(builder, "gba-emulator-mode5-transparent.gba");
+        REQUIRE(pixels[160U] == ExpandedColor(31U));
+        REQUIRE(pixels[128U * 240U] == ExpandedColor(31U));
+    }
+}
+
+TEST_CASE("Odd-address ARM halfword loads swap bytes as on ARM7TDMI")
+{
+    constexpr std::uint32_t sourceAddress = workRamAddress + 1U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, workRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x34U));
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 1U));
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x12U));
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.LoadLiteral(0U, sourceAddress);
+    builder.Emit(ArmRomBuilder::Ldrh(2U, 0U));
+    builder.LoadLiteral(3U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::Strh(2U, 3U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-odd-halfword-load.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x3412U));
+}
+
+TEST_CASE("Unmapped I/O does not mirror the beginning of the register block")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, 0x04000400U); // Unmapped I/O must not alias DISPCNT.
+    builder.Emit(ArmRomBuilder::Ldrh(1U, 0U));
+    builder.LoadLiteral(2U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::Strh(1U, 2U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-unmapped-io.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0U));
+}
+
 TEST_CASE("Bitmap modes show the backdrop when BG2 is disabled")
 {
     ArmRomBuilder builder;
@@ -747,6 +810,22 @@ TEST_CASE("Mode 0 renders an enabled 4-bit object using object palette RAM")
     REQUIRE(pixels.front() == ExpandedColor(31));
 }
 
+TEST_CASE("Bitmap modes do not interpret bitmap memory as OBJ tile data")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U | (1U << 10U) | (1U << 12U));
+    builder.LoadLiteral(0U, paletteAddress + 0x202U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // OBJ palette index 1 is red.
+    builder.LoadLiteral(0U, videoRamAddress + 0x10000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // Invalid bitmap-mode OBJ tile 0.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-bitmap-object-memory.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0U));
+}
+
 TEST_CASE("Lower-priority objects render behind opaque backgrounds")
 {
     ArmRomBuilder builder;
@@ -829,12 +908,17 @@ TEST_CASE("Immediate 32-bit DMA copies work RAM to video RAM")
     builder.Emit(ArmRomBuilder::StrWord(1, 0, 4));
     builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
     builder.Emit(ArmRomBuilder::Strh(1, 0, 8));
-    builder.LoadLiteral(1, 0x8400U); // Enable immediate DMA with 32-bit transfers.
+    builder.LoadLiteral(1, 0xC400U); // Enable 32-bit DMA and request its completion IRQ.
     builder.Emit(ArmRomBuilder::Strh(1, 0, 10));
+    builder.LoadLiteral(0U, 0x04000202U);
+    builder.Emit(ArmRomBuilder::Ldrh(1U, 0U)); // IF keeps DMA3's bit until software clears it.
+    builder.LoadLiteral(2U, videoRamAddress + 2U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 2U));
     builder.EmitSelfBranch();
 
     const auto pixels = RunRom(builder, "gba-emulator-dma3-immediate.gba");
     REQUIRE(pixels.front() == ExpandedColor(31));
+    REQUIRE(pixels[1] == ExpandedColor(1U << 11U));
 }
 
 TEST_CASE("BIOS arithmetic services return quotient, remainder, and integer square root")

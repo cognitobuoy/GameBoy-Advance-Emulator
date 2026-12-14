@@ -580,7 +580,8 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
                 static_cast<std::uint32_t>((videoCycles_ / cyclesPerScanline) % scanlinesPerFrame);
             const auto cycleInLine = static_cast<std::uint32_t>(videoCycles_ % cyclesPerScanline);
             auto status = static_cast<std::uint16_t>(io_[displayStatusAddress - ioBase] & 0xF8U);
-            status |= line >= visibleScanlines ? 1U : 0U;
+            // VBlank is asserted for lines 160-226 and clears on line 227.
+            status |= line >= visibleScanlines && line < scanlinesPerFrame - 1U ? 1U : 0U;
             status |= cycleInLine >= hblankStartCycle ? 2U : 0U;
             status |= line == io_[displayStatusAddress + 1U - ioBase] ? 4U : 0U;
             return static_cast<std::uint8_t>(status >> ((address & 1U) * 8U));
@@ -827,6 +828,8 @@ void EmulatorCore::Write16(std::uint32_t address, std::uint16_t value)
         WriteEepromBit(value);
         return;
     }
+    // Halfword bus accesses ignore address bit zero on the GBA.
+    address &= ~1U;
     const auto region = address >> 24U;
     if (region == (paletteRamBase >> 24U))
     {
@@ -2898,6 +2901,15 @@ void EmulatorCore::Render()
     constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
     std::array<std::uint8_t, pixelCount> backgroundPriority{};
     backgroundPriority.fill(4U);
+    if (mode >= 3U && mode <= 5U && (displayControl_ & (1U << 10U)) == 0U)
+    {
+        // Bitmap modes still use BG2's display-enable bit; sprites can draw over the backdrop.
+        const auto backdrop = static_cast<std::uint16_t>(
+            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
+        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
+        RenderObjects(backgroundPriority);
+        return;
+    }
     // Mode 3 is a full-screen 240x160 bitmap of direct 15-bit colors.
     if (mode == 3U)
     {
@@ -3332,6 +3344,7 @@ void EmulatorCore::SetKeys(std::uint32_t keys)
 {
     const auto pressedKeys = static_cast<std::uint16_t>(keys & 0x03FFU);
     const auto currentPressedKeys = static_cast<std::uint16_t>(~keyInput_) & 0x03FFU;
+    // OS key-repeat events must not retrigger a keypad transition already in effect.
     if (pressedKeys == currentPressedKeys)
     {
         return;

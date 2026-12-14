@@ -55,6 +55,12 @@ class ArmRomBuilder
 
     void EmitMode(std::uint32_t mode)
     {
+        // Bitmap-mode fixtures display BG2 unless a test writes DISPCNT directly.
+        const auto videoMode = mode & 7U;
+        if (videoMode >= 3U && videoMode <= 5U)
+        {
+            mode |= 1U << 10U;
+        }
         LoadLiteral(0, displayControlAddress);
         LoadLiteral(1, mode);
         Emit(Strh(1, 0));
@@ -131,9 +137,10 @@ class ArmRomBuilder
         return 0xE5900000U | (base << 16U) | (destination << 12U);
     }
 
-    [[nodiscard]] static constexpr std::uint32_t StrByte(std::uint32_t source, std::uint32_t base)
+    [[nodiscard]] static constexpr std::uint32_t StrByte(std::uint32_t source, std::uint32_t base,
+                                                         std::uint32_t offset = 0)
     {
-        return 0xE5C00000U | (base << 16U) | (source << 12U);
+        return 0xE5C00000U | (base << 16U) | (source << 12U) | offset;
     }
 
     [[nodiscard]] static constexpr std::uint32_t LdrByte(std::uint32_t destination,
@@ -232,7 +239,7 @@ RunRom(const ArmRomBuilder& builder, std::string_view name, std::uint32_t keys =
 
 void EmitMode3AndVRAM(ArmRomBuilder& builder)
 {
-    builder.EmitMode(3);
+    builder.EmitMode(3U);
     builder.LoadLiteral(0, videoRamAddress);
 }
 
@@ -484,7 +491,7 @@ TEST_CASE("Bitmap modes 4 and 5 render indexed and bounded direct-color pixels")
         builder.Emit(ArmRomBuilder::Strh(1, 0, 2));
         builder.LoadLiteral(0, videoRamAddress + 0xA000U);
         builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
-        builder.Emit(ArmRomBuilder::StrByte(1, 0));
+        builder.Emit(ArmRomBuilder::Strh(1, 0));
         builder.EmitSelfBranch();
         const auto pixels = RunRom(builder, "gba-emulator-mode4-page1.gba");
         REQUIRE(pixels.front() == ExpandedColor(31));
@@ -504,6 +511,93 @@ TEST_CASE("Bitmap modes 4 and 5 render indexed and bounded direct-color pixels")
     }
 }
 
+TEST_CASE("Bitmap modes show the backdrop when BG2 is disabled")
+{
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, displayControlAddress);
+    builder.LoadLiteral(1U, 3U); // Mode 3 selected, but the BG2 display bit stays clear.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // A set VRAM pixel remains hidden.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-bitmap-bg2-disabled.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0U));
+}
+
+TEST_CASE("GBA byte stores to palette RAM duplicate the value across a halfword")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x0404U); // Mode 4 with BG2 enabled.
+    builder.LoadLiteral(0U, paletteAddress + 2U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x1FU));
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.LoadLiteral(0U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // Pixel zero selects palette entry one.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-palette-byte-store.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x1F1FU));
+}
+
+TEST_CASE("GBA byte stores to bitmap background VRAM duplicate into both pixel bytes")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x0404U); // Mode 4 with BG2 enabled.
+    builder.LoadLiteral(0U, paletteAddress + 2U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // Palette entry one is red.
+    builder.LoadLiteral(0U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U)); // Hardware drives both VRAM byte lanes.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-vram-byte-store.gba");
+    REQUIRE(pixels[0] == ExpandedColor(31U));
+    REQUIRE(pixels[1] == ExpandedColor(31U));
+}
+
+TEST_CASE("GBA byte stores to OBJ VRAM are ignored")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(1U << 12U); // Enable OBJ rendering in text mode.
+    builder.LoadLiteral(0U, paletteAddress + 0x202U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // OBJ palette entry one is red.
+    builder.LoadLiteral(0U, videoRamAddress + 0x10000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x11U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // First two packed OBJ pixels use index one.
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 0U));
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U)); // OBJ VRAM rejects byte stores.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-obj-vram-byte-store.gba");
+    REQUIRE(pixels.front() == ExpandedColor(31U));
+}
+
+TEST_CASE("GBA byte stores to OAM are ignored")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(1U << 12U); // Enable OBJ rendering in text mode.
+    builder.LoadLiteral(0U, paletteAddress + 0x202U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // OBJ palette entry one is red.
+    builder.LoadLiteral(0U, videoRamAddress + 0x10000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // Initialize OBJ tile data legally.
+    builder.LoadLiteral(0U, 0x07000000U);
+    builder.LoadLiteral(1U, 0x0200U); // Disable OBJ0 using its halfword attribute.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 0U));
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U, 1U)); // This cannot clear the disable bit.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-oam-byte-store.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0U));
+}
+
 TEST_CASE("Mode 0 renders a palette-colored text tile")
 {
     ArmRomBuilder builder;
@@ -519,7 +613,7 @@ TEST_CASE("Mode 0 renders a palette-colored text tile")
     builder.Emit(ArmRomBuilder::Strh(1, 0)); // Screen map entry selects tile zero.
     builder.LoadLiteral(0, videoRamAddress + 0x4000U);
     builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
-    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // First tile pixel uses palette index 1.
+    builder.Emit(ArmRomBuilder::Strh(1, 0)); // Initialize the packed tile through a halfword store.
     builder.EmitSelfBranch();
 
     const auto pixels = RunRom(builder, "gba-emulator-mode0-tile.gba");
@@ -543,7 +637,7 @@ TEST_CASE("Mode 1 renders an affine tiled background")
     builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U));
     builder.LoadLiteral(0U, videoRamAddress + 0x4000U);
     builder.LoadLiteral(1U, 1U);
-    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
     builder.EmitSelfBranch();
 
     const auto pixels = RunRom(builder, "gba-emulator-mode1-affine-background.gba");
@@ -566,10 +660,10 @@ TEST_CASE("Mode 0 composites multiple tile backgrounds using their priority")
     builder.Emit(ArmRomBuilder::Strh(1, 0, 4)); // Palette index 2 is green.
     builder.LoadLiteral(0, videoRamAddress);
     builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
-    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // BG0 tile pixel uses index 1.
+    builder.Emit(ArmRomBuilder::Strh(1, 0)); // BG0 tile pixel uses index 1.
     builder.LoadLiteral(0, videoRamAddress + 0x4000U);
     builder.Emit(ArmRomBuilder::MovImmediate(1, 2));
-    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // Higher-priority BG1 pixel uses index 2.
+    builder.Emit(ArmRomBuilder::Strh(1, 0)); // Higher-priority BG1 pixel uses index 2.
     builder.EmitSelfBranch();
 
     const auto pixels = RunRom(builder, "gba-emulator-mode0-background-priority.gba");
@@ -585,7 +679,7 @@ TEST_CASE("Mode 0 renders an enabled 4-bit object using object palette RAM")
     builder.Emit(ArmRomBuilder::Strh(1, 0, 2)); // OBJ palette index 1 is red.
     builder.LoadLiteral(0, videoRamAddress + 0x10000U);
     builder.Emit(ArmRomBuilder::MovImmediate(1, 1));
-    builder.Emit(ArmRomBuilder::StrByte(1, 0)); // First OBJ tile pixel uses index 1.
+    builder.Emit(ArmRomBuilder::Strh(1, 0)); // First OBJ tile pixel uses index 1.
     builder.EmitSelfBranch();
 
     const auto pixels = RunRom(builder, "gba-emulator-object-4bit.gba");
@@ -607,9 +701,9 @@ TEST_CASE("Lower-priority objects render behind opaque backgrounds")
     builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U)); // OBJ palette index 1 is red.
     builder.LoadLiteral(0U, videoRamAddress + 0x4000U);
     builder.LoadLiteral(1U, 1U);
-    builder.Emit(ArmRomBuilder::StrByte(1U, 0U)); // BG0 tile pixel uses index 1.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // BG0 tile pixel uses index 1.
     builder.LoadLiteral(0U, videoRamAddress + 0x10020U);
-    builder.Emit(ArmRomBuilder::StrByte(1U, 0U)); // OBJ tile pixel uses index 1.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // OBJ tile pixel uses index 1.
     builder.LoadLiteral(0U, 0x07000004U);
     builder.LoadLiteral(1U, 0x0401U); // Tile 1, priority 1, behind BG0 priority 0.
     builder.Emit(ArmRomBuilder::Strh(1U, 0U));
@@ -1029,6 +1123,25 @@ TEST_CASE("VCOUNT advances through visible scanlines and reaches VBlank")
 
     const auto pixels = RunRom(builder, "gba-emulator-vcount.gba");
     REQUIRE(pixels.front() == ExpandedColor(160U));
+}
+
+TEST_CASE("DISPSTAT clears the VBlank flag on the final scanline")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, 0x04000006U);
+    builder.LoadLiteral(1U, 0x04000004U);
+    builder.LoadLiteral(3U, videoRamAddress);
+    builder.Emit(0xE1D020B0U); // LDRH r2, [r0] reads VCOUNT.
+    builder.Emit(0xE35200E3U); // CMP r2, #227.
+    builder.Emit(0x1AFFFFFCU); // Wait until the final (non-VBlank) line.
+    builder.Emit(0xE1D120B0U); // LDRH r2, [r1] reads DISPSTAT.
+    builder.Emit(0xE2022001U); // Keep only DISPSTAT's VBlank flag.
+    builder.Emit(ArmRomBuilder::Strh(2U, 3U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-dispstat-vblank-end.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0U));
 }
 
 TEST_CASE("VBlank timed DMA copies data when the visible frame ends")

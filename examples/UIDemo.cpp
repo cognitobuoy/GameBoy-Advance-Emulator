@@ -62,6 +62,9 @@ int RunUIDemo(int argc, char** argv)
         float scrollContentHeight = 0.0F;
         auto lastFrame = std::chrono::steady_clock::now();
         const char* statusKey = "demo.ui.button_hint";
+        // A language picked in the dropdown is loaded at the start of the next frame. Loading
+        // it mid-frame would free the strings that this frame's label arrays still point into.
+        bool localeChangeRequested = false;
         window.SetScrollCallback(
             [&scrollOffset](double yOffset)
             { scrollOffset = std::max(0.0F, scrollOffset - static_cast<float>(yOffset) * 48.0F); });
@@ -114,6 +117,14 @@ int RunUIDemo(int argc, char** argv)
 
         while (!window.ShouldClose())
         {
+            if (localeChangeRequested)
+            {
+                localeChangeRequested = false;
+                locale = gba::LoadLocalization(availableLocales[selectedLocaleOption],
+                                               GBA_UI_DEMO_LOCALE_DIR);
+                window.SetTitle(locale.Text("demo.ui.window_title"));
+                statusKey = "demo.ui.locale_changed";
+            }
             int width = 0, height = 0;
             window.FramebufferSize(width, height);
             double mouseX = 0.0, mouseY = 0.0;
@@ -257,10 +268,7 @@ int RunUIDemo(int argc, char** argv)
             if (gba::components::Dropdown(ui, localeLabels, selectedLocaleOption,
                                           localeDropdownOpen, theme))
             {
-                locale = gba::LoadLocalization(availableLocales[selectedLocaleOption],
-                                               GBA_UI_DEMO_LOCALE_DIR);
-                window.SetTitle(locale.Text("demo.ui.window_title"));
-                statusKey = "demo.ui.locale_changed";
+                localeChangeRequested = true;
             }
             if (localeDropdownOpen)
             {

@@ -35,6 +35,11 @@ class ArmRomBuilder
         codeOffset_ += 4U;
     }
 
+    [[nodiscard]] std::uint32_t NextInstructionAddress() const
+    {
+        return 0x08000000U + static_cast<std::uint32_t>(codeOffset_);
+    }
+
     void LoadLiteral(std::uint32_t destination, std::uint32_t value)
     {
         const auto instructionOffset = codeOffset_;
@@ -705,6 +710,18 @@ TEST_CASE("GBA byte stores to OAM are ignored")
 {
     ArmRomBuilder builder;
     builder.EmitMode(1U << 12U); // Enable OBJ rendering in text mode.
+    builder.LoadLiteral(0U, 0x07000000U);
+    builder.LoadLiteral(1U, 0x0200U); // Give every unused OAM entry the documented disable flag.
+    builder.Emit(ArmRomBuilder::MovImmediate(2U, 128U));
+    const auto disableLoopAddress = builder.NextInstructionAddress();
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 8U));
+    builder.Emit(0xE2502001U); // SUBS r2, r2, #1 for the loop's BNE condition.
+    const auto branchAddress = builder.NextInstructionAddress();
+    const auto branchDisplacement = (static_cast<std::int32_t>(disableLoopAddress) -
+                                     static_cast<std::int32_t>(branchAddress + 8U)) /
+                                    4;
+    builder.Emit(0x1A000000U | (static_cast<std::uint32_t>(branchDisplacement) & 0x00FFFFFFU));
     builder.LoadLiteral(0U, paletteAddress + 0x202U);
     builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
     builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // OBJ palette entry one is red.
@@ -919,6 +936,38 @@ TEST_CASE("Immediate 32-bit DMA copies work RAM to video RAM")
     const auto pixels = RunRom(builder, "gba-emulator-dma3-immediate.gba");
     REQUIRE(pixels.front() == ExpandedColor(31));
     REQUIRE(pixels[1] == ExpandedColor(1U << 11U));
+}
+
+TEST_CASE("ARM STR PC stores the documented instruction address plus twelve")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, videoRamAddress);
+    const auto storeAddress = builder.NextInstructionAddress();
+    builder.Emit(0xE580F000U); // STR pc, [r0]
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-str-pc.gba");
+    REQUIRE(pixels.front() == ExpandedColor(static_cast<std::uint16_t>(storeAddress + 12U)));
+}
+
+TEST_CASE("BIOS BitUnPack expands packed source units into destination words")
+{
+    constexpr std::size_t sourceOffset = 0x200U;
+    constexpr std::size_t infoOffset = 0x210U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.WriteWord(sourceOffset, 0x000000AAU);    // Eight alternating one-bit source units.
+    builder.WriteWord(infoOffset, 0x04010001U);      // 1 byte input, 1-bit to 4-bit units.
+    builder.WriteWord(infoOffset + 4U, 0x80000001U); // Add one to zero and nonzero units.
+    builder.LoadLiteral(0U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.LoadLiteral(2U, 0x08000000U + static_cast<std::uint32_t>(infoOffset));
+    builder.Emit(0xEF000010U); // SWI BitUnPack.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-bit-unpack.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x2121U));
 }
 
 TEST_CASE("BIOS arithmetic services return quotient, remainder, and integer square root")
@@ -1393,7 +1442,7 @@ TEST_CASE("BIOS LZ77 VRAM decompression writes decompressed halfwords")
 TEST_CASE("Diagnostics identify an unimplemented BIOS software interrupt")
 {
     ArmRomBuilder builder;
-    builder.Emit(0xEF000010U); // SWI BitUnPack is not implemented yet.
+    builder.Emit(0xEF000009U); // SWI ArcTan is not implemented yet.
     builder.EmitSelfBranch();
     const TemporaryRom rom(builder, "gba-emulator-unimplemented-swi.gba");
     gba::EmulatorCore emulator;
@@ -1404,7 +1453,7 @@ TEST_CASE("Diagnostics identify an unimplemented BIOS software interrupt")
     const auto diagnostics = emulator.Diagnostics();
     REQUIRE(diagnostics.hasUnsupportedSoftwareInterrupt);
     REQUIRE(diagnostics.unsupportedSoftwareInterruptAddress == 0x080000C0U);
-    REQUIRE(diagnostics.unsupportedSoftwareInterruptNumber == 0x10U);
+    REQUIRE(diagnostics.unsupportedSoftwareInterruptNumber == 0x09U);
 }
 
 TEST_CASE("BIOS run-length VRAM decompression repeats the encoded byte")
@@ -1652,14 +1701,14 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
     constexpr std::size_t readCommandOffset = 0x600U;
     ArmRomBuilder builder;
     std::array<std::uint16_t, 73U> writeBits{};
-    writeBits[0] = 1U;            // Start bit.
-    writeBits[1] = 1U;            // Write command is binary 10.
-    writeBits[3U + 6U + 1U] = 1U; // Store 0x40 as the first data byte, MSB first.
+    writeBits[0] = 1U; // The two-bit write request is binary 10.
+    writeBits[1] = 0U;
+    writeBits[2U + 6U + 1U] = 1U; // Store 0x40 as the first data byte, MSB first.
     for (std::size_t index = 0U; index < writeBits.size(); ++index)
     {
         builder.WriteHalfword(writeCommandOffset + index * 2U, writeBits[index]);
     }
-    const std::array<std::uint16_t, 9U> readBits{1U, 1U, 1U, 0U, 0U, 0U, 0U, 0U, 0U};
+    const std::array<std::uint16_t, 9U> readBits{1U, 1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
     for (std::size_t index = 0U; index < readBits.size(); ++index)
     {
         builder.WriteHalfword(readCommandOffset + index * 2U, readBits[index]);
@@ -1692,9 +1741,28 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
     builder.Emit(ArmRomBuilder::Strh(2U, 1U));
     builder.EmitSelfBranch();
 
-    const auto pixels = RunRom(builder, "gba-emulator-eeprom-dma.gba");
-    REQUIRE(pixels[0] == ExpandedColor(0U));
-    REQUIRE(pixels[1] == ExpandedColor(1U));
+    const TemporaryRom rom(builder, "gba-emulator-eeprom-dma.gba");
+    const auto saveDirectory =
+        std::filesystem::temp_directory_path() / "gba-emulator-eeprom-save-directory";
+    std::filesystem::remove_all(saveDirectory);
+    {
+        gba::EmulatorCore emulator;
+        REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
+        emulator.RunFrame();
+        REQUIRE(emulator.Pixels()[0] == ExpandedColor(0U));
+        REQUIRE(emulator.Pixels()[1] == ExpandedColor(1U));
+        REQUIRE(emulator.Unload());
+    }
+    const auto savePath = saveDirectory / "gba-emulator-eeprom-dma.sav";
+    REQUIRE(std::filesystem::exists(savePath));
+    REQUIRE(std::filesystem::file_size(savePath) == 512U);
+    std::array<std::uint8_t, 512U> savedData{};
+    std::ifstream saveFile(savePath, std::ios::binary);
+    REQUIRE(saveFile.read(reinterpret_cast<char*>(savedData.data()),
+                          static_cast<std::streamsize>(savedData.size())));
+    saveFile.close();
+    REQUIRE(savedData[0] == 0x40U);
+    std::filesystem::remove_all(saveDirectory);
 }
 
 TEST_CASE("Square wave channel produces routed stereo audio samples")

@@ -131,6 +131,7 @@ constexpr std::uint32_t softwareInterruptDivArm = 0x07U;
 constexpr std::uint32_t softwareInterruptSqrt = 0x08U;
 constexpr std::uint32_t softwareInterruptLz77Wram = 0x11U;
 constexpr std::uint32_t softwareInterruptLz77Vram = 0x12U;
+constexpr std::uint32_t softwareInterruptBitUnpack = 0x10U;
 constexpr std::uint32_t softwareInterruptRunLengthWram = 0x14U;
 constexpr std::uint32_t softwareInterruptRunLengthVram = 0x15U;
 constexpr std::uint32_t softwareInterruptIntrWait = 0x04U;
@@ -1093,22 +1094,28 @@ void EmulatorCore::WriteEepromBit(std::uint16_t value)
         eepromCommand_.clear();
         return;
     }
-    const auto prefixLength = 3U + eepromAddressBits_;
-    if (eepromCommand_.size() < prefixLength)
+    if (eepromCommand_.size() < 2U)
     {
         return;
     }
-    const bool writeCommand = eepromCommand_[2] == 0U;
-    const auto expectedLength = prefixLength + (writeCommand ? 64U : 0U);
+    // The EEPROM request is two command bits, then address bits, data (for writes), and a stop bit.
+    const auto addressLength = 2U + eepromAddressBits_;
+    const bool writeCommand = eepromCommand_[1] == 0U;
+    const auto expectedLength = addressLength + (writeCommand ? 64U : 0U) + 1U;
     if (eepromCommand_.size() < expectedLength)
     {
+        return;
+    }
+    if (eepromCommand_[expectedLength - 1U] != 0U)
+    {
+        eepromCommand_.clear();
         return;
     }
 
     std::size_t block = 0U;
     for (std::size_t bit = 0U; bit < eepromAddressBits_; ++bit)
     {
-        block = (block << 1U) | eepromCommand_[3U + bit];
+        block = (block << 1U) | eepromCommand_[2U + bit];
     }
     const auto offset = (block * 8U) % saveData_.size();
     if (writeCommand)
@@ -1119,7 +1126,7 @@ void EmulatorCore::WriteEepromBit(std::uint16_t value)
             for (std::size_t bit = 0U; bit < 8U; ++bit)
             {
                 data = static_cast<std::uint8_t>((data << 1U) |
-                                                 eepromCommand_[prefixLength + byte * 8U + bit]);
+                                                 eepromCommand_[addressLength + byte * 8U + bit]);
             }
             saveData_[offset + byte] = data;
         }
@@ -1364,11 +1371,13 @@ void EmulatorCore::StepArm()
         }
         else if (byte)
         {
-            Write8(transferAddress, static_cast<std::uint8_t>(registers_[rd]));
+            const auto storedValue = registers_[rd] + (rd == 15U ? 8U : 0U);
+            Write8(transferAddress, static_cast<std::uint8_t>(storedValue));
         }
         else
         {
-            Write32(transferAddress, registers_[rd]);
+            // ARM7 stores PC as instruction address + 12, one word ahead of its normal read value.
+            Write32(transferAddress, registers_[rd] + (rd == 15U ? 8U : 0U));
         }
         if ((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U)
         {
@@ -1386,10 +1395,14 @@ void EmulatorCore::StepArm()
         const bool up = (instruction & (1U << 23U)) != 0U;
         const bool writeBack = (instruction & (1U << 21U)) != 0U;
         const bool load = (instruction & (1U << 20U)) != 0U;
+        const bool statusTransfer = (instruction & (1U << 22U)) != 0U;
+        const bool exceptionReturn = statusTransfer && load && (registerList & (1U << 15U)) != 0U;
+        const bool userBankTransfer = statusTransfer && !exceptionReturn;
         const auto base = registers_[baseRegister];
         const auto start =
             up ? base + (preIndex ? 4U : 0U) : base - count * 4U + (preIndex ? 0U : 4U);
         auto transferAddress = start;
+        std::uint32_t loadedProgramCounter = registers_[15];
         for (std::uint32_t registerIndex = 0; registerIndex < 16U; ++registerIndex)
         {
             if ((registerList & (1U << registerIndex)) == 0U)
@@ -1398,21 +1411,53 @@ void EmulatorCore::StepArm()
             }
             if (load)
             {
-                registers_[registerIndex] = Read32(transferAddress);
+                const auto value = Read32(transferAddress);
+                if (registerIndex == 15U)
+                {
+                    loadedProgramCounter = value;
+                }
+                // IRQ mode has a separate user SP/LR bank; ^ transfers access that bank.
+                if (userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
+                    registerIndex == 13U)
+                {
+                    userStackPointer_ = value;
+                }
+                else if (userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
+                         registerIndex == 14U)
+                {
+                    userLinkRegister_ = value;
+                }
+                else if (registerIndex != 15U)
+                {
+                    registers_[registerIndex] = value;
+                }
             }
             else
             {
-                Write32(transferAddress, registers_[registerIndex]);
+                const auto value =
+                    userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
+                            registerIndex == 13U
+                        ? userStackPointer_
+                    : userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
+                            registerIndex == 14U
+                        ? userLinkRegister_
+                        : registers_[registerIndex] + (registerIndex == 15U ? 8U : 0U);
+                Write32(transferAddress, value);
             }
             transferAddress += 4U;
-        }
-        if (load && (registerList & (1U << 15U)) != 0U)
-        {
-            registers_[15] &= ~3U;
         }
         if (writeBack)
         {
             registers_[baseRegister] = up ? base + count * 4U : base - count * 4U;
+        }
+        if (exceptionReturn && (cpsr_ & processorModeMask) == processorModeIrq)
+        {
+            // LDM^ including PC restores the interrupted CPSR from the IRQ SPSR.
+            SwitchProcessorMode(spsrIrq_);
+        }
+        if (load && (registerList & (1U << 15U)) != 0U)
+        {
+            registers_[15] = loadedProgramCounter & (IsThumb(cpsr_) ? ~1U : ~3U);
         }
         return;
     }
@@ -2044,6 +2089,55 @@ void EmulatorCore::LogUnimplementedInstruction(std::uint32_t address, std::uint3
 
 void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 {
+    if (number == softwareInterruptBitUnpack)
+    {
+        // BitUnPack reads low-bit-first source units and writes packed 32-bit words.
+        const auto source = registers_[0];
+        auto destination = registers_[1];
+        const auto info = registers_[2];
+        const auto sourceLength = Read16(info);
+        const auto sourceWidth = Read8(info + 2U);
+        const auto destinationWidth = Read8(info + 3U);
+        const auto offsetInfo = Read32(info + 4U);
+        const bool offsetZero = (offsetInfo & 0x80000000U) != 0U;
+        const auto dataOffset = offsetInfo & 0x7FFFFFFFU;
+        const bool validSourceWidth =
+            sourceWidth == 1U || sourceWidth == 2U || sourceWidth == 4U || sourceWidth == 8U;
+        const bool validDestinationWidth = destinationWidth == 1U || destinationWidth == 2U ||
+                                           destinationWidth == 4U || destinationWidth == 8U ||
+                                           destinationWidth == 16U || destinationWidth == 32U;
+        if (!validSourceWidth || !validDestinationWidth || sourceWidth > destinationWidth ||
+            (destination & 3U) != 0U)
+        {
+            return;
+        }
+
+        const auto sourceMask = (1U << sourceWidth) - 1U;
+        const auto destinationMask =
+            destinationWidth == 32U ? 0xFFFFFFFFU : (1U << destinationWidth) - 1U;
+        const auto unitCount = static_cast<std::uint32_t>(sourceLength) * 8U / sourceWidth;
+        const auto unitsPerWord = 32U / destinationWidth;
+        std::uint32_t packedWord = 0U;
+        for (std::uint32_t unit = 0U; unit < unitCount; ++unit)
+        {
+            const auto sourceBit = unit * sourceWidth;
+            const auto sourceByte = Read8(source + sourceBit / 8U);
+            auto value = (sourceByte >> (sourceBit & 7U)) & sourceMask;
+            if (value != 0U || offsetZero)
+            {
+                value = (value + dataOffset) & destinationMask;
+            }
+            const auto destinationShift = (unit % unitsPerWord) * destinationWidth;
+            packedWord |= value << destinationShift;
+            if (unit % unitsPerWord == unitsPerWord - 1U)
+            {
+                Write32(destination, packedWord);
+                destination += 4U;
+                packedWord = 0U;
+            }
+        }
+        return;
+    }
     if (number == softwareInterruptLz77Wram || number == softwareInterruptLz77Vram ||
         number == softwareInterruptRunLengthWram || number == softwareInterruptRunLengthVram)
     {
@@ -2386,7 +2480,11 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
 
     if ((control & (1U << 14U)) != 0U)
     {
-        io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(1U << (8U + channel));
+        // DMA requests occupy IF bits 8-11, so channels 1-3 must update its high byte too.
+        const auto interruptFlags =
+            static_cast<std::uint16_t>(Read16(interruptFlagAddress) | (1U << (8U + channel)));
+        io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
+        io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
     }
 
     if (destinationControl == 3U)

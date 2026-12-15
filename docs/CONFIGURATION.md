@@ -33,7 +33,7 @@ cp config/matrix.conf "$HOME/.config/GameBoy Advance Emulator/config.conf"
 - Plain text, one `key = value` per line.
 - Blank lines and lines beginning with `#` or `;` are comments.
 - Unknown keys, unsupported themes, unknown key names, and malformed values are errors.
-- Layout keys from older versions (`component_scale`, `text_scale`, `component_spacing`, `component_padding`, `margin`, `radius`, `border_width`, `button_height`, `button_radius`, `hover_brightness`) are accepted and ignored, and are dropped the next time Settings saves the file. Layout now comes from the theme and the display; use `font_scale` for larger or smaller text.
+- Layout keys from older versions (`component_scale`, `text_scale`, `component_spacing`, `component_padding`, `margin`, `radius`, `border_width`, `button_height`, `button_radius`, `hover_brightness`) are accepted and ignored, and are dropped the next time Settings saves the file. Layout is now the same in every theme and is sized for the display; use `font_scale` for larger or smaller text.
 - Omitted keys keep their built-in values.
 
 See [`config/config.conf.example`](../config/config.conf.example) for a complete file.
@@ -52,7 +52,7 @@ See [`config/config.conf.example`](../config/config.conf.example) for a complete
 | `key_start`, `key_select` | Defaults: `Enter`, `Backspace`. |
 | `key_up`, `key_down`, `key_left`, `key_right` | D-pad keys. Defaults: the arrow keys. |
 
-Each theme supplies all surface and text colors plus its spacing, corner radius, and outline width; individual color or size keys such as `canvas` or `radius` are not supported.
+Each theme supplies all surface and text colors. Spacing, corner radius, outline width, and control height are the same in every theme. Individual color or size keys such as `canvas` or `radius` are not supported.
 
 ### Key names
 

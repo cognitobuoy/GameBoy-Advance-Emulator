@@ -113,7 +113,7 @@ There are two test executables.
   - save media
   - scanline effects, text backgrounds, bitmap modes, and basic objects
 - **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
-- **UI state:** animation helpers, text editing, text roles, theme shapes, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
+- **UI state:** animation helpers, text editing, text roles, the layout every theme shares, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
 - **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
 - **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
 

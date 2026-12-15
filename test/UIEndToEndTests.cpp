@@ -390,8 +390,9 @@ TEST_CASE("Cards draw their fill and border and pad their children", "[ui-e2e]")
                                  selected.y + selected.height * 0.5F, 0, 0};
     CHECK(Near(harness->At(plainFill), theme.card));
     CHECK(Near(harness->At(selectedFill), theme.cardSelected));
-    // The selected card's outline is drawn in the selection color.
-    const Pixel edge = harness->At(selected.x + selected.width * 0.5F, selected.y + 1.5F);
+    // The selected card's outline is drawn in the selection color; sample the middle of it.
+    const Pixel edge =
+        harness->At(selected.x + selected.width * 0.5F, selected.y + theme.borderWidth * 0.5F);
     CHECK(Distance(edge, theme.borderSelected) < Distance(edge, theme.cardSelected));
     // Nothing is drawn outside the card.
     CHECK(Near(harness->At(plain.x + plain.width + 10.0F, plain.y + 10.0F), theme.canvas));

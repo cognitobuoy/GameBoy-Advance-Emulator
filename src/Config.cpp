@@ -193,6 +193,8 @@ void ValidateConfig(const AppConfig& config)
 void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
 {
     theme.colorTheme = colorTheme;
+    // Every theme shares one layout, so switching themes changes colors and never moves or
+    // resizes anything. Only the hover step varies, since dark surfaces need a stronger one.
     theme.componentSpacing = defaultUITheme.componentSpacing;
     theme.componentPadding = defaultUITheme.componentPadding;
     theme.margin = defaultUITheme.margin;
@@ -226,11 +228,6 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.mutedText = FromRgb(0xA6ADC8U);
         theme.accent = FromRgb(0xA6E3A1U);
         theme.accentText = FromRgb(0x1E1E2EU);
-        theme.componentSpacing = 12.0F;
-        theme.componentPadding = 16.0F;
-        theme.radius = 12.0F;
-        theme.borderWidth = 2.0F;
-        theme.buttonRadius = 7.0F;
         theme.hoverBrightness = 0.12F;
         break;
     case UIColorTheme::Matrix:
@@ -244,11 +241,6 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.mutedText = FromRgb(0x4F9B59U);
         theme.accent = FromRgb(0x1F9D3AU);
         theme.accentText = FromRgb(0xD5FFD0U);
-        theme.componentSpacing = 12.0F;
-        theme.componentPadding = 16.0F;
-        theme.radius = 4.0F;
-        theme.borderWidth = 2.0F;
-        theme.buttonRadius = 3.0F;
         theme.hoverBrightness = 0.12F;
         break;
     case UIColorTheme::Nightly:
@@ -276,14 +268,6 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.mutedText = FromRgb(0x9A9A9AU);
         theme.accent = FromRgb(0x107C10U);
         theme.accentText = FromRgb(0xFFFFFFU);
-        // Squarer tiles and a tighter grid, like the console dashboard.
-        theme.componentSpacing = 14.0F;
-        theme.componentPadding = 18.0F;
-        theme.margin = 20.0F;
-        theme.radius = 6.0F;
-        theme.borderWidth = 2.0F;
-        theme.controlHeight = 42.0F;
-        theme.buttonRadius = 4.0F;
         theme.hoverBrightness = 0.10F;
         break;
     }

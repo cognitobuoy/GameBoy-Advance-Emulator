@@ -10,6 +10,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -213,14 +214,14 @@ TEST_CASE("Xbox theme config selects the green dashboard palette")
     REQUIRE(settings.uiTheme.text.r == Catch::Approx(0xF2 / 255.0F));
 }
 
-TEST_CASE("Bundled Xbox theme config loads its palette and sizing")
+TEST_CASE("Bundled Xbox theme config loads its palette and the shared layout")
 {
     const auto settings =
         gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/xbox.conf");
     REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Xbox);
     REQUIRE(settings.animations);
-    REQUIRE(settings.uiTheme.radius == Catch::Approx(6.0F));
-    REQUIRE(settings.uiTheme.buttonRadius == Catch::Approx(4.0F));
+    REQUIRE(settings.uiTheme.radius == Catch::Approx(gba::defaultUITheme.radius));
+    REQUIRE(settings.uiTheme.buttonRadius == Catch::Approx(gba::defaultUITheme.buttonRadius));
     REQUIRE(settings.uiTheme.borderSelected.g == Catch::Approx(0xC2 / 255.0F));
 }
 
@@ -397,16 +398,27 @@ TEST_CASE("Control bindings parse from config and reject unknown or reserved key
     REQUIRE_THROWS_AS(gba::ParseConfig(reserved), std::runtime_error);
 }
 
-TEST_CASE("Each theme brings its own shape")
+TEST_CASE("Every theme shares one layout")
 {
-    gba::UITheme theme;
-    gba::SetColorTheme(theme, gba::UIColorTheme::Xbox);
-    REQUIRE(theme.radius == Catch::Approx(6.0F));
-    REQUIRE(theme.controlHeight == Catch::Approx(42.0F));
-    // Switching back restores the default shape instead of keeping Xbox's.
-    gba::SetColorTheme(theme, gba::UIColorTheme::Light);
-    REQUIRE(theme.radius == Catch::Approx(gba::defaultUITheme.radius));
-    REQUIRE(theme.controlHeight == Catch::Approx(gba::defaultUITheme.controlHeight));
+    constexpr std::array themes{gba::UIColorTheme::Light, gba::UIColorTheme::CatppuccinMocha,
+                                gba::UIColorTheme::Matrix, gba::UIColorTheme::Nightly,
+                                gba::UIColorTheme::Xbox};
+    const auto& layout = gba::defaultUITheme;
+    for (const auto colorTheme : themes)
+    {
+        gba::UITheme theme;
+        // Start from altered sizes to prove the theme resets them.
+        theme.componentSpacing = 99.0F;
+        theme.radius = 99.0F;
+        gba::SetColorTheme(theme, colorTheme);
+        CHECK(theme.componentSpacing == Catch::Approx(layout.componentSpacing));
+        CHECK(theme.componentPadding == Catch::Approx(layout.componentPadding));
+        CHECK(theme.margin == Catch::Approx(layout.margin));
+        CHECK(theme.radius == Catch::Approx(layout.radius));
+        CHECK(theme.borderWidth == Catch::Approx(layout.borderWidth));
+        CHECK(theme.controlHeight == Catch::Approx(layout.controlHeight));
+        CHECK(theme.buttonRadius == Catch::Approx(layout.buttonRadius));
+    }
 }
 
 TEST_CASE("The app icon is drawn in the theme's colors")

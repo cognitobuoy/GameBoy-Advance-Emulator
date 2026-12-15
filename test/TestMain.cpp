@@ -46,9 +46,11 @@ TEST_CASE("General config selects a palette and locale and ignores retired layou
     REQUIRE(settings.uiTheme.canvas.g == Catch::Approx(8.0F / 255.0F));
     // Layout comes from the theme now, whatever older files say.
     REQUIRE(settings.uiTheme.componentScale == Catch::Approx(1.0F));
-    REQUIRE(settings.uiTheme.controlHeight == Catch::Approx(40.0F));
-    REQUIRE(settings.uiTheme.componentSpacing == Catch::Approx(12.0F));
-    REQUIRE(settings.uiTheme.componentPadding == Catch::Approx(16.0F));
+    REQUIRE(settings.uiTheme.controlHeight == Catch::Approx(gba::defaultUITheme.controlHeight));
+    REQUIRE(settings.uiTheme.componentSpacing ==
+            Catch::Approx(gba::defaultUITheme.componentSpacing));
+    REQUIRE(settings.uiTheme.componentPadding ==
+            Catch::Approx(gba::defaultUITheme.componentPadding));
     REQUIRE(settings.saveDataDirectory == "/tmp/gba-saves");
 }
 
@@ -119,7 +121,7 @@ TEST_CASE("Config settings persist and reload")
     REQUIRE(loaded.romDirectory == "/tmp/gba-roms");
     REQUIRE(loaded.saveDataDirectory == "/tmp/gba-saves");
     REQUIRE(loaded.uiTheme.colorTheme == gba::UIColorTheme::CatppuccinMocha);
-    REQUIRE(loaded.uiTheme.componentSpacing == Catch::Approx(12.0F));
+    REQUIRE(loaded.uiTheme.componentSpacing == Catch::Approx(gba::defaultUITheme.componentSpacing));
     REQUIRE(loaded.controls == settings.controls);
     REQUIRE(loaded.controls.Key(gba::GbaButton::A) == gba::KeyCode::K);
     REQUIRE(loaded.uiTheme.canvas.r == Catch::Approx(30.0F / 255.0F));
@@ -140,7 +142,7 @@ TEST_CASE("Config rejects per-surface color overrides")
     REQUIRE_THROWS_AS(gba::ParseConfig(panelConfig), std::runtime_error);
 }
 
-TEST_CASE("Bundled Matrix theme config loads its palette and component sizing")
+TEST_CASE("Bundled Matrix theme config loads its palette and the shared layout")
 {
     const auto settings =
         gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/matrix.conf");
@@ -148,9 +150,11 @@ TEST_CASE("Bundled Matrix theme config loads its palette and component sizing")
     REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Matrix);
     REQUIRE(settings.uiTheme.canvas.g == Catch::Approx(8.0F / 255.0F));
     REQUIRE(settings.uiTheme.borderSelected.g == Catch::Approx(1.0F));
-    REQUIRE(settings.uiTheme.radius == Catch::Approx(4.0F));
-    REQUIRE(settings.uiTheme.componentSpacing == Catch::Approx(12.0F));
-    REQUIRE(settings.uiTheme.componentPadding == Catch::Approx(16.0F));
+    REQUIRE(settings.uiTheme.radius == Catch::Approx(gba::defaultUITheme.radius));
+    REQUIRE(settings.uiTheme.componentSpacing ==
+            Catch::Approx(gba::defaultUITheme.componentSpacing));
+    REQUIRE(settings.uiTheme.componentPadding ==
+            Catch::Approx(gba::defaultUITheme.componentPadding));
 }
 
 TEST_CASE("Bundled Catppuccin theme config loads its palette")

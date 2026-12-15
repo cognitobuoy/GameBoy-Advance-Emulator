@@ -191,6 +191,11 @@ class UI
     {
         return mouseClicked_;
     }
+    // Hides the pointer from widgets drawn until ReleasePointer, so a dialog drawn on top of
+    // them afterward is the only thing that reacts to it. The page underneath stays drawn but
+    // does not hover, click, or drag.
+    void CapturePointer();
+    void ReleasePointer();
     // Width a scroll area keeps free on its right for the scroll bar and the gap before it.
     [[nodiscard]] float ScrollBarGutter() const;
     // Content height measured for the most recently closed scroll area.
@@ -298,6 +303,12 @@ class UI
     bool mousePressed_{false};
     bool mouseClicked_{false};
     bool previousMousePressed_{false};
+    // The real pointer while CapturePointer hides it.
+    bool pointerCaptured_{false};
+    float capturedMouseX_{0.0F};
+    float capturedMouseY_{0.0F};
+    bool capturedMousePressed_{false};
+    bool capturedMouseClicked_{false};
     bool scrollBarDragging_{false};
     float scrollBarDragOffset_{0.0F};
     float viewportWidth_{0.0F};

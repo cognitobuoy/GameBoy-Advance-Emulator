@@ -55,6 +55,9 @@ inline constexpr std::size_t romHeaderSize = 0xC0U;
                                                      std::string_view query, RomSort sort);
 // Whether a cartridge save exists for the ROM, in saveDirectory or, when that is empty, beside it.
 [[nodiscard]] bool RomHasSave(std::string_view romPath, std::string_view saveDirectory);
+// Where the ROM's save-state checkpoint lives: a states folder in saveDirectory or, when that is
+// empty, beside the ROM, named after the ROM file.
+[[nodiscard]] memory::String RomStatePath(std::string_view romPath, std::string_view saveDirectory);
 // Lists .gba and .agb files in directory, reading each header. Save files are looked up in
 // saveDirectory so the library can show which games have progress.
 [[nodiscard]] memory::Vector<RomEntry> ScanRomDirectory(std::string_view directory,

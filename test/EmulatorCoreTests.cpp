@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -2321,6 +2322,160 @@ TEST_CASE("EEPROM requests with a set stop bit still write and read an 8 KiB sav
     CHECK(savedData[block * 8U] == 0x41U);
     CHECK(savedData[block * 8U + 1U] == 0x00U);
     std::filesystem::remove_all(saveDirectory);
+}
+
+namespace
+{
+// A game that never stops changing: it counts in r2, draws the count to the first pixel, and
+// writes its low byte to SRAM, so any state that is not restored exactly shows up.
+[[nodiscard]] ArmRomBuilder CountingSaveRom()
+{
+    ArmRomBuilder builder;
+    builder.WriteText(0x700U, "SRAM_V113");
+    builder.EmitMode(3U);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.LoadLiteral(3U, 0x0E000000U);
+    builder.Emit(ArmRomBuilder::MovImmediate(2U, 0U));
+    const auto loopAddress = builder.NextInstructionAddress();
+    builder.Emit(ArmRomBuilder::AddImmediate(2U, 2U, 1U));
+    builder.Emit(ArmRomBuilder::Strh(2U, 1U));
+    builder.Emit(ArmRomBuilder::StrByte(2U, 3U));
+    const auto branchAddress = builder.NextInstructionAddress();
+    builder.Emit(0xEA000000U | (((loopAddress - (branchAddress + 8U)) >> 2U) & 0x00FFFFFFU));
+    return builder;
+}
+
+// The FNV-1a hash the core stores at the end of a state, to build edited states that still
+// pass the checksum.
+void ResealState(gba::memory::Vector<std::uint8_t>& state)
+{
+    std::uint64_t hash = 0xCBF29CE484222325ULL;
+    const auto bodySize = state.size() - 8U;
+    for (std::size_t index = 0U; index < bodySize; ++index)
+    {
+        hash = (hash ^ state[index]) * 0x100000001B3ULL;
+    }
+    for (std::size_t byte = 0U; byte < 8U; ++byte)
+    {
+        state[bodySize + byte] = static_cast<std::uint8_t>(hash >> (byte * 8U));
+    }
+}
+} // namespace
+
+TEST_CASE("Loading a save state returns the whole machine to the checkpoint")
+{
+    const TemporaryRom rom(CountingSaveRom(), "gba-emulator-save-state.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.SaveState().empty());
+    REQUIRE(emulator.Load(rom.Path().string(), {}, gba::SaveMode::Discard));
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        emulator.RunFrame();
+    }
+    const auto checkpoint = emulator.SaveState();
+    REQUIRE(!checkpoint.empty());
+    emulator.RunFrame();
+    emulator.RunFrame();
+    const auto later = emulator.SaveState();
+    const auto laterPixels = emulator.Pixels();
+    REQUIRE(later != checkpoint);
+
+    REQUIRE(emulator.LoadState(checkpoint));
+    CHECK(emulator.SaveState() == checkpoint);
+    // Emulation is deterministic, so replaying from the checkpoint reaches the same machine.
+    emulator.RunFrame();
+    emulator.RunFrame();
+    CHECK(emulator.SaveState() == later);
+    CHECK(emulator.Pixels() == laterPixels);
+}
+
+TEST_CASE("Damaged or foreign save states leave the machine unchanged")
+{
+    const TemporaryRom rom(CountingSaveRom(), "gba-emulator-save-state-reject.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), {}, gba::SaveMode::Discard));
+    emulator.RunFrame();
+    const auto checkpoint = emulator.SaveState();
+    emulator.RunFrame();
+    const auto current = emulator.SaveState();
+
+    SECTION("a flipped byte fails the checksum")
+    {
+        auto damaged = checkpoint;
+        damaged[damaged.size() / 2U] ^= 0x01U;
+        CHECK(!emulator.LoadState(damaged));
+    }
+    SECTION("a truncated state is refused")
+    {
+        CHECK(!emulator.LoadState(std::span(checkpoint).first(checkpoint.size() / 2U)));
+        CHECK(!emulator.LoadState({}));
+    }
+    SECTION("a state from another format version is refused")
+    {
+        auto otherVersion = checkpoint;
+        otherVersion[8U] = 2U; // The version follows the eight-byte magic text.
+        ResealState(otherVersion);
+        CHECK(!emulator.LoadState(otherVersion));
+    }
+    SECTION("a state whose contents do not fit the machine is rolled back")
+    {
+        // Shrink the screen buffer's length (after magic, version, ROM size, and ROM hash), so
+        // every later field is read from the wrong place.
+        auto misread = checkpoint;
+        misread[24U] = 0x10U;
+        misread[25U] = 0x00U;
+        misread[26U] = 0x00U;
+        misread[27U] = 0x00U;
+        ResealState(misread);
+        CHECK(!emulator.LoadState(misread));
+    }
+    SECTION("a state from another ROM is refused")
+    {
+        auto otherBuilder = CountingSaveRom();
+        otherBuilder.WriteText(0x7F0U, "OTHER GAME");
+        const TemporaryRom otherRom(otherBuilder, "gba-emulator-save-state-other.gba");
+        gba::EmulatorCore other;
+        REQUIRE(other.Load(otherRom.Path().string(), {}, gba::SaveMode::Discard));
+        other.RunFrame();
+        CHECK(!emulator.LoadState(other.SaveState()));
+    }
+    CHECK(emulator.SaveState() == current);
+}
+
+TEST_CASE("Save state files round-trip and restore cartridge save memory")
+{
+    const TemporaryRom rom(CountingSaveRom(), "gba-emulator-save-state-file.gba");
+    const auto directory = std::filesystem::temp_directory_path() / "gba-emulator-save-state-files";
+    std::filesystem::remove_all(directory);
+    const auto statePath = directory / "states" / "game.state";
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), directory.string()));
+    CHECK(!emulator.LoadStateFile(statePath.string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.SaveStateFile(statePath.string()));
+    REQUIRE(std::filesystem::exists(statePath));
+    CHECK(!std::filesystem::exists(statePath.string() + ".tmp"));
+    const auto checkpoint = emulator.SaveState();
+    emulator.RunFrame();
+    emulator.RunFrame();
+
+    REQUIRE(emulator.LoadStateFile(statePath.string()));
+    CHECK(emulator.SaveState() == checkpoint);
+    // The checkpoint's SRAM replaces the cartridge save on disk too. SRAM follows the header
+    // and the screen, work RAM, VRAM, palette, OAM, and I/O buffers, each after a 4-byte length.
+    constexpr std::size_t stateHeaderSize = 24U;
+    constexpr std::size_t sramOffset = stateHeaderSize + 4U + 240U * 160U * 4U + 4U + 256U * 1024U +
+                                       4U + 32U * 1024U + 4U + 96U * 1024U + 4U + 1024U + 4U +
+                                       1024U + 4U + 1024U + 4U;
+    REQUIRE(checkpoint.size() > sramOffset);
+    REQUIRE(emulator.Unload());
+    std::ifstream saveFile(directory / "gba-emulator-save-state-file.sav", std::ios::binary);
+    REQUIRE(saveFile);
+    char savedByte = 0;
+    REQUIRE(saveFile.read(&savedByte, 1));
+    saveFile.close();
+    CHECK(static_cast<std::uint8_t>(savedByte) == checkpoint[sramOffset]);
+    std::filesystem::remove_all(directory);
 }
 
 TEST_CASE("Square wave channel produces routed stereo audio samples")

@@ -109,6 +109,7 @@ set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES} Threads::T
 set(UI_COMPONENT_SOURCES
   src/Components/AppIconCache.cpp
   src/Components/Card.cpp
+  src/Components/ChoiceDialog.cpp
   src/Components/Dropdown.cpp
   src/Components/KeyCap.cpp
   src/Components/PrimaryButton.cpp

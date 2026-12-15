@@ -191,6 +191,12 @@ TEST_CASE("Scanning a ROM folder reads headers, names, sizes, and saves")
     REQUIRE(roms[2].hasSave);
     REQUIRE(gba::RomHasSave(roms[2].path, saveDirectory.string()));
     REQUIRE_FALSE(gba::RomHasSave(roms[2].path, romDirectory.string()));
+    const std::filesystem::path statePath(gba::RomStatePath(roms[2].path, saveDirectory.string()));
+    CHECK(statePath.parent_path() == saveDirectory / "states");
+    CHECK(statePath.extension() == ".state");
+    CHECK(statePath.stem() == std::filesystem::path(roms[2].path).stem());
+    CHECK(std::filesystem::path(gba::RomStatePath(roms[2].path, {})).parent_path() ==
+          std::filesystem::path(roms[2].path).parent_path() / "states");
 
     std::filesystem::remove_all(romDirectory);
     std::filesystem::remove_all(saveDirectory);

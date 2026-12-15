@@ -1,6 +1,7 @@
 #include "EmulatorApp.hpp"
 
 #include "BuildInfo.hpp"
+#include "Components/ChoiceDialog.hpp"
 #include "Components/KeyCap.hpp"
 #include "Components/TitleBar.hpp"
 #include "Logger.hpp"
@@ -24,7 +25,16 @@ namespace
 {
 constexpr std::uint64_t pageTransitionId = 0x7061676554726E73ULL;
 constexpr std::uint64_t pauseAnimationId = 0x7061757365646D6EULL;
-constexpr int pauseItemCount = 3;
+constexpr std::uint64_t launchPromptAnimationId = 0x6C61756E63684470ULL;
+
+// Moves a menu highlight one step up (-1) or down (+1), wrapping at either end.
+[[nodiscard]] std::size_t StepSelection(std::size_t selection, std::size_t count, int step)
+{
+    return step < 0 ? (selection + count - 1U) % count : (selection + 1U) % count;
+}
+constexpr KeyCode saveStateKey = KeyCode::F5;
+constexpr KeyCode loadStateKey = KeyCode::F8;
+constexpr std::chrono::milliseconds playingMessageDuration{2000};
 
 [[nodiscard]] unsigned ThumbnailWorkerCount()
 {
@@ -151,6 +161,7 @@ void EmulatorApp::ShowPage(Page page)
         return;
     }
     page_ = page;
+    launchPromptOpen_ = false;
     library_.searchFocused = false;
     settings_.editingPathField = pages::SettingsPathField::None;
     settings_.localeDropdownOpen = false;
@@ -161,7 +172,7 @@ void EmulatorApp::ShowPage(Page page)
 void EmulatorApp::OnScroll(double yOffset)
 {
     const float delta = static_cast<float>(yOffset) * activeScrollWheelStep_;
-    if (page_ == Page::Library)
+    if (page_ == Page::Library && !launchPromptOpen_)
     {
         library_.scrollTarget = std::max(0.0F, library_.scrollTarget - delta);
     }
@@ -181,6 +192,16 @@ void EmulatorApp::OnGameKey(KeyCode key, KeyAction action)
         }
         return;
     }
+    // F5 and F8 save and load the checkpoint, unless the player has bound them to a button.
+    if ((key == saveStateKey || key == loadStateKey) && ButtonsForKey(config_.controls, key) == 0U)
+    {
+        if (action == KeyAction::Press)
+        {
+            ApplyPlayingAction(key == saveStateKey ? PlayingAction::SaveState
+                                                   : PlayingAction::LoadState);
+        }
+        return;
+    }
     if (paused_)
     {
         if (action == KeyAction::Release)
@@ -189,17 +210,15 @@ void EmulatorApp::OnGameKey(KeyCode key, KeyAction action)
         }
         if (key == KeyCode::Up)
         {
-            pauseSelection_ = (pauseSelection_ + pauseItemCount - 1) % pauseItemCount;
+            pauseSelection_ = StepSelection(pauseSelection_, pauseItems_.size(), -1);
         }
         else if (key == KeyCode::Down)
         {
-            pauseSelection_ = (pauseSelection_ + 1) % pauseItemCount;
+            pauseSelection_ = StepSelection(pauseSelection_, pauseItems_.size(), 1);
         }
         else if ((key == KeyCode::Enter || key == KeyCode::Space) && action == KeyAction::Press)
         {
-            constexpr std::array<PlayingAction, pauseItemCount> items{
-                PlayingAction::Resume, PlayingAction::Restart, PlayingAction::Quit};
-            ApplyPlayingAction(items[static_cast<std::size_t>(pauseSelection_)]);
+            ApplyPlayingAction(pauseItems_[pauseSelection_].second);
         }
         return;
     }
@@ -230,7 +249,7 @@ void EmulatorApp::SetPaused(bool paused)
         return;
     }
     paused_ = paused;
-    pauseSelection_ = 0;
+    pauseSelection_ = 0U;
     gameKeys_ = 0U;
     emulator_.SetKeys(gameKeys_);
     if (paused)
@@ -292,9 +311,105 @@ void EmulatorApp::ApplyPlayingAction(PlayingAction action)
     case PlayingAction::Restart:
         RestartGame();
         break;
+    case PlayingAction::SaveState:
+        SaveCheckpoint();
+        break;
+    case PlayingAction::LoadState:
+        LoadCheckpoint();
+        break;
     case PlayingAction::None:
         break;
     }
+}
+
+void EmulatorApp::SaveCheckpoint()
+{
+    if (library_.selected >= roms_.size())
+    {
+        return;
+    }
+    const auto statePath = RomStatePath(roms_[library_.selected].path, config_.saveDataDirectory);
+    if (emulator_.SaveStateFile(statePath))
+    {
+        GBA_LOG_INFO("Saved state: %s", statePath.c_str());
+        ShowPlayingMessage("play.state_saved");
+    }
+    else
+    {
+        GBA_LOG_WARNING("Could not save state: %s", statePath.c_str());
+        ShowPlayingMessage("play.state_save_failed");
+    }
+}
+
+void EmulatorApp::LoadCheckpoint()
+{
+    if (library_.selected >= roms_.size())
+    {
+        return;
+    }
+    const auto statePath = RomStatePath(roms_[library_.selected].path, config_.saveDataDirectory);
+    std::error_code error;
+    if (!std::filesystem::exists(std::filesystem::path(statePath), error))
+    {
+        ShowPlayingMessage("play.no_state");
+        return;
+    }
+    if (!emulator_.LoadStateFile(statePath))
+    {
+        GBA_LOG_WARNING("Could not load state: %s", statePath.c_str());
+        ShowPlayingMessage("play.state_load_failed");
+        return;
+    }
+    GBA_LOG_INFO("Loaded state: %s", statePath.c_str());
+    // The checkpoint holds the buttons held when it was saved; use the ones held now.
+    gameKeys_ = 0U;
+    emulator_.SetKeys(gameKeys_);
+    audioOutput_.Stop();
+    renderer_.UpdateImage(gameFrameTexture_, static_cast<int>(emulator_.Width()),
+                          static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
+    SetPaused(false);
+    nextEmulatorFrame_ = {};
+    ShowPlayingMessage("play.state_loaded");
+}
+
+void EmulatorApp::ShowPlayingMessage(const char* messageKey)
+{
+    playingMessageKey_ = messageKey;
+    playingMessageTime_ = std::chrono::steady_clock::now();
+}
+
+void EmulatorApp::DrawPlayingMessage(const UITheme& theme, float scale, const Rect& screen)
+{
+    if (playingMessageKey_ == nullptr)
+    {
+        return;
+    }
+    const auto shown = std::chrono::steady_clock::now() - playingMessageTime_;
+    if (shown >= playingMessageDuration)
+    {
+        playingMessageKey_ = nullptr;
+        return;
+    }
+    // Fade out over the last quarter of the time on screen.
+    const float remaining = std::chrono::duration<float>(playingMessageDuration - shown).count() /
+                            std::chrono::duration<float>(playingMessageDuration).count();
+    const float opacity = std::clamp(remaining * 4.0F, 0.0F, 1.0F);
+    const Typography type = ui_.Type();
+    const auto text = type.Fit(localization_.Text(playingMessageKey_), TextRole::Label,
+                               std::max(0.0F, screen.width - 48.0F * scale));
+    const float width = type.Width(text, TextRole::Label) + 32.0F * scale;
+    const float height = type.Height(TextRole::Label) + 18.0F * scale;
+    const float x = screen.x + (screen.width - width) * 0.5F;
+    const float y = screen.y + screen.height - height - 16.0F * scale;
+    const float previousOpacity = renderer_.Opacity();
+    renderer_.SetOpacity(previousOpacity * opacity);
+    renderer_.DrawShadow(x, y + 4.0F * scale, width, height, height * 0.5F, 12.0F * scale,
+                         {0.0F, 0.0F, 0.0F, 0.45F});
+    renderer_.DrawRoundedQuad(x, y, width, height, height * 0.5F, theme.panel);
+    renderer_.DrawRoundedOutline(x, y, width, height, height * 0.5F,
+                                 std::max(1.0F, theme.borderWidth), theme.accent);
+    type.DrawCentered(renderer_, x + 16.0F * scale, y, height, text, TextRole::Label, theme.text);
+    renderer_.SetOpacity(previousOpacity);
 }
 
 void EmulatorApp::ApplyKeyBinding(KeyCode key)
@@ -380,6 +495,23 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
     {
         return;
     }
+    if (page_ == Page::Library && launchPromptOpen_)
+    {
+        if (key == KeyCode::Up || key == KeyCode::Down)
+        {
+            launchSelection_ =
+                StepSelection(launchSelection_, launchItems_.size(), key == KeyCode::Up ? -1 : 1);
+        }
+        else if (action == KeyAction::Press && (key == KeyCode::Enter || key == KeyCode::Space))
+        {
+            ApplyLaunchChoice(launchItems_[launchSelection_].second);
+        }
+        else if (action == KeyAction::Press && key == KeyCode::Escape)
+        {
+            ApplyLaunchChoice(LaunchChoice::Cancel);
+        }
+        return;
+    }
     if (OnTextFieldKey(key))
     {
         return;
@@ -414,10 +546,11 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
         pages::MoveSelection(library_, -library_.columns);
         break;
     case KeyCode::Enter:
-    {
-        [[maybe_unused]] const bool started = StartSelectedGame();
+        if (action == KeyAction::Press)
+        {
+            RequestLaunch();
+        }
         break;
-    }
     case KeyCode::Tab:
         library_.searchFocused = true;
         break;
@@ -682,8 +815,9 @@ void EmulatorApp::DrawControlsPanel(const UITheme& theme, float scale, float wid
     const float hintsWidth = ui_.ContainerRect().width;
     const float hintsHeight =
         ui_.TextBlockHeight(localization_.Text("play.pause_hint"), TextRole::Caption, hintsWidth) +
+        ui_.TextBlockHeight(localization_.Text("play.state_hint"), TextRole::Caption, hintsWidth) +
         ui_.TextBlockHeight(localization_.Text("play.change_hint"), TextRole::Caption, hintsWidth) +
-        gap;
+        2.0F * gap;
     const float fixed = titleHeight +
                         static_cast<float>(groups.size()) * (captionHeight + groupMargin) +
                         hintsHeight + 18.0F * gap;
@@ -717,95 +851,81 @@ void EmulatorApp::DrawControlsPanel(const UITheme& theme, float scale, float wid
     }
     ui_.Spacer(std::max(0.0F, ui_.RemainingSpace() - hintsHeight));
     ui_.Text(localization_.Text("play.pause_hint"), TextRole::Caption, theme.text);
+    ui_.Text(localization_.Text("play.state_hint"), TextRole::Caption, theme.text);
     ui_.Text(localization_.Text("play.change_hint"), TextRole::Caption, theme.text);
     ui_.EndContainer();
 }
 
-EmulatorApp::PlayingAction EmulatorApp::DrawPauseMenu(const UITheme& theme, float scale,
-                                                      const Rect& screen)
+EmulatorApp::PlayingAction EmulatorApp::DrawPauseMenu(const Rect& screen)
 {
-    PlayingAction action = PlayingAction::None;
-    const Typography type = ui_.Type();
+    std::array<std::string_view, pauseItems_.size()> labels{};
+    for (std::size_t index = 0U; index < pauseItems_.size(); ++index)
+    {
+        labels[index] = localization_.Text(pauseItems_[index].first);
+    }
     const float reveal = animation::EaseOutCubic(ui_.Animate(pauseAnimationId, 1.0F, 0.0F));
-    renderer_.DrawRoundedQuad(screen.x, screen.y, screen.width, screen.height, theme.radius * 0.5F,
-                              {0.0F, 0.0F, 0.0F, 0.62F * reveal});
+    const auto chosen = components::ChoiceDialog(ui_, screen, localization_.Text("play.paused"),
+                                                 localization_.Text("play.pause_menu_hint"), labels,
+                                                 pauseSelection_, reveal);
+    return chosen.has_value() ? pauseItems_[*chosen].second : PlayingAction::None;
+}
 
-    const float padding = 22.0F * scale;
-    const float buttonHeight = theme.controlHeight;
-    const float spacing = 10.0F * scale;
-    constexpr std::array<std::pair<const char*, PlayingAction>, pauseItemCount> items{
-        {{"play.resume", PlayingAction::Resume},
-         {"play.restart", PlayingAction::Restart},
-         {"play.quit", PlayingAction::Quit}}};
-    // Wide enough for the longest item at large text sizes.
-    float widestItem = type.Width(localization_.Text("play.paused"), TextRole::Heading2);
-    for (const auto& item : items)
+void EmulatorApp::RequestLaunch()
+{
+    library_.launchRequested = false;
+    if (library_.visible.empty() || library_.selected >= roms_.size())
     {
-        widestItem =
-            std::max(widestItem,
-                     type.Width(localization_.Text(item.first), TextRole::Label) + 40.0F * scale);
+        return;
     }
-    const float menuWidth =
-        std::min(screen.width * 0.86F, std::max(340.0F * scale, widestItem + 2.0F * padding));
-    const float headerHeight = type.Height(TextRole::Heading2) + 10.0F * scale +
-                               type.Height(TextRole::Caption) + 20.0F * scale;
-    const float menuHeight = 2.0F * padding + headerHeight +
-                             static_cast<float>(pauseItemCount) * buttonHeight +
-                             static_cast<float>(pauseItemCount - 1) * spacing;
-    const float menuX = screen.x + (screen.width - menuWidth) * 0.5F;
-    const float menuY =
-        screen.y + (screen.height - menuHeight) * 0.5F + (1.0F - reveal) * 14.0F * scale;
-    const float previousOpacity = renderer_.Opacity();
-    renderer_.SetOpacity(previousOpacity * reveal);
-    renderer_.DrawShadow(menuX, menuY + 10.0F * scale, menuWidth, menuHeight, theme.radius,
-                         24.0F * scale, {0.0F, 0.0F, 0.0F, 0.5F});
-    renderer_.DrawRoundedQuad(menuX, menuY, menuWidth, menuHeight, theme.radius, theme.panel);
-    renderer_.DrawRoundedOutline(menuX, menuY, menuWidth, menuHeight, theme.radius,
-                                 std::max(1.0F, theme.borderWidth), theme.border);
-
-    const auto heading = localization_.Text("play.paused");
-    type.Draw(renderer_, menuX + (menuWidth - type.Width(heading, TextRole::Heading2)) * 0.5F,
-              menuY + padding, heading, TextRole::Heading2, theme.text);
-    const auto hint = type.Fit(localization_.Text("play.pause_menu_hint"), TextRole::Caption,
-                               menuWidth - 2.0F * padding);
-    type.Draw(renderer_, menuX + (menuWidth - type.Width(hint, TextRole::Caption)) * 0.5F,
-              menuY + padding + type.Height(TextRole::Heading2) + 10.0F * scale, hint,
-              TextRole::Caption, theme.text);
-
-    float itemY = menuY + padding + headerHeight;
-    for (int index = 0; index < pauseItemCount; ++index)
+    const std::filesystem::path statePath(
+        RomStatePath(roms_[library_.selected].path, config_.saveDataDirectory));
+    std::error_code error;
+    if (!std::filesystem::exists(statePath, error))
     {
-        const auto& [labelKey, itemAction] = items[static_cast<std::size_t>(index)];
-        const Rect item{menuX + padding, itemY, menuWidth - 2.0F * padding, buttonHeight};
-        if (ui_.Hovered(item) && ui_.MouseClicked())
+        [[maybe_unused]] const bool started = StartSelectedGame();
+        return;
+    }
+    launchPromptOpen_ = true;
+    launchSelection_ = 0U;
+    ui_.Animations().Reset(launchPromptAnimationId, 0.0F);
+}
+
+void EmulatorApp::ApplyLaunchChoice(LaunchChoice choice)
+{
+    launchPromptOpen_ = false;
+    switch (choice)
+    {
+    case LaunchChoice::ResumeState:
+        if (StartSelectedGame())
         {
-            action = itemAction;
+            LoadCheckpoint();
         }
-        const bool selected = index == pauseSelection_;
-        const float focus = ui_.Animate(pauseAnimationId ^ static_cast<std::uint64_t>(index + 1),
-                                        selected ? 1.0F : 0.0F, selected ? 1.0F : 0.0F);
-        const Color fill = animation::Lerp(theme.card, theme.accent, focus);
-        renderer_.DrawRoundedQuad(item.x, item.y, item.width, item.height,
-                                  theme.buttonRadius * scale, fill);
-        const auto label = localization_.Text(labelKey);
-        type.DrawCentered(renderer_,
-                          item.x + (item.width - type.Width(label, TextRole::Label)) * 0.5F, item.y,
-                          item.height, label, TextRole::Label,
-                          animation::Lerp(theme.text, theme.accentText, focus));
-        itemY += buttonHeight + spacing;
-    }
-    // Pointing at an item selects it, so the mouse and keyboard agree on the highlight.
-    for (int index = 0; index < pauseItemCount; ++index)
+        break;
+    case LaunchChoice::StartFresh:
     {
-        const float top =
-            menuY + padding + headerHeight + static_cast<float>(index) * (buttonHeight + spacing);
-        if (ui_.Hovered({menuX + padding, top, menuWidth - 2.0F * padding, buttonHeight}))
-        {
-            pauseSelection_ = index;
-        }
+        [[maybe_unused]] const bool started = StartSelectedGame();
+        break;
     }
-    renderer_.SetOpacity(previousOpacity);
-    return action;
+    case LaunchChoice::Cancel:
+        break;
+    }
+}
+
+void EmulatorApp::DrawLaunchPrompt(const Rect& area)
+{
+    std::array<std::string_view, launchItems_.size()> labels{};
+    for (std::size_t index = 0U; index < launchItems_.size(); ++index)
+    {
+        labels[index] = localization_.Text(launchItems_[index].first);
+    }
+    const float reveal = animation::EaseOutCubic(ui_.Animate(launchPromptAnimationId, 1.0F, 0.0F));
+    const auto chosen = components::ChoiceDialog(ui_, area, localization_.Text("launch.heading"),
+                                                 localization_.Text("launch.hint"), labels,
+                                                 launchSelection_, reveal);
+    if (chosen.has_value())
+    {
+        ApplyLaunchChoice(launchItems_[*chosen].second);
+    }
 }
 
 void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale)
@@ -855,12 +975,13 @@ void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale)
     ui_.EndContainer();
     if (paused_)
     {
-        const PlayingAction menuAction = DrawPauseMenu(theme, scale, screen);
+        const PlayingAction menuAction = DrawPauseMenu(screen);
         if (menuAction != PlayingAction::None)
         {
             action = menuAction;
         }
     }
+    DrawPlayingMessage(theme, scale, screen);
     ApplyPlayingAction(action);
 }
 
@@ -1006,9 +1127,20 @@ void EmulatorApp::DrawFrame()
     else
     {
         library_.thumbnailsPending = thumbnails_.Pending();
+        // While the launch prompt is open, the library is drawn but ignores the pointer.
+        const Rect libraryArea = ui_.ContainerRect();
+        if (launchPromptOpen_)
+        {
+            ui_.CapturePointer();
+        }
         action =
             pages::DrawLibraryPage(ui_, localization_, theme, scale, appIcons_, roms_, artwork_,
                                    library_, applicationVersion, config_.romDirectory);
+        if (launchPromptOpen_)
+        {
+            ui_.ReleasePointer();
+            DrawLaunchPrompt(libraryArea);
+        }
         if (library_.rescanRequested)
         {
             library_.rescanRequested = false;
@@ -1016,7 +1148,7 @@ void EmulatorApp::DrawFrame()
         }
         if (library_.launchRequested)
         {
-            [[maybe_unused]] const bool started = StartSelectedGame();
+            RequestLaunch();
         }
     }
     if (action == PageAction::Settings)

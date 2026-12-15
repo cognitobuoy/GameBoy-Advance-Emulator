@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <numbers>
+#include <span>
 #include <string>
+#include <type_traits>
 
 namespace gba
 {
@@ -433,6 +435,225 @@ struct AffineParameters
 }
 } // namespace
 
+namespace
+{
+// A checkpoint is the magic text, format version, ROM size and hash, every field VisitState
+// lists, and a hash of all of that. Bump the version whenever VisitState changes.
+constexpr std::array<char, 8U> stateMagic{'G', 'B', 'A', 'S', 'T', 'A', 'T', 'E'};
+constexpr std::uint32_t stateVersion = 1U;
+constexpr std::size_t stateChecksumSize = sizeof(std::uint64_t);
+constexpr std::size_t stateHeaderSize =
+    stateMagic.size() + sizeof(std::uint32_t) * 2U + sizeof(std::uint64_t);
+// Generous: a state holds about 0.6 MiB of memory and screen plus at most 128 KiB of save data.
+constexpr std::uintmax_t maximumStateFileSize = 4U * 1024U * 1024U;
+constexpr std::size_t maximumSaveDataSize = 128U * 1024U;
+constexpr std::size_t maximumEepromCommandBits = 82U;
+constexpr std::size_t eepromReadResponseBits = 68U;
+
+// FNV-1a: quick, and plenty to tell ROMs apart and catch damaged files.
+[[nodiscard]] std::uint64_t HashBytes(std::span<const std::uint8_t> bytes)
+{
+    std::uint64_t hash = 0xCBF29CE484222325ULL;
+    for (const auto byte : bytes)
+    {
+        hash = (hash ^ byte) * 0x100000001B3ULL;
+    }
+    return hash;
+}
+
+// Integers are stored little-endian at their in-memory width; bools take one byte.
+template <typename T>
+using StoredInteger = std::conditional_t<
+    std::is_same_v<T, bool>, std::uint8_t,
+    std::make_unsigned_t<std::conditional_t<std::is_same_v<T, bool>, std::uint8_t, T>>>;
+
+class StateWriter
+{
+  public:
+    explicit StateWriter(memory::Vector<std::uint8_t>& output) : output_(output) {}
+
+    template <typename T>
+        requires std::is_integral_v<T>
+    void Field(const T& value)
+    {
+        const auto stored = static_cast<StoredInteger<T>>(value);
+        for (std::size_t byte = 0U; byte < sizeof(stored); ++byte)
+        {
+            output_.push_back(static_cast<std::uint8_t>(stored >> (byte * 8U)));
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(const std::array<T, Count>& values)
+    {
+        for (const auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(const T (&values)[Count])
+    {
+        for (const auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T>
+    void Buffer(const memory::Vector<T>& values, [[maybe_unused]] std::size_t maximumCount)
+    {
+        Field(static_cast<std::uint32_t>(values.size()));
+        if constexpr (sizeof(T) == 1U)
+        {
+            const auto* bytes = reinterpret_cast<const std::uint8_t*>(values.data());
+            output_.insert(output_.end(), bytes, bytes + values.size());
+        }
+        else
+        {
+            for (const auto& value : values)
+            {
+                Field(value);
+            }
+        }
+    }
+
+  private:
+    memory::Vector<std::uint8_t>& output_;
+};
+
+class StateReader
+{
+  public:
+    explicit StateReader(std::span<const std::uint8_t> input) : input_(input) {}
+
+    template <typename T>
+        requires std::is_integral_v<T>
+    void Field(T& value)
+    {
+        using Stored = StoredInteger<T>;
+        if (!Available(sizeof(Stored)))
+        {
+            return;
+        }
+        Stored stored = 0U;
+        for (std::size_t byte = 0U; byte < sizeof(Stored); ++byte)
+        {
+            stored = static_cast<Stored>(
+                stored | (static_cast<Stored>(input_[position_ + byte]) << (byte * 8U)));
+        }
+        position_ += sizeof(Stored);
+        if constexpr (std::is_same_v<T, bool>)
+        {
+            ok_ = ok_ && stored <= 1U;
+            value = stored != 0U;
+        }
+        else
+        {
+            value = static_cast<T>(stored);
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(std::array<T, Count>& values)
+    {
+        for (auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(T (&values)[Count])
+    {
+        for (auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T> void Buffer(memory::Vector<T>& values, std::size_t maximumCount)
+    {
+        std::uint32_t count = 0U;
+        Field(count);
+        if (!ok_ || count > maximumCount || !Available(static_cast<std::size_t>(count) * sizeof(T)))
+        {
+            ok_ = false;
+            return;
+        }
+        values.resize(count);
+        if constexpr (sizeof(T) == 1U)
+        {
+            std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(position_), count,
+                        reinterpret_cast<std::uint8_t*>(values.data()));
+            position_ += count;
+        }
+        else
+        {
+            for (auto& value : values)
+            {
+                Field(value);
+            }
+        }
+    }
+
+    // True when every field was read and nothing is left over.
+    [[nodiscard]] bool Finished() const
+    {
+        return ok_ && position_ == input_.size();
+    }
+
+  private:
+    [[nodiscard]] bool Available(std::size_t size)
+    {
+        ok_ = ok_ && input_.size() - position_ >= size;
+        return ok_;
+    }
+
+    std::span<const std::uint8_t> input_;
+    std::size_t position_{0U};
+    bool ok_{true};
+};
+
+// Writes a complete temporary file and then replaces the target with it, so an interrupted write
+// never leaves a truncated or half-updated file behind.
+[[nodiscard]] bool WriteFileReplacing(const std::filesystem::path& path,
+                                      std::span<const std::uint8_t> bytes)
+{
+    std::error_code directoryError;
+    if (path.has_parent_path())
+    {
+        std::filesystem::create_directories(path.parent_path(), directoryError);
+    }
+    if (directoryError)
+    {
+        return false;
+    }
+    auto temporaryPath = path;
+    temporaryPath += ".tmp";
+    bool written = false;
+    {
+        std::ofstream file(temporaryPath, std::ios::binary | std::ios::trunc);
+        if (file)
+        {
+            file.write(reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<std::streamsize>(bytes.size()));
+            file.flush();
+            written = file.good();
+        }
+    }
+    std::error_code renameError;
+    if (written)
+    {
+        std::filesystem::rename(temporaryPath, path, renameError);
+    }
+    if (written && !renameError)
+    {
+        return true;
+    }
+    std::error_code removeError;
+    std::filesystem::remove(temporaryPath, removeError);
+    return false;
+}
+} // namespace
+
 EmulatorCore::~EmulatorCore()
 {
     [[maybe_unused]] const bool unloaded = Unload();
@@ -630,6 +851,7 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory, S
     unsupportedSoftwareInterruptAddress_ = 0U;
     unsupportedSoftwareInterruptNumber_ = 0U;
     loggedUnsupportedSoftwareInterrupt_ = false;
+    romHashValid_ = false;
     loaded_ = true;
     return true;
 }
@@ -716,6 +938,7 @@ bool EmulatorCore::Unload()
     unsupportedSoftwareInterruptAddress_ = 0U;
     unsupportedSoftwareInterruptNumber_ = 0U;
     loggedUnsupportedSoftwareInterrupt_ = false;
+    romHashValid_ = false;
     loaded_ = false;
     return true;
 }
@@ -734,48 +957,13 @@ void EmulatorCore::FlushSave()
     {
         return;
     }
-    const std::filesystem::path saveFilePath(savePath_);
-    std::error_code directoryError;
-    if (saveFilePath.has_parent_path())
-    {
-        std::filesystem::create_directories(saveFilePath.parent_path(), directoryError);
-    }
-    if (directoryError)
-    {
-        GBA_LOG_WARNING("Could not create cartridge save directory: %s",
-                        saveFilePath.parent_path().string().c_str());
-        saveIdleFrames_ = 0U;
-        return;
-    }
-    // Write a complete temporary file and then replace the save, so an interrupted write never
-    // leaves a truncated or half-updated save behind.
-    auto temporaryPath = saveFilePath;
-    temporaryPath += ".tmp";
-    bool written = false;
-    {
-        std::ofstream saveFile(temporaryPath, std::ios::binary | std::ios::trunc);
-        if (saveFile)
-        {
-            saveFile.write(reinterpret_cast<const char*>(saveData_.data()),
-                           static_cast<std::streamsize>(saveData_.size()));
-            saveFile.flush();
-            written = saveFile.good();
-        }
-    }
-    std::error_code renameError;
-    if (written)
-    {
-        std::filesystem::rename(temporaryPath, saveFilePath, renameError);
-    }
-    if (written && !renameError)
+    if (WriteFileReplacing(std::filesystem::path(savePath_), saveData_))
     {
         saveDirty_ = false;
         saveIdleFrames_ = 0U;
         saveDirtyFrames_ = 0U;
         return;
     }
-    std::error_code removeError;
-    std::filesystem::remove(temporaryPath, removeError);
     // Retry after another idle period instead of on every frame.
     saveIdleFrames_ = 0U;
     saveDirtyFrames_ = 0U;
@@ -786,6 +974,205 @@ void EmulatorCore::MarkSaveDirty()
 {
     saveDirty_ = true;
     saveIdleFrames_ = 0U;
+}
+
+template <typename Archive, typename Core>
+void EmulatorCore::VisitState(Archive& archive, Core& core)
+{
+    // The ROM, BIOS, and save path come from Load; audio samples and diagnostics are per frame.
+    archive.Buffer(core.pixels_, static_cast<std::size_t>(screenWidth) * screenHeight);
+    archive.Buffer(core.ewram_, externalWorkRamSize);
+    archive.Buffer(core.iwram_, internalWorkRamSize);
+    archive.Buffer(core.vram_, videoRamSize);
+    archive.Buffer(core.palette_, paletteRamSize);
+    archive.Buffer(core.oam_, objectRamSize);
+    archive.Buffer(core.io_, ioSize);
+    archive.Buffer(core.saveData_, maximumSaveDataSize);
+    archive.Buffer(core.eepromCommand_, maximumEepromCommandBits);
+    archive.Buffer(core.eepromReadBits_, eepromReadResponseBits);
+    archive.Field(core.soundFifoRead_);
+    archive.Field(core.soundFifoWrite_);
+    archive.Field(core.soundFifoCount_);
+    archive.Field(core.audioSampleRemainder_);
+    archive.Field(core.videoCycles_);
+    archive.Field(core.instructionsExecuted_);
+    archive.Field(core.eepromReadPosition_);
+    archive.Field(core.registers_);
+    archive.Field(core.bankedStackPointer_);
+    archive.Field(core.bankedLinkRegister_);
+    archive.Field(core.savedStatus_);
+    archive.Field(core.userHighRegisters_);
+    archive.Field(core.fiqHighRegisters_);
+    archive.Field(core.cpsr_);
+    archive.Field(core.biosLatch_);
+    archive.Field(core.pendingCycles_);
+    archive.Field(core.dmaStallCycles_);
+    archive.Field(core.intrWaitReturnAddress_);
+    archive.Field(core.intrWaitMode_);
+    archive.Field(core.affineReference_);
+    archive.Field(core.dmaSource_);
+    archive.Field(core.dmaDestination_);
+    archive.Field(core.soundLength_);
+    archive.Field(core.soundTimer_);
+    archive.Field(core.soundPosition_);
+    archive.Field(core.sweepShadowFrequency_);
+    archive.Field(core.frameSequencerCycles_);
+    archive.Field(core.timerCounter_);
+    archive.Field(core.timerPrescalerPhase_);
+    archive.Field(core.saveProbeOffsets_);
+    archive.Field(core.noiseLfsr_);
+    archive.Field(core.displayControl_);
+    archive.Field(core.keyInput_);
+    archive.Field(core.intrWaitMask_);
+    archive.Field(core.soundVolume_);
+    archive.Field(core.soundEnvelopeTimer_);
+    archive.Field(core.waveRam_);
+    archive.Field(core.soundFifo_);
+    archive.Field(core.directSoundSample_);
+    archive.Field(core.soundChannelEnabled_);
+    archive.Field(core.saveProbeValues_);
+    archive.Field(core.sweepTimer_);
+    archive.Field(core.frameSequencerStep_);
+    archive.Field(core.saveType_);
+    archive.Field(core.flashCommandState_);
+    archive.Field(core.flashCommand_);
+    archive.Field(core.flashBank_);
+    archive.Field(core.eepromAddressBits_);
+    archive.Field(core.noiseOutputHigh_);
+    archive.Field(core.saveTypeInferred_);
+    archive.Field(core.intrWaitActive_);
+    archive.Field(core.halted_);
+    archive.Field(core.frameComplete_);
+}
+
+bool EmulatorCore::StateIsConsistent() const
+{
+    const std::size_t expectedSaveSize = saveType_ == saveTypeSram       ? 32U * 1024U
+                                         : saveType_ == saveTypeFlash64  ? 64U * 1024U
+                                         : saveType_ == saveTypeFlash128 ? 128U * 1024U
+                                         : saveType_ == saveTypeEeprom
+                                             ? eepromAddressBits_ == 6U ? 512U : 8U * 1024U
+                                             : 0U;
+    const auto fifoIndexValid = [this](std::size_t fifo)
+    {
+        const auto size = soundFifo_[fifo].size();
+        return soundFifoRead_[fifo] < size && soundFifoWrite_[fifo] < size &&
+               soundFifoCount_[fifo] <= size;
+    };
+    return pixels_.size() == static_cast<std::size_t>(screenWidth) * screenHeight &&
+           ewram_.size() == externalWorkRamSize && iwram_.size() == internalWorkRamSize &&
+           vram_.size() == videoRamSize && palette_.size() == paletteRamSize &&
+           oam_.size() == objectRamSize && io_.size() == ioSize && saveType_ <= saveTypeEeprom &&
+           (eepromAddressBits_ == 6U || eepromAddressBits_ == 14U) &&
+           saveData_.size() == expectedSaveSize && flashBank_ <= 1U &&
+           eepromReadPosition_ <= eepromReadBits_.size() && fifoIndexValid(0U) &&
+           fifoIndexValid(1U);
+}
+
+std::uint64_t EmulatorCore::RomHash() const
+{
+    if (!romHashValid_)
+    {
+        romHash_ = HashBytes(rom_);
+        romHashValid_ = true;
+    }
+    return romHash_;
+}
+
+memory::Vector<std::uint8_t> EmulatorCore::SaveState() const
+{
+    memory::Vector<std::uint8_t> state;
+    if (!loaded_)
+    {
+        return state;
+    }
+    state.reserve(1024U * 1024U);
+    StateWriter writer(state);
+    writer.Field(stateMagic);
+    writer.Field(stateVersion);
+    writer.Field(static_cast<std::uint32_t>(rom_.size()));
+    writer.Field(RomHash());
+    VisitState(writer, *this);
+    const auto checksum = HashBytes(state);
+    writer.Field(checksum);
+    return state;
+}
+
+bool EmulatorCore::LoadState(std::span<const std::uint8_t> state)
+{
+    if (!loaded_ || state.size() < stateHeaderSize + stateChecksumSize)
+    {
+        return false;
+    }
+    const auto body = state.first(state.size() - stateChecksumSize);
+    StateReader checksumReader(state.last(stateChecksumSize));
+    std::uint64_t checksum = 0U;
+    checksumReader.Field(checksum);
+    if (checksum != HashBytes(body))
+    {
+        return false;
+    }
+    StateReader reader(body);
+    std::array<char, stateMagic.size()> magic{};
+    std::uint32_t version = 0U;
+    std::uint32_t romSize = 0U;
+    std::uint64_t romHash = 0U;
+    reader.Field(magic);
+    reader.Field(version);
+    reader.Field(romSize);
+    reader.Field(romHash);
+    if (magic != stateMagic || version != stateVersion || romSize != rom_.size() ||
+        romHash != RomHash())
+    {
+        return false;
+    }
+
+    // Keep the current machine so a state that does not fit can be undone.
+    const auto previousState = SaveState();
+    const auto previousSaveData = saveData_;
+    VisitState(reader, *this);
+    if (!reader.Finished() || !StateIsConsistent())
+    {
+        StateReader restore(std::span<const std::uint8_t>(previousState)
+                                .subspan(stateHeaderSize, previousState.size() - stateHeaderSize -
+                                                              stateChecksumSize));
+        VisitState(restore, *this);
+        return false;
+    }
+    audioSamples_.clear();
+    // The checkpoint's save memory replaces the cartridge's, so write it out like a game save.
+    if (saveData_ != previousSaveData)
+    {
+        MarkSaveDirty();
+    }
+    return true;
+}
+
+bool EmulatorCore::SaveStateFile(std::string_view path) const
+{
+    const auto state = SaveState();
+    return !state.empty() && WriteFileReplacing(std::filesystem::path(std::string(path)), state);
+}
+
+bool EmulatorCore::LoadStateFile(std::string_view path)
+{
+    std::ifstream file(std::string(path), std::ios::binary | std::ios::ate);
+    if (!file)
+    {
+        return false;
+    }
+    const auto length = static_cast<std::streamoff>(file.tellg());
+    if (length <= 0 || static_cast<std::uintmax_t>(length) > maximumStateFileSize)
+    {
+        return false;
+    }
+    memory::Vector<std::uint8_t> state(static_cast<std::size_t>(length));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(state.data()), length))
+    {
+        return false;
+    }
+    return LoadState(state);
 }
 
 std::uint16_t EmulatorCore::RawIo16(std::uint32_t offset) const

@@ -84,6 +84,8 @@ Cartridge saves use the ROM's file name with a `.sav` extension inside `save_dat
 | macOS | `$HOME/Library/Application Support/GameBoy Advance Emulator/saves` |
 | Linux | `$XDG_DATA_HOME/gameboy-advance-emulator/saves`, or `$HOME/.local/share/gameboy-advance-emulator/saves` |
 
+Save states (checkpoints made with <kbd>F5</kbd> or the pause menu) go in a `states` folder inside `save_data_directory`, one `.state` file per game named after the ROM. A state also holds the game's cartridge save memory, so loading one rewinds the `.sav` file to that moment too. States only load in the same ROM and the same version of the emulator.
+
 Library preview images are cached as PPM files in a `thumbnails` folder next to that default save folder. A preview is captured again when its ROM's size or modification time changes. You can delete the folder at any time to force a full refresh.
 
 ## Localization

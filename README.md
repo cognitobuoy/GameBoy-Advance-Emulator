@@ -11,11 +11,12 @@ A desktop Game Boy Advance emulator built around your game collection. Point it 
 - **Search and sort.** Press <kbd>/</kbd> and type to filter by name, internal title, or game code. Sort by name, file size, or most recently modified.
 - **Keyboard first.** Arrow keys move through the grid, <kbd>Enter</kbd> plays, and the selection stays in view as you scroll.
 - **Your keys, your way.** Rebind every GBA button from Settings: click a button and press a key.
-- **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, restart, or quit.
+- **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, save or load a state, restart, or quit.
 - **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, each with its own colors over the same layout, switchable instantly from Settings. The app icon in the title bar and taskbar changes color to match.
 - **Adjustable text size.** Pick 75% to 200% in Settings. Resizing the window shows more games rather than bigger text.
 - **Smooth, optional animations.** Hover, selection, page transitions, and loading shimmer. You can turn them all off.
 - **Saves that survive crashes.** SRAM, Flash, and EEPROM saves go to a separate folder shortly after the game changes them. Each save is written to a new file first and then swapped in, so an interrupted write never corrupts a save.
+- **Save states.** Press <kbd>F5</kbd> to save a checkpoint of the running game at any moment and <kbd>F8</kbd> to jump back to it, even after closing the app. Each game keeps one checkpoint, and launching a game that has one asks whether to continue from it or start from scratch.
 - **English and Spanish.** Switch the language from Settings.
 - **Windows and Linux.** Native Win32 on Windows and GLFW on Linux, both with a themed title bar.
 
@@ -73,9 +74,10 @@ Settings are saved to your user configuration folder. [docs/CONFIGURATION.md](do
 | <kbd>A</kbd> / <kbd>S</kbd> | L / R |
 | <kbd>Enter</kbd> | Start |
 | <kbd>Backspace</kbd> | Select |
-| <kbd>Esc</kbd> | Pause menu: resume, restart, or quit to the library |
+| <kbd>Esc</kbd> | Pause menu: resume, save or load a state, restart, or quit to the library |
+| <kbd>F5</kbd> / <kbd>F8</kbd> | Save state / load state |
 
-Change any game key under **Settings → Controls**. While paused, the arrow keys and <kbd>Enter</kbd> pick a menu item.
+Change any game key under **Settings → Controls**. Binding <kbd>F5</kbd> or <kbd>F8</kbd> to a button turns off that save-state shortcut; the pause menu still offers it. While paused, the arrow keys and <kbd>Enter</kbd> pick a menu item.
 
 ## Compatibility
 

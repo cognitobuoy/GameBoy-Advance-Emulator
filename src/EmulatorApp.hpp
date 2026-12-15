@@ -14,9 +14,11 @@
 #include "pages/PageAction.hpp"
 #include "pages/SettingsPage.hpp"
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace gba
 {
@@ -57,16 +59,44 @@ class EmulatorApp
         TogglePause,
         ToggleControls,
         Resume,
-        Restart
+        Restart,
+        SaveState,
+        LoadState
     };
+    // The pause menu's items, top to bottom: their label keys and what choosing them does.
+    static constexpr std::array<std::pair<const char*, PlayingAction>, 5U> pauseItems_{
+        {{"play.resume", PlayingAction::Resume},
+         {"play.save_state", PlayingAction::SaveState},
+         {"play.load_state", PlayingAction::LoadState},
+         {"play.restart", PlayingAction::Restart},
+         {"play.quit", PlayingAction::Quit}}};
+    // The choices offered when a game with a save state is launched.
+    enum class LaunchChoice
+    {
+        ResumeState,
+        StartFresh,
+        Cancel
+    };
+    static constexpr std::array<std::pair<const char*, LaunchChoice>, 3U> launchItems_{
+        {{"launch.resume", LaunchChoice::ResumeState},
+         {"launch.fresh", LaunchChoice::StartFresh},
+         {"launch.cancel", LaunchChoice::Cancel}}};
     [[nodiscard]] PlayingAction DrawPlayingTopBar(const UITheme& theme, float scale);
     void DrawControlsPanel(const UITheme& theme, float scale, float width, float height);
-    [[nodiscard]] PlayingAction DrawPauseMenu(const UITheme& theme, float scale,
-                                              const Rect& screen);
+    [[nodiscard]] PlayingAction DrawPauseMenu(const Rect& screen);
+    // Starts the selected game, first asking whether to resume its save state when it has one.
+    void RequestLaunch();
+    void ApplyLaunchChoice(LaunchChoice choice);
+    void DrawLaunchPrompt(const Rect& area);
     void SetPaused(bool paused);
     void ApplyPlayingAction(PlayingAction action);
     void RestartGame();
     void QuitGame();
+    // Saves or restores the running game's checkpoint and reports the result on screen.
+    void SaveCheckpoint();
+    void LoadCheckpoint();
+    void ShowPlayingMessage(const char* messageKey);
+    void DrawPlayingMessage(const UITheme& theme, float scale, const Rect& screen);
     // Binds key to the button being rebound on the Settings page and saves the config.
     void ApplyKeyBinding(KeyCode key);
     [[nodiscard]] bool StartSelectedGame();
@@ -99,7 +129,10 @@ class EmulatorApp
     GLuint gameFrameTexture_{0};
     std::uint32_t gameKeys_{0};
     bool paused_{false};
-    int pauseSelection_{0};
+    std::size_t pauseSelection_{0};
+    // Open while asking whether to resume a launched game's save state.
+    bool launchPromptOpen_{false};
+    std::size_t launchSelection_{0};
     bool showControls_{true};
     // Emulated frames per second, measured over half-second windows.
     float measuredFps_{0.0F};
@@ -110,6 +143,9 @@ class EmulatorApp
     std::chrono::steady_clock::time_point nextEmulatorFrame_{};
     std::chrono::steady_clock::time_point lastDrawTime_{};
     std::chrono::steady_clock::time_point lastMemoryReport_{};
+    // A short confirmation shown over the game, such as "STATE SAVED", and when it appeared.
+    const char* playingMessageKey_{nullptr};
+    std::chrono::steady_clock::time_point playingMessageTime_{};
     float activeScrollWheelStep_{48.0F};
     Page page_{Page::Library};
     bool previousMousePressed_{false};

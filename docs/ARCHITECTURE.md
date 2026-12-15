@@ -13,7 +13,7 @@
 | `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
 | `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
 | `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
-| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `AppIconCache`, and `TitleBar`. |
+| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `ChoiceDialog`, `AppIconCache`, and `TitleBar`. |
 | `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `AppIcon`, `Animation`, `TextEdit`, and `Color`. |
 | `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. |
 | `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
@@ -34,6 +34,7 @@
 - **Widgets:** buttons, radio buttons, dropdowns, images, text, scroll areas, and single-line text inputs.
 - **Text input:** fields are backed by the UTF-8 aware `TextEdit` model. The caller owns focus and routes key and text events to the focused field.
 - **Typography:** every piece of text uses one of six roles: `Heading1`, `Heading2`, `Title`, `Body`, `Label`, or `Caption`. Each role sets a size, weight, and opacity. `Typography` turns a role and the current UI scale into a whole-pixel glyph scale and measures, shortens, and draws text. `UI::Text` takes a role and sizes itself to its wrapped lines.
+- **Dialogs:** `components::ChoiceDialog` draws a modal card of choices over a dimmed area, used by the pause menu and the save-state prompt. `LayoutChoiceDialog` gives its geometry. To keep the page beneath from reacting while a dialog is open, draw that page between `UI::CapturePointer` and `UI::ReleasePointer`, which hide the pointer from the widgets drawn in between.
 - **Animation:** `AnimationStore` smooths per-widget values between frames, keyed by `UI::WidgetId`. Values not requested for a few frames are forgotten. All animation snaps to its target when animations are disabled.
 
 Add new shared visuals as focused component modules so screens share sizing and theme behavior.
@@ -48,7 +49,7 @@ Scroll areas reserve a gutter on the right: the scroll bar track, its inset from
 
 ## Input and the playing screen
 
-Each window backend turns native key codes into `KeyCode` values. On the playing screen, `Escape` toggles the pause menu, and other keys go through `KeyBindings`, which maps each key to at most one GBA button in KEYINPUT bit order. Settings rebinds a button by waiting for the next key press. If another button already uses that key, the two buttons swap keys. `Escape` cancels a rebind and cannot be bound.
+Each window backend turns native key codes into `KeyCode` values. On the playing screen, `Escape` toggles the pause menu, `F5` and `F8` save and load the game's checkpoint unless they are bound to a button, and other keys go through `KeyBindings`, which maps each key to at most one GBA button in KEYINPUT bit order. Settings rebinds a button by waiting for the next key press. If another button already uses that key, the two buttons swap keys. `Escape` cancels a rebind and cannot be bound.
 
 While paused, emulation stops and the frame deadline resets, so the game does not run to catch up when it resumes. The controls panel highlights each key cap while its button is held. The top bar shows the measured emulation rate over each second.
 
@@ -105,6 +106,14 @@ The sound unit follows GBATEK:
 - **Safe writes:** each write goes to a temporary file that then replaces the save.
 - **Bus details:** SRAM and Flash sit on an 8-bit bus, so 16- and 32-bit reads repeat the addressed byte. Cartridges larger than 16 MiB expose EEPROM only at `0x0DFFFF00` and above.
 - **EEPROM requests:** the chip's size (512 bytes or 8 KiB) comes from the length of the game's DMA requests, and requests of other lengths leave it unchanged. The final stop bit's value is ignored, as on hardware: Nintendo's EEPROM library often leaves it set, and rejecting those requests made games fail their write checks and mark save slots as corrupt.
+
+### Save states
+
+- **Contents:** `SaveState` captures everything that changes while a game runs: CPU registers and banks, memory, video, timers, DMA, sound, the current picture, and the cartridge save chip with its command state. The ROM, BIOS, and save path come from `Load` and are left out. `VisitState` lists the fields once, and saving and loading both walk that list, so the two cannot drift apart.
+- **Format:** a magic text and format version, the ROM's size and FNV-1a hash, the fields in little-endian order, and a hash of everything before it. Bump the version whenever the field list changes.
+- **Loading:** `LoadState` refuses damaged states and states from another ROM or version. It snapshots the machine first and restores it if the new state does not fit, for example a buffer of the wrong size. Restored save memory is marked dirty, so the `.sav` file follows the checkpoint.
+- **Files:** state files are written to a temporary file and swapped in, like cartridge saves. The app keeps one per game, at `RomStatePath()`.
+- **Launching:** when the chosen game has a state file, the library asks whether to continue from it, start the game from scratch (a normal boot, with the cartridge save), or cancel. Starting from scratch keeps the state file, so <kbd>F8</kbd> can still load it.
 
 ### Known gaps
 

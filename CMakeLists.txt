@@ -169,6 +169,7 @@ set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES} Threads::T
 set(UI_COMPONENT_SOURCES
   src/Components/Card.cpp
   src/Components/Dropdown.cpp
+  src/Components/KeyCap.cpp
   src/Components/PrimaryButton.cpp
   src/Components/RadioGroup.cpp
   src/Components/SectionLabel.cpp
@@ -180,6 +181,7 @@ set(UI_LAYER_SOURCES
   src/UI/Animation.cpp
   src/UI/Renderer2D.cpp
   src/UI/TextEdit.cpp
+  src/UI/Typography.cpp
   src/UI/UI.cpp
 )
 set(APP_SOURCES
@@ -195,6 +197,8 @@ set(APP_SOURCES
   ${UI_LAYER_SOURCES}
   src/Window.cpp
   src/Config.cpp
+  src/KeyBindings.cpp
+  src/KeyCode.cpp
   src/Localization.cpp
   src/Logger.cpp
   src/MemoryArena.cpp
@@ -204,6 +208,8 @@ set(UI_DEMO_SOURCES
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Config.cpp
+  src/KeyBindings.cpp
+  src/KeyCode.cpp
   src/Localization.cpp
   src/Logger.cpp
   src/Window.cpp

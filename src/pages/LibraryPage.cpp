@@ -15,37 +15,6 @@ namespace
 constexpr std::uint64_t spotlightAnimationId = 0x73706F746C696768ULL;
 constexpr Color shadowColor{0.0F, 0.0F, 0.0F, 1.0F};
 
-// Small bitmap text turns blotchy at fractional scales, so round it to whole pixels.
-[[nodiscard]] float CrispScale(float scale)
-{
-    return scale < 2.5F ? std::max(1.0F, std::round(scale)) : scale;
-}
-
-[[nodiscard]] memory::String Ellipsize(std::string_view text, float maxWidth, float textScale)
-{
-    const float advance = 6.0F * textScale;
-    if (advance <= 0.0F || maxWidth <= 0.0F)
-    {
-        return {};
-    }
-    const auto maxCharacters = static_cast<std::size_t>((maxWidth + textScale) / advance);
-    if (text.size() <= maxCharacters)
-    {
-        return memory::String(text);
-    }
-    if (maxCharacters <= 3U)
-    {
-        return memory::String(text.substr(0, maxCharacters));
-    }
-    memory::String result(text.substr(0, maxCharacters - 3U));
-    while (!result.empty() && result.back() == ' ')
-    {
-        result.pop_back();
-    }
-    result += "...";
-    return result;
-}
-
 [[nodiscard]] memory::String Initials(std::string_view name)
 {
     memory::String initials;
@@ -75,15 +44,27 @@ constexpr Color shadowColor{0.0F, 0.0F, 0.0F, 1.0F};
     return rom.header.gameCode.size() == 4U ? "AGB-" + rom.header.gameCode : memory::String();
 }
 
-// Draws a pill-shaped label and returns its width.
-[[nodiscard]] float DrawChip(Renderer2D& renderer, float x, float y, std::string_view text,
-                             float textScale, float height, Color background, Color foreground)
+// Pill-shaped labels use the Label role, or Caption when space is tight.
+[[nodiscard]] float ChipHeight(const Typography& type, TextRole role)
 {
-    const float padding = height * 0.5F;
-    const float width = Renderer2D::MeasureText(text, textScale) + 2.0F * padding;
+    return type.Height(role) + 2.0F * std::max(3.0F, std::round(3.0F * type.scale));
+}
+
+[[nodiscard]] float ChipWidth(const Typography& type, std::string_view text, TextRole role)
+{
+    return type.Width(text, role) + ChipHeight(type, role);
+}
+
+// Draws a pill-shaped label and returns its width. Chip text is always fully opaque.
+[[nodiscard]] float DrawChip(Renderer2D& renderer, const Typography& type, float x, float y,
+                             std::string_view text, TextRole role, Color background,
+                             Color foreground)
+{
+    const float height = ChipHeight(type, role);
+    const float width = ChipWidth(type, text, role);
     renderer.DrawRoundedQuad(x, y, width, height, height * 0.5F, background);
-    renderer.DrawText(x + padding, y + (height - 7.0F * textScale) * 0.5F, textScale, text,
-                      foreground);
+    renderer.DrawText(x + height * 0.5F, y + (height - type.Height(role)) * 0.5F,
+                      type.GlyphScale(role), text, foreground, StyleFor(role).weight);
     return width;
 }
 
@@ -120,13 +101,16 @@ void DrawArtwork(UI& ui, const UITheme& theme, const Rect& area, float radius, c
                               animation::Lerp(theme.card, theme.accent, 0.38F),
                               animation::Lerp(theme.card, theme.canvas, 0.55F));
         const auto initials = Initials(rom.displayName);
-        const float initialsScale =
-            std::min(area.height * 0.36F / 7.0F,
-                     area.width * 0.5F / (6.0F * static_cast<float>(initials.size())));
-        renderer.DrawText(area.x + (area.width - Renderer2D::MeasureText(initials, initialsScale)) *
+        // Large initials stand in for the screenshot until it arrives.
+        const float initialsScale = std::max(
+            1.0F,
+            std::floor(std::min(area.height * 0.36F / 7.0F,
+                                area.width * 0.5F / (6.0F * static_cast<float>(initials.size())))));
+        renderer.DrawText(area.x + (area.width - Renderer2D::MeasureText(initials, initialsScale,
+                                                                         FontWeight::Bold)) *
                                        0.5F,
                           area.y + (area.height - 7.0F * initialsScale) * 0.5F, initialsScale,
-                          initials, animation::WithOpacity(theme.text, 0.5F));
+                          initials, animation::WithOpacity(theme.text, 0.5F), FontWeight::Bold);
         if (artwork.texture == 0 && !artwork.failed)
         {
             DrawShimmer(renderer, area, ui.Time(), animation::WithOpacity(theme.text, 0.12F));
@@ -180,15 +164,14 @@ void DrawArtwork(UI& ui, const UITheme& theme, const Rect& area, float radius, c
     const float imageRadius = std::max(2.0F, radius - inset * 0.5F);
     DrawArtwork(ui, theme, image, imageRadius, rom, artwork, id ^ 2U);
 
-    const float chipScale = CrispScale(0.85F * theme.textScale * scale);
-    const float chipHeight = 16.0F * scale;
+    const Typography type = ui.Type();
     if (rom.hasSave)
     {
         const auto label = strings.Text("library.save");
-        const float chipWidth = Renderer2D::MeasureText(label, chipScale) + chipHeight;
+        const float chipWidth = ChipWidth(type, label, TextRole::Caption);
         [[maybe_unused]] const float drawn = DrawChip(
-            renderer, image.x + image.width - chipWidth - 6.0F * scale, image.y + 6.0F * scale,
-            label, chipScale, chipHeight, theme.accent, theme.accentText);
+            renderer, type, image.x + image.width - chipWidth - 6.0F * scale,
+            image.y + 6.0F * scale, label, TextRole::Caption, theme.accent, theme.accentText);
     }
     if (hover > 0.01F)
     {
@@ -206,19 +189,17 @@ void DrawArtwork(UI& ui, const UITheme& theme, const Rect& area, float radius, c
                               animation::WithOpacity(theme.accentText, hover));
     }
 
-    const float titleScale = 1.2F * theme.textScale * scale;
-    const float metaScale = CrispScale(0.95F * theme.textScale * scale);
     const float titleY = image.y + image.height + 12.0F * scale;
-    renderer.DrawText(image.x, titleY, titleScale,
-                      Ellipsize(rom.displayName, image.width, titleScale), theme.text);
+    type.Draw(renderer, image.x, titleY, type.Fit(rom.displayName, TextRole::Title, image.width),
+              TextRole::Title, theme.text);
     auto meta = ProductCode(rom);
     if (!meta.empty())
     {
         meta += "   ";
     }
     meta += FormatRomSize(rom.fileSize);
-    renderer.DrawText(image.x, titleY + 8.0F * titleScale + 6.0F * scale, metaScale,
-                      Ellipsize(meta, image.width, metaScale), theme.mutedText);
+    type.Draw(renderer, image.x, titleY + type.Height(TextRole::Title) + 7.0F * scale,
+              type.Fit(meta, TextRole::Caption, image.width), TextRole::Caption, theme.text);
     return ui.Clicked(tile);
 }
 
@@ -234,7 +215,7 @@ void DrawSpotlight(UI& ui, const Localization& strings, const UITheme& theme, fl
     }
     const float reveal = animation::EaseOutCubic(ui.Animate(spotlightAnimationId, 1.0F, 0.0F));
     const Rect area = ui.ContainerRect();
-    const float textScale = theme.textScale * scale;
+    const Typography type = ui.Type();
 
     float imageWidth = area.width;
     float imageHeight = imageWidth * 2.0F / 3.0F;
@@ -255,12 +236,10 @@ void DrawSpotlight(UI& ui, const Localization& strings, const UITheme& theme, fl
     ui.Spacer(imageHeight + 10.0F * scale);
 
     const float slide = (1.0F - reveal) * 18.0F * scale;
-    const float titleScale = 1.8F * textScale;
-    ui.Text(rom.displayName, 17.0F * titleScale, titleScale, theme.text, {0.0F, 0.0F, 0.0F, slide});
+    ui.Text(rom.displayName, TextRole::Heading2, theme.text, {0.0F, 0.0F, 0.0F, slide});
 
-    const float chipHeight = 20.0F * scale;
-    const float chipScale = CrispScale(1.15F * textScale);
-    const Rect chips = ui.Reserve(area.width, chipHeight);
+    const Rect chips = ui.Reserve(area.width, ChipHeight(type, TextRole::Label),
+                                  {4.0F * scale, 0.0F, 4.0F * scale, 0.0F});
     std::array<std::pair<memory::String, bool>, 4> labels{};
     labels[0] = {ProductCode(rom), false};
     if (const auto region = RegionKey(rom.header.gameCode); !region.empty())
@@ -279,24 +258,23 @@ void DrawSpotlight(UI& ui, const Localization& strings, const UITheme& theme, fl
         {
             continue;
         }
-        const float width = Renderer2D::MeasureText(label, chipScale) + chipHeight;
-        if (chipX + width > chips.x + chips.width)
+        if (chipX + ChipWidth(type, label, TextRole::Label) > chips.x + chips.width)
         {
             break;
         }
-        chipX += DrawChip(renderer, chipX, chips.y, label, chipScale, chipHeight,
+        chipX += DrawChip(renderer, type, chipX, chips.y, label, TextRole::Label,
                           highlighted ? theme.accent : theme.cardSelected,
                           highlighted ? theme.accentText : theme.text) +
                  6.0F * scale;
     }
 
-    const float detailScale = 1.0F * textScale;
-    const float detailHeight = 12.0F * detailScale;
     const Insets detailMargin{0.0F, 0.0F, 0.0F, slide};
+    ui.Text(strings.Text(rom.hasSave ? "library.has_save" : "library.no_save"), TextRole::Body,
+            rom.hasSave ? theme.text : theme.mutedText, detailMargin);
     if (!rom.header.title.empty())
     {
         ui.Text(memory::String(strings.Text("library.header_title")) + "  " + rom.header.title,
-                detailHeight, detailScale, theme.mutedText, detailMargin);
+                TextRole::Caption, theme.text, detailMargin);
     }
     if (!rom.header.makerCode.empty())
     {
@@ -306,10 +284,8 @@ void DrawSpotlight(UI& ui, const Localization& strings, const UITheme& theme, fl
         ui.Text(memory::String(strings.Text("library.maker")) + "  " + rom.header.makerCode +
                     "   " + memory::String(strings.Text("library.revision")) + "  " +
                     memory::String(version.data(), static_cast<std::size_t>(std::max(0, length))),
-                detailHeight, detailScale, theme.mutedText, detailMargin);
+                TextRole::Caption, theme.text, detailMargin);
     }
-    ui.Text(strings.Text(rom.hasSave ? "library.has_save" : "library.no_save"), detailHeight,
-            detailScale, theme.mutedText, detailMargin);
 
     const float playHeight = theme.controlHeight * 1.2F;
     ui.Spacer(std::max(0.0F, ui.RemainingSpace() - playHeight));
@@ -329,16 +305,11 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
     const float gap = theme.componentSpacing;
     if (state.visible.empty())
     {
-        const float textScale = theme.textScale * scale;
         ui.Spacer(area.height * 0.25F);
-        ui.Text(strings.Text("library.no_matches"), 14.0F * 1.4F * textScale, 1.4F * textScale,
-                theme.text);
-        ui.Text(memory::String("\"") + state.search.Text() + "\"", 14.0F * textScale, textScale,
-                theme.mutedText);
+        ui.Text(strings.Text("library.no_matches"), TextRole::Heading2, theme.text);
+        ui.Text(memory::String("\"") + state.search.Text() + "\"", TextRole::Body, theme.mutedText);
         const auto clearLabel = strings.Text("library.clear_search");
-        if (ui.FlexButton(clearLabel,
-                          Renderer2D::MeasureText(clearLabel, 1.4F * theme.textScale) +
-                              48.0F * scale,
+        if (ui.FlexButton(clearLabel, ui.Type().Width(clearLabel, TextRole::Label) + 48.0F * scale,
                           theme.controlHeight, 0.0F, theme.card, theme.text))
         {
             state.search.Clear();
@@ -359,10 +330,9 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
                                                static_cast<float>(columns));
     const float inset = 8.0F * scale;
     const float imageHeight = (tileWidth - 2.0F * inset) * 2.0F / 3.0F;
-    const float titleScale = 1.2F * theme.textScale * scale;
-    const float metaScale = CrispScale(0.95F * theme.textScale * scale);
-    const float tileHeight = inset + imageHeight + 12.0F * scale + 8.0F * titleScale +
-                             6.0F * scale + 8.0F * metaScale + inset;
+    const Typography type = ui.Type();
+    const float tileHeight = inset + imageHeight + 12.0F * scale + type.Height(TextRole::Title) +
+                             7.0F * scale + type.Height(TextRole::Caption) + inset + 4.0F * scale;
     const auto visibleCount = static_cast<int>(state.visible.size());
     const int rows = (visibleCount + columns - 1) / columns;
     const float rowStride = tileHeight + gap;
@@ -446,9 +416,9 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
 {
     auto& renderer = ui.Renderer();
     const Rect area = ui.ContainerRect();
-    const float textScale = theme.textScale * scale;
+    const Typography type = ui.Type();
     const float cardWidth = std::min(area.width, 560.0F * scale);
-    const float cardHeight = std::min(area.height, 300.0F * scale);
+    const float cardHeight = std::min(area.height, 320.0F * scale);
     ui.BeginFlexContainer(FlexDirection::Column, cardWidth, cardHeight, 10.0F * scale,
                           24.0F * scale, theme.card, theme.radius, 0.0F,
                           {std::max(0.0F, (area.height - cardHeight) * 0.4F), 0.0F, 0.0F,
@@ -461,31 +431,26 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
         renderer.DrawImage(badge, icon.x, icon.y + bob, icon.width, icon.height,
                            {1.0F, 1.0F, 1.0F, 1.0F}, theme.radius * 0.5F);
     }
-    ui.Text(strings.Text("library.empty_heading"), 12.0F * 1.6F * textScale, 1.6F * textScale,
-            theme.text);
-    ui.Text(strings.Text("library.empty_body"), 26.0F * textScale, textScale, theme.mutedText);
-    const float chipScale = 0.95F * textScale;
-    const Rect folder = ui.Reserve(ui.ContainerRect().width, 22.0F * scale);
+    ui.Text(strings.Text("library.empty_heading"), TextRole::Heading2, theme.text);
+    ui.Text(strings.Text("library.empty_body"), TextRole::Body, theme.mutedText);
+    const Rect folder = ui.Reserve(ui.ContainerRect().width, ChipHeight(type, TextRole::Caption));
     const memory::String folderLabel =
         memory::String(strings.Text("library.rom_folder")) + "  " + memory::String(romDirectory);
     [[maybe_unused]] const float chipWidth =
-        DrawChip(renderer, folder.x, folder.y,
-                 Ellipsize(folderLabel, folder.width - 22.0F * scale, chipScale), chipScale,
-                 folder.height, theme.cardSelected, theme.text);
+        DrawChip(renderer, type, folder.x, folder.y,
+                 type.Fit(folderLabel, TextRole::Caption, folder.width - folder.height),
+                 TextRole::Caption, theme.cardSelected, theme.text);
     ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, 10.0F * scale, 0.0F,
                           {0, 0, 0, 0}, 0.0F);
     PageAction action = PageAction::None;
     const auto rescanLabel = strings.Text("library.rescan");
-    if (ui.FlexButton(rescanLabel,
-                      Renderer2D::MeasureText(rescanLabel, 1.4F * theme.textScale) + 48.0F * scale,
+    if (ui.FlexButton(rescanLabel, type.Width(rescanLabel, TextRole::Label) + 48.0F * scale,
                       theme.controlHeight, 0.0F, theme.accent, theme.accentText))
     {
         state.rescanRequested = true;
     }
     const auto settingsLabel = strings.Text("nav.settings");
-    if (ui.FlexButton(settingsLabel,
-                      Renderer2D::MeasureText(settingsLabel, 1.4F * theme.textScale) +
-                          48.0F * scale,
+    if (ui.FlexButton(settingsLabel, type.Width(settingsLabel, TextRole::Label) + 48.0F * scale,
                       theme.controlHeight, 0.0F, theme.cardSelected, theme.text))
     {
         action = PageAction::Settings;
@@ -529,7 +494,7 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
 {
     auto& renderer = ui.Renderer();
     PageAction action = PageAction::None;
-    const float textScale = theme.textScale * scale;
+    const Typography type = ui.Type();
     const float gap = theme.componentSpacing;
     const Rect page = ui.ContainerRect();
 
@@ -545,17 +510,16 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     {
         const Rect header = ui.ContainerRect();
         const auto settingsLabel = strings.Text("nav.settings");
-        const float settingsWidth =
-            Renderer2D::MeasureText(settingsLabel, 1.4F * theme.textScale) + 44.0F * scale;
+        const float settingsWidth = type.Width(settingsLabel, TextRole::Label) + 44.0F * scale;
         const float searchWidth = std::min(300.0F * scale, header.width * 0.36F);
         const float titleWidth =
             std::max(0.0F, header.width - searchWidth - settingsWidth - 2.0F * gap);
         const Rect title = ui.Reserve(titleWidth, headerHeight);
-        const float headingScale = 2.4F * textScale;
-        renderer.DrawText(title.x, title.y + 4.0F * scale, headingScale,
-                          Ellipsize(strings.Text("library.heading"), title.width, headingScale),
-                          theme.text);
-        const float underlineY = title.y + 4.0F * scale + 7.0F * headingScale + 6.0F * scale;
+        type.Draw(renderer, title.x, title.y + 2.0F * scale,
+                  type.Fit(strings.Text("library.heading"), TextRole::Heading1, title.width),
+                  TextRole::Heading1, theme.text);
+        const float underlineY =
+            title.y + 2.0F * scale + type.Height(TextRole::Heading1) + 5.0F * scale;
         const float underlineWidth =
             40.0F * scale * (0.6F + 0.4F * animation::Pulse(ui.Time(), 4.0F));
         renderer.DrawRoundedQuad(title.x, underlineY, underlineWidth, 4.0F * scale, 2.0F * scale,
@@ -566,9 +530,8 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
             memory::String(count.data(), static_cast<std::size_t>(std::max(0, countLength))) +
             memory::String(strings.Text(roms.size() == 1U ? "library.game" : "library.games")) +
             "  /  " + memory::String(strings.Text("library.platform"));
-        const float subtitleScale = CrispScale(1.25F * textScale);
-        renderer.DrawText(title.x, underlineY + 4.0F * scale + 6.0F * scale, subtitleScale,
-                          Ellipsize(subtitle, title.width, subtitleScale), theme.mutedText);
+        type.Draw(renderer, title.x, underlineY + 4.0F * scale + 6.0F * scale,
+                  type.Fit(subtitle, TextRole::Body, title.width), TextRole::Body, theme.mutedText);
 
         const float fieldTop = (headerHeight - theme.controlHeight) * 0.5F;
         const auto searchEvent =
@@ -597,11 +560,10 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     {
         const Rect toolbar = ui.ContainerRect();
         const auto sortLabel = strings.Text("library.sort");
-        const float labelScale = CrispScale(1.25F * textScale);
-        const Rect label = ui.Reserve(Renderer2D::MeasureText(sortLabel, labelScale) + 4.0F * scale,
-                                      theme.controlHeight);
-        renderer.DrawText(label.x, label.y + (label.height - 7.0F * labelScale) * 0.5F, labelScale,
-                          sortLabel, theme.mutedText);
+        const Rect label =
+            ui.Reserve(type.Width(sortLabel, TextRole::Label) + 4.0F * scale, theme.controlHeight);
+        type.DrawCentered(renderer, label.x, label.y, label.height, sortLabel, TextRole::Label,
+                          theme.mutedText);
         const std::array<std::string_view, 3> sortOptions{strings.Text("library.sort_name"),
                                                           strings.Text("library.sort_size"),
                                                           strings.Text("library.sort_recent")};
@@ -633,12 +595,11 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
         }
         if (!status.empty())
         {
-            const float statusScale = CrispScale(1.2F * textScale);
-            const float statusWidth = Renderer2D::MeasureText(status, statusScale);
+            const float statusWidth = type.Width(status, TextRole::Caption);
             const float dotsWidth = state.thumbnailsPending > 0U ? 30.0F * scale : 0.0F;
             const float statusX = toolbar.x + toolbar.width - statusWidth - dotsWidth;
-            const float statusY = toolbar.y + (toolbar.height - 7.0F * statusScale) * 0.5F;
-            renderer.DrawText(statusX, statusY, statusScale, status, theme.mutedText);
+            type.DrawCentered(renderer, statusX, toolbar.y, toolbar.height, status,
+                              TextRole::Caption, theme.text);
             for (int dot = 0; dot < (state.thumbnailsPending > 0U ? 3 : 0); ++dot)
             {
                 const float pulse =
@@ -654,8 +615,7 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     ui.EndContainer();
 
     // Body: spotlight on the selected game and the game grid.
-    const float footerScale = CrispScale(1.2F * textScale);
-    const float footerHeight = 9.0F * footerScale;
+    const float footerHeight = type.LineHeight(TextRole::Caption);
     const float bodyHeight = std::max(0.0F, ui.RemainingSpace() - footerHeight - gap);
     ui.BeginFlexContainer(FlexDirection::Row, 0.0F, bodyHeight, gap * 1.25F, 0.0F, {0, 0, 0, 0},
                           0.0F);
@@ -700,14 +660,13 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     const Rect footer = ui.Reserve(ui.ContainerRect().width, footerHeight);
     const memory::String version =
         memory::String(strings.Text("app.version")) + " " + memory::String(appVersion);
-    const float versionWidth = Renderer2D::MeasureText(version, footerScale);
-    renderer.DrawText(footer.x, footer.y, footerScale,
-                      Ellipsize(strings.Text("library.footer"),
-                                std::max(0.0F, footer.width - versionWidth - 20.0F * scale),
-                                footerScale),
-                      theme.mutedText);
-    renderer.DrawText(footer.x + footer.width - versionWidth, footer.y, footerScale, version,
-                      theme.mutedText);
+    const float versionWidth = type.Width(version, TextRole::Caption);
+    type.DrawCentered(renderer, footer.x, footer.y, footer.height,
+                      type.Fit(strings.Text("library.footer"), TextRole::Caption,
+                               std::max(0.0F, footer.width - versionWidth - 20.0F * scale)),
+                      TextRole::Caption, theme.text);
+    type.DrawCentered(renderer, footer.x + footer.width - versionWidth, footer.y, footer.height,
+                      version, TextRole::Caption, theme.text);
     return action;
 }
 } // namespace gba::pages

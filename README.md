@@ -10,7 +10,9 @@ A desktop Game Boy Advance emulator built around your game collection. Point it 
 - **Readable names and cartridge details.** Names come from the filename with tags such as `(USA)` or `[!]` removed. The spotlight panel shows the game code, region, size, publisher code, revision, and whether you already have a save.
 - **Search and sort.** Press <kbd>/</kbd> and type to filter by name, internal title, or game code. Sort by name, file size, or most recently modified.
 - **Keyboard first.** Arrow keys move through the grid, <kbd>Enter</kbd> plays, and the selection stays in view as you scroll.
-- **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, switchable instantly from Settings.
+- **Your keys, your way.** Rebind every GBA button from Settings: click a button and press a key.
+- **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, restart, or quit.
+- **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, each with its own colors and shapes, switchable instantly from Settings.
 - **Smooth, optional animations.** Hover, selection, page transitions, and loading shimmer. You can turn them all off.
 - **Saves that survive crashes.** SRAM, Flash, and EEPROM saves go to a separate folder shortly after the game changes them. Each save is written to a new file first and then swapped in, so an interrupted write never corrupts a save.
 - **English and Spanish.** Switch the language from Settings.
@@ -26,13 +28,13 @@ Type to search; the spotlight panel follows the selection.
 
 ### Play it
 
-The game scales to fill the window, with the controls alongside.
+The game scales to fill the window. The controls panel shows your keys and highlights each one as you press it; hide it with **Controls** for a larger picture. Press <kbd>Esc</kbd> to pause.
 
 ![A game running in the Nightly Dark theme](docs/screenshots/gameplay.png)
 
 ### Make it yours
 
-Change folders, theme, animations, language, vertical sync, and layout density. Changes apply immediately and are remembered.
+Change folders, theme, animations, language, controls, and vertical sync. Changes apply immediately and are remembered.
 
 ![Settings page in the Xbox theme](docs/screenshots/settings.png)
 
@@ -63,14 +65,16 @@ Settings are saved to your user configuration folder. [docs/CONFIGURATION.md](do
 | <kbd>R</kbd> | Rescan the ROM folder |
 | <kbd>S</kbd> or <kbd>F1</kbd> | Settings |
 
-| In a game | GBA button |
+| In a game (default keys) | GBA button |
 | --- | --- |
 | Arrow keys | D-pad |
 | <kbd>Z</kbd> / <kbd>X</kbd> | A / B |
 | <kbd>A</kbd> / <kbd>S</kbd> | L / R |
 | <kbd>Enter</kbd> | Start |
 | <kbd>Backspace</kbd> | Select |
-| <kbd>Esc</kbd> | Back to the library |
+| <kbd>Esc</kbd> | Pause menu: resume, restart, or quit to the library |
+
+Change any game key under **Settings → Controls**. While paused, the arrow keys and <kbd>Enter</kbd> pick a menu item.
 
 ## Compatibility
 

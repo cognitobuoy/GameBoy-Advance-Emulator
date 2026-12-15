@@ -94,6 +94,7 @@ int RunRenderer2DDemo(int, char**)
             renderer.DrawText(x(58), y(432), 1.0F * scale, "SMALL LABEL", text);
             renderer.DrawText(x(58), y(459), 2.0F * scale, "MEDIUM SCALE", violet);
             renderer.DrawText(x(58), y(505), 3.0F * scale, "LARGE SCALE", orange);
+            renderer.DrawText(x(320), y(459), 2.0F * scale, "BOLD", violet, gba::FontWeight::Bold);
             renderer.DrawText(x(500), y(432), 1.8F * scale, "0123456789", text);
             renderer.DrawText(x(500), y(466), 1.8F * scale, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", cyan);
             renderer.DrawText(x(500), y(503), 1.3F * scale, "REPEATED TEXTURE ATLAS QUADS", muted);

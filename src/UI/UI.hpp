@@ -4,6 +4,7 @@
 #include "Renderer2D.hpp"
 #include "UI/Animation.hpp"
 #include "UI/TextEdit.hpp"
+#include "UI/Typography.hpp"
 
 #include <cstdint>
 #include <string_view>
@@ -68,6 +69,7 @@ struct UITheme
     Color mutedText{101.0F / 255.0F, 112.0F / 255.0F, 135.0F / 255.0F, 1.0F};
     Color accent{79.0F / 255.0F, 70.0F / 255.0F, 229.0F / 255.0F, 1.0F};
     Color accentText{1.0F, 1.0F, 1.0F, 1.0F};
+    // The current UI scale: the window-size scale the app computes each frame.
     float componentScale{1.0F};
     float componentSpacing{16.0F};
     float componentPadding{20.0F};
@@ -78,57 +80,24 @@ struct UITheme
     float borderWidth{1.0F};
     float controlHeight{40.0F};
     float buttonRadius{20.0F};
-    float textScale{1.0F};
     float hoverBrightness{0.05F};
     float minimumViewportScale{0.65F};
     float maximumViewportScale{1.35F};
     float minimumComponentScale{0.5F};
     float scrollWheelStep{48.0F};
-    float libraryOneColumnBreakpoint{680.0F};
-    float libraryTwoColumnBreakpoint{1040.0F};
-    float libraryCardHeight{188.0F};
-    float libraryMinimumScrollHeight{96.0F};
-    float libraryScrollBottomInset{300.0F};
-    float libraryCoverWidth{102.0F};
-    float libraryCoverWidthRatio{0.31F};
-    float libraryCoverImageSize{96.0F};
-    float libraryCoverImageHeightRatio{0.82F};
-    float libraryCoverAspectRatio{0.75F};
-    float libraryHeadingWidth{48.0F};
-    float libraryHeadingTextScale{2.3F};
-    float librarySubtitleWidth{30.0F};
-    float librarySubtitleTextScale{1.2F};
-    float libraryGameTitleWidth{58.0F};
-    float libraryGameTitleTextScale{1.25F};
-    float libraryPlatformWidth{24.0F};
-    float libraryPlatformTextScale{0.95F};
-    float libraryFooterWidth{28.0F};
-    float settingsHeadingWidth{48.0F};
-    float settingsHeadingTextScale{2.1F};
-    float settingsNoteWidth{32.0F};
-    float versionLabelWidth{28.0F};
-    float sectionLabelWidth{28.0F};
-    float sectionLabelTextScale{1.25F};
     float cardGapFactor{0.5F};
     float cardPaddingFactor{0.5F};
     float dropdownPaddingFactor{0.25F};
     float dropdownGapFactor{0.15F};
     float dropdownOuterPaddingFactor{2.0F};
-    float libraryCoverGapFactor{0.25F};
-    float libraryTextGapFactor{0.5F};
-    float libraryCoverRadiusFactor{0.75F};
     float titleBarBadgeSize{22.0F};
     float titleBarBadgeLeftInset{10.0F};
     float titleBarTextLeftInset{40.0F};
     float titleBarTextRightReserve{48.0F};
-    float titleBarGlyphAdvance{6.0F};
-    float titleBarTextScaleLimit{1.5F};
-    float titleBarTextVerticalOffset{3.5F};
     float titleBarIconRadius{6.0F};
     float titleBarIconThickness{1.5F};
     float titleBarMaximizeOffset{2.0F};
     float minimumDrawLineWidth{1.0F};
-    float emulatorDisplayScale{2.0F};
     // How quickly hover, focus, and selection transitions settle; larger is faster.
     float animationRate{14.0F};
     float radioSize{18.0F};
@@ -163,6 +132,11 @@ class UI
     [[nodiscard]] Renderer2D& Renderer()
     {
         return renderer_;
+    }
+    // Text metrics and drawing at the current UI scale.
+    [[nodiscard]] Typography Type() const
+    {
+        return {theme_.componentScale};
     }
     // Seconds since the UI was created, advanced by each BeginFrame.
     [[nodiscard]] double Time() const
@@ -231,7 +205,10 @@ class UI
                             Color borderColor = {0, 0, 0, 0}, float borderWidth = 0.0F);
     [[nodiscard]] float BeginScrollArea(float height, float contentHeight, float& scrollOffset);
     void EndContainer();
-    void Text(std::string_view value, float height, float scale, Color color, Insets margin = {});
+    // Wrapped text in the given role; the widget is as tall as its lines.
+    void Text(std::string_view value, TextRole role, Color color, Insets margin = {});
+    // The height Text would use for value at width.
+    [[nodiscard]] float TextBlockHeight(std::string_view value, TextRole role, float width);
     [[nodiscard]] bool Button(std::string_view value, float width, float height, Color color,
                               Color textColor = {0.94F, 0.97F, 1.0F, 1.0F}, Insets margin = {});
     [[nodiscard]] bool FlexButton(std::string_view value, float basis, float height, float flexGrow,
@@ -286,6 +263,8 @@ class UI
                                       float flexGrow, Color color, Color textColor, Insets margin,
                                       bool showChevron, bool chevronUp);
     [[nodiscard]] Color AnimatedFill(std::uint64_t id, Color color, bool hovered);
+    // Splits value into lines of at most columns characters, breaking at spaces, into textLines_.
+    void WrapText(std::string_view value, std::size_t columns);
     [[nodiscard]] bool PointerInClip() const;
 
     Renderer2D& renderer_;

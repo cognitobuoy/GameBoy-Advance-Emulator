@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string_view>
+#include <utility>
 
 int RunUIDemo(int argc, char** argv)
 {
@@ -139,21 +140,19 @@ int RunUIDemo(int argc, char** argv)
             theme.borderWidth = baseTheme.borderWidth * scale;
             theme.controlHeight = baseTheme.controlHeight * scale;
             theme.buttonRadius = baseTheme.buttonRadius * scale;
-            theme.textScale = baseTheme.textScale * scale;
             ui.SetTheme(theme);
             const auto& activeTheme = ui.Theme();
 
-            constexpr float titleHeight = 42.0F;
-            constexpr float descriptionHeight = 32.0F;
             constexpr float topPanelHeight = 216.0F;
-            const float titleSize = titleHeight * scale;
-            const float descriptionSize = descriptionHeight * scale;
             const float topPanelSize = topPanelHeight * scale;
             const float rootGap = theme.componentSpacing * 0.75F;
             const float rootContentWidth = std::max(
                 0.0F, static_cast<float>(width) - 2.0F * (theme.margin + theme.componentPadding));
             const float rootContentHeight = std::max(
                 0.0F, static_cast<float>(height) - 2.0F * (theme.margin + theme.componentPadding));
+            const float titleSize = ui.Type().Height(gba::TextRole::Heading1);
+            const float descriptionSize = ui.TextBlockHeight(locale.Text("demo.ui.description"),
+                                                             gba::TextRole::Body, rootContentWidth);
             const float lowerPanelHeight =
                 std::max(0.0F, rootContentHeight - titleSize - descriptionSize - topPanelSize -
                                    3.0F * rootGap);
@@ -162,7 +161,7 @@ int RunUIDemo(int argc, char** argv)
             const float rightPanelWidth =
                 std::max(0.0F, rootContentWidth - lowerPanelGap - leftPanelWidth);
             const float innerPadding = theme.componentPadding * 0.45F;
-            const float sectionLabelHeight = 25.0F * scale;
+            const float sectionLabelHeight = ui.Type().LineHeight(gba::TextRole::Title);
             const float panelInnerHeight =
                 std::max(0.0F, lowerPanelHeight - 2.0F * (innerPadding + theme.borderWidth));
             const float scrollHeight = std::max(0.0F, panelInnerHeight - sectionLabelHeight -
@@ -187,19 +186,16 @@ int RunUIDemo(int argc, char** argv)
                 locale.Text("demo.ui.locale_en"), locale.Text("demo.ui.locale_es")};
             ui.BeginRoot(gba::FlexDirection::Column, theme.componentPadding, rootGap,
                          activeTheme.canvas, theme.margin, theme.radius);
-            ui.Text(locale.Text("demo.ui.title"), titleSize, 2.2F * theme.textScale, theme.text);
-            ui.Text(locale.Text("demo.ui.description"), descriptionSize, 1.0F * theme.textScale,
-                    theme.mutedText);
+            ui.Text(locale.Text("demo.ui.title"), gba::TextRole::Heading1, theme.text);
+            ui.Text(locale.Text("demo.ui.description"), gba::TextRole::Body, theme.mutedText);
 
             ui.BeginFlexContainer(gba::FlexDirection::Row, 0.0F, topPanelSize,
                                   theme.componentSpacing * 0.75F, 0.0F, {0, 0, 0, 0}, 0.0F);
             gba::components::BeginCard(ui, rootContentWidth * 0.48F, topPanelSize, theme);
             ui.BeginFlexContainer(gba::FlexDirection::Column, 0.0F, 0.0F,
                                   theme.componentSpacing * 0.4F, 0.0F, {0, 0, 0, 0}, 0.0F, 1.0F);
-            gba::components::SectionLabel(ui, locale.Text("demo.ui.components"), 0.9F * scale,
-                                          theme);
-            ui.Text(locale.Text("demo.ui.components_intro"), 32.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
+            gba::components::SectionLabel(ui, locale.Text("demo.ui.components"), theme);
+            ui.Text(locale.Text("demo.ui.components_intro"), gba::TextRole::Body, theme.mutedText);
             if (gba::components::PrimaryButton(ui, locale.Text("demo.ui.primary"), theme))
             {
                 statusKey = "demo.ui.primary_clicked";
@@ -217,11 +213,9 @@ int RunUIDemo(int argc, char** argv)
             ui.Image(badge, 116.0F * scale, 116.0F * scale, {0, 8.0F * scale, 0, 0});
             ui.BeginFlexContainer(gba::FlexDirection::Column, 0.0F, 0.0F,
                                   theme.componentSpacing * 0.45F, 0.0F, {0, 0, 0, 0}, 0.0F, 1.0F);
-            gba::components::SectionLabel(ui, locale.Text("demo.ui.image_section"), 0.9F * scale,
-                                          theme);
-            ui.Text(locale.Text("demo.ui.image_intro"), 54.0F * scale, theme.textScale, theme.text);
-            ui.Text(locale.Text("demo.ui.wrapped_text"), 54.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
+            gba::components::SectionLabel(ui, locale.Text("demo.ui.image_section"), theme);
+            ui.Text(locale.Text("demo.ui.image_intro"), gba::TextRole::Body, theme.text);
+            ui.Text(locale.Text("demo.ui.wrapped_text"), gba::TextRole::Body, theme.mutedText);
             ui.EndContainer();
             ui.EndContainer();
             ui.EndContainer();
@@ -231,14 +225,24 @@ int RunUIDemo(int argc, char** argv)
             ui.BeginFlexContainer(gba::FlexDirection::Column, leftPanelWidth, 0.0F,
                                   theme.componentSpacing * 0.45F, innerPadding, theme.card,
                                   theme.radius, 0.0F, {}, theme.border, theme.borderWidth);
-            gba::components::SectionLabel(ui, locale.Text("demo.ui.scroll_section"), 0.9F * scale,
-                                          theme);
+            gba::components::SectionLabel(ui, locale.Text("demo.ui.scroll_section"), theme);
             [[maybe_unused]] const float scrollAreaY =
                 ui.BeginScrollArea(scrollHeight, scrollContentHeight, scrollOffset);
-            ui.Text(locale.Text("demo.ui.scroll_intro"), 42.0F * scale, 0.95F * theme.textScale,
-                    theme.text);
-            ui.Text(locale.Text("demo.ui.theme_dropdown_intro"), 24.0F * scale,
-                    0.9F * theme.textScale, theme.mutedText);
+            ui.Text(locale.Text("demo.ui.scroll_intro"), gba::TextRole::Body, theme.text);
+            // Every text role, from the largest to the smallest.
+            constexpr std::array<std::pair<const char*, gba::TextRole>, 6> typeScale{
+                {{"demo.ui.type_heading1", gba::TextRole::Heading1},
+                 {"demo.ui.type_heading2", gba::TextRole::Heading2},
+                 {"demo.ui.type_title", gba::TextRole::Title},
+                 {"demo.ui.type_body", gba::TextRole::Body},
+                 {"demo.ui.type_label", gba::TextRole::Label},
+                 {"demo.ui.type_caption", gba::TextRole::Caption}}};
+            for (const auto& [key, role] : typeScale)
+            {
+                ui.Text(locale.Text(key), role, theme.text);
+            }
+            ui.Text(locale.Text("demo.ui.theme_dropdown_intro"), gba::TextRole::Label,
+                    theme.mutedText);
             if (gba::components::Dropdown(ui, themeLabels, selectedThemeOption, themeDropdownOpen,
                                           theme))
             {
@@ -248,8 +252,8 @@ int RunUIDemo(int argc, char** argv)
             {
                 localeDropdownOpen = false;
             }
-            ui.Text(locale.Text("demo.ui.locale_dropdown_intro"), 20.0F * scale,
-                    0.9F * theme.textScale, theme.mutedText);
+            ui.Text(locale.Text("demo.ui.locale_dropdown_intro"), gba::TextRole::Label,
+                    theme.mutedText);
             if (gba::components::Dropdown(ui, localeLabels, selectedLocaleOption,
                                           localeDropdownOpen, theme))
             {
@@ -262,8 +266,7 @@ int RunUIDemo(int argc, char** argv)
             {
                 themeDropdownOpen = false;
             }
-            ui.Text(locale.Text("demo.ui.radio_intro"), 20.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
+            ui.Text(locale.Text("demo.ui.radio_intro"), gba::TextRole::Label, theme.mutedText);
             if (gba::components::RadioGroup(ui, densityLabels, densityOption, theme))
             {
                 statusKey = "demo.ui.radio_changed";
@@ -276,8 +279,7 @@ int RunUIDemo(int argc, char** argv)
                                      theme.cardSelected);
             renderer.DrawRoundedQuad(bar.x, bar.y, bar.width * fill, bar.height, bar.height * 0.5F,
                                      theme.accent);
-            ui.Text(locale.Text("demo.ui.text_input_intro"), 20.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
+            ui.Text(locale.Text("demo.ui.text_input_intro"), gba::TextRole::Label, theme.mutedText);
             const auto nameEvent =
                 ui.TextInput("demo-name", nameEdit, locale.Text("demo.ui.text_input_placeholder"),
                              nameFocused, 0.0F, theme.controlHeight);
@@ -290,24 +292,15 @@ int RunUIDemo(int argc, char** argv)
             {
                 nameFocused = false;
             }
-            ui.Text(locale.Text("demo.ui.scroll_fixed"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_flex"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_images"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_borders"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_more"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_primary"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_input"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_theme"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
-            ui.Text(locale.Text("demo.ui.scroll_margins"), 38.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
+            ui.Text(locale.Text("demo.ui.scroll_fixed"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_flex"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_images"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_borders"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_more"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_primary"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_input"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_theme"), gba::TextRole::Caption, theme.text);
+            ui.Text(locale.Text("demo.ui.scroll_margins"), gba::TextRole::Caption, theme.text);
             ui.EndContainer();
             scrollContentHeight = ui.LastScrollContentHeight();
             ui.EndContainer();
@@ -315,10 +308,8 @@ int RunUIDemo(int argc, char** argv)
             ui.BeginFlexContainer(gba::FlexDirection::Column, 0.0F, 0.0F,
                                   theme.componentSpacing * 0.4F, innerPadding, theme.card,
                                   theme.radius, 0.0F, {}, theme.border, theme.borderWidth);
-            gba::components::SectionLabel(ui, locale.Text("demo.ui.layout_section"), 0.9F * scale,
-                                          theme);
-            ui.Text(locale.Text("demo.ui.fixed_intro"), 28.0F * scale, 0.9F * theme.textScale,
-                    theme.mutedText);
+            gba::components::SectionLabel(ui, locale.Text("demo.ui.layout_section"), theme);
+            ui.Text(locale.Text("demo.ui.fixed_intro"), gba::TextRole::Body, theme.mutedText);
             const float fixedContainerWidth =
                 std::max(0.0F, rightPanelWidth - 2.0F * (innerPadding + theme.borderWidth));
             const float fixedPadding = 6.0F * scale;
@@ -327,8 +318,7 @@ int RunUIDemo(int argc, char** argv)
             ui.BeginContainer(0.0F, 0.0F, fixedContainerWidth, 92.0F * scale,
                               gba::FlexDirection::Column, 4.0F * scale, fixedPadding, theme.panel,
                               theme.radius * 0.6F, {}, theme.border, theme.borderWidth);
-            ui.Text(locale.Text("demo.ui.fixed_container"), 24.0F * scale, 0.85F * theme.textScale,
-                    theme.accent);
+            ui.Text(locale.Text("demo.ui.fixed_container"), gba::TextRole::Label, theme.accent);
             if (ui.Button(locale.Text("demo.ui.direct_button"), fixedContentWidth,
                           theme.controlHeight, theme.cardSelected, theme.text,
                           {0, 0, 3.0F * scale, 0}))
@@ -351,8 +341,7 @@ int RunUIDemo(int argc, char** argv)
             }
             ui.EndContainer();
 
-            ui.Text(locale.Text(statusKey), 26.0F * scale, 0.85F * theme.textScale,
-                    theme.mutedText);
+            ui.Text(locale.Text(statusKey), gba::TextRole::Caption, theme.text);
             ui.EndContainer();
             ui.EndContainer();
             renderer.EndFrame();

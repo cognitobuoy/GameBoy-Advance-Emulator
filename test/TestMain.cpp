@@ -35,19 +35,20 @@ TEST_CASE("Nightly theme config loads the dark blue palette")
     REQUIRE(settings.uiTheme.canvas.b == Catch::Approx(27.0F / 255.0F));
 }
 
-TEST_CASE("General config selects a palette, locale, and component tokens")
+TEST_CASE("General config selects a palette and locale and ignores retired layout keys")
 {
     std::istringstream config("locale=es\ncolor_theme = matrix\ncomponent_scale = 1.25\n"
-                              "component_spacing=12\ncomponent_padding=18\nbutton_height=42\n"
+                              "component_spacing=99\ncomponent_padding=18\nbutton_height=42\n"
                               "save_data_directory = /tmp/gba-saves\n");
     const auto settings = gba::ParseConfig(config);
     REQUIRE(settings.locale == "es");
     REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Matrix);
     REQUIRE(settings.uiTheme.canvas.g == Catch::Approx(8.0F / 255.0F));
-    REQUIRE(settings.uiTheme.componentScale == Catch::Approx(1.25F));
-    REQUIRE(settings.uiTheme.controlHeight == Catch::Approx(42.0F));
+    // Layout comes from the theme now, whatever older files say.
+    REQUIRE(settings.uiTheme.componentScale == Catch::Approx(1.0F));
+    REQUIRE(settings.uiTheme.controlHeight == Catch::Approx(40.0F));
     REQUIRE(settings.uiTheme.componentSpacing == Catch::Approx(12.0F));
-    REQUIRE(settings.uiTheme.componentPadding == Catch::Approx(18.0F));
+    REQUIRE(settings.uiTheme.componentPadding == Catch::Approx(16.0F));
     REQUIRE(settings.saveDataDirectory == "/tmp/gba-saves");
 }
 
@@ -111,14 +112,16 @@ TEST_CASE("Config settings persist and reload")
     settings.romDirectory = "/tmp/gba-roms";
     settings.saveDataDirectory = "/tmp/gba-saves";
     gba::SetColorTheme(settings.uiTheme, gba::UIColorTheme::CatppuccinMocha);
-    settings.uiTheme.componentSpacing = 13.5F;
+    gba::BindKey(settings.controls, gba::GbaButton::A, gba::KeyCode::K);
     gba::SaveConfig(path.string(), settings);
     const auto loaded = gba::LoadConfig(path.string());
     REQUIRE(loaded.locale == "es");
     REQUIRE(loaded.romDirectory == "/tmp/gba-roms");
     REQUIRE(loaded.saveDataDirectory == "/tmp/gba-saves");
     REQUIRE(loaded.uiTheme.colorTheme == gba::UIColorTheme::CatppuccinMocha);
-    REQUIRE(loaded.uiTheme.componentSpacing == Catch::Approx(13.5F));
+    REQUIRE(loaded.uiTheme.componentSpacing == Catch::Approx(12.0F));
+    REQUIRE(loaded.controls == settings.controls);
+    REQUIRE(loaded.controls.Key(gba::GbaButton::A) == gba::KeyCode::K);
     REQUIRE(loaded.uiTheme.canvas.r == Catch::Approx(30.0F / 255.0F));
     std::filesystem::remove_all(path.parent_path());
 }

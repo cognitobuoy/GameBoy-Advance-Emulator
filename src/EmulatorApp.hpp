@@ -43,6 +43,28 @@ class EmulatorApp
     void OnScroll(double yOffset);
     void DrawFrame();
     void DrawPlayingPage(const UITheme& theme, float scale);
+    // Runs the emulated frames that are due and uploads the latest picture.
+    void RunDueFrames();
+    // What the user asked for on the playing page, applied once the frame is drawn.
+    enum class PlayingAction
+    {
+        None,
+        Quit,
+        TogglePause,
+        ToggleControls,
+        Resume,
+        Restart
+    };
+    [[nodiscard]] PlayingAction DrawPlayingTopBar(const UITheme& theme, float scale);
+    void DrawControlsPanel(const UITheme& theme, float scale, float width, float height);
+    [[nodiscard]] PlayingAction DrawPauseMenu(const UITheme& theme, float scale,
+                                              const Rect& screen);
+    void SetPaused(bool paused);
+    void ApplyPlayingAction(PlayingAction action);
+    void RestartGame();
+    void QuitGame();
+    // Binds key to the button being rebound on the Settings page and saves the config.
+    void ApplyKeyBinding(KeyCode key);
     [[nodiscard]] bool StartSelectedGame();
     void CommitPathEdit();
     // Rescans the ROM folder, keeping the selected game when it is still there, and queues
@@ -69,6 +91,13 @@ class EmulatorApp
     GLuint badge_{0};
     GLuint gameFrameTexture_{0};
     std::uint32_t gameKeys_{0};
+    bool paused_{false};
+    int pauseSelection_{0};
+    bool showControls_{true};
+    // Emulated frames per second, measured over half-second windows.
+    float measuredFps_{0.0F};
+    int fpsFrames_{0};
+    std::chrono::steady_clock::time_point fpsWindowStart_{};
     // When the next emulated frame is due; frames are paced against this deadline so the
     // emulator keeps the GBA's 59.73 Hz rate regardless of the display's refresh rate.
     std::chrono::steady_clock::time_point nextEmulatorFrame_{};

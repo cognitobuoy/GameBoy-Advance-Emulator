@@ -1,10 +1,15 @@
 #include "Config.hpp"
+#include "KeyBindings.hpp"
+#include "KeyCode.hpp"
 #include "UI/Animation.hpp"
 #include "UI/TextEdit.hpp"
+#include "UI/Typography.hpp"
+#include "UI/UI.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -245,4 +250,97 @@ TEST_CASE("Thumbnail cache directory sits beside the default save directory")
     const std::filesystem::path thumbnails(gba::DefaultThumbnailCacheDirectory());
     REQUIRE(thumbnails.parent_path() == saves.parent_path());
     REQUIRE(thumbnails.filename() == "thumbnails");
+}
+
+TEST_CASE("Text roles step down in size and keep bitmap glyphs on whole pixels")
+{
+    const gba::Typography type{1.35F};
+    using gba::TextRole;
+    REQUIRE(type.GlyphScale(TextRole::Heading1) > type.GlyphScale(TextRole::Heading2));
+    REQUIRE(type.GlyphScale(TextRole::Heading2) > type.GlyphScale(TextRole::Body));
+    REQUIRE(type.GlyphScale(TextRole::Title) >= type.GlyphScale(TextRole::Body));
+    for (const auto role : {TextRole::Heading1, TextRole::Heading2, TextRole::Title, TextRole::Body,
+                            TextRole::Label, TextRole::Caption})
+    {
+        const float glyph = type.GlyphScale(role);
+        REQUIRE(glyph >= 1.0F);
+        REQUIRE(glyph == Catch::Approx(std::round(glyph)));
+        REQUIRE(type.Height(role) == Catch::Approx(7.0F * glyph));
+    }
+    REQUIRE(gba::StyleFor(TextRole::Heading1).weight == gba::FontWeight::Bold);
+    REQUIRE(gba::StyleFor(TextRole::Body).weight == gba::FontWeight::Regular);
+    REQUIRE(gba::StyleFor(TextRole::Caption).opacity < gba::StyleFor(TextRole::Body).opacity);
+    REQUIRE(type.Tint(TextRole::Caption, {1.0F, 1.0F, 1.0F, 1.0F}).a ==
+            Catch::Approx(gba::StyleFor(TextRole::Caption).opacity));
+
+    // Bold text is wider by its offset; fitting adds an ellipsis only when needed.
+    REQUIRE(type.Width("AB", TextRole::Label) >
+            gba::Renderer2D::MeasureText("AB", type.GlyphScale(TextRole::Label)));
+    const float width = type.Width("LIBRARY", TextRole::Body);
+    REQUIRE(type.Fit("LIBRARY", TextRole::Body, width) == "LIBRARY");
+    const auto shortened = type.Fit("GAME BOY ADVANCE", TextRole::Body, width);
+    REQUIRE(shortened.ends_with("..."));
+    REQUIRE(type.Width(shortened, TextRole::Body) <= width);
+}
+
+TEST_CASE("Key names round-trip and ignore case")
+{
+    for (int index = 1; index < static_cast<int>(gba::KeyCode::Count); ++index)
+    {
+        const auto key = static_cast<gba::KeyCode>(index);
+        REQUIRE(gba::ParseKeyName(gba::KeyName(key)) == key);
+    }
+    REQUIRE(gba::ParseKeyName("pageup") == gba::KeyCode::PageUp);
+    REQUIRE(gba::KeyOffset(gba::KeyCode::A, 25) == gba::KeyCode::Z);
+    REQUIRE(gba::KeyOffset(gba::KeyCode::F1, 11) == gba::KeyCode::F12);
+    REQUIRE_FALSE(gba::ParseKeyName("").has_value());
+    REQUIRE_FALSE(gba::ParseKeyName("Hyper").has_value());
+}
+
+TEST_CASE("Key bindings swap on conflict and map keys to KEYINPUT bits")
+{
+    gba::KeyBindings bindings;
+    REQUIRE(gba::ButtonsForKey(bindings, gba::KeyCode::Z) == gba::ButtonMask(gba::GbaButton::A));
+    REQUIRE(gba::ButtonsForKey(bindings, gba::KeyCode::S) == (1U << 8U));
+    REQUIRE(gba::ButtonsForKey(bindings, gba::KeyCode::A) == (1U << 9U));
+    REQUIRE(gba::ButtonsForKey(bindings, gba::KeyCode::Q) == 0U);
+
+    // X already presses B, so binding it to A gives B the old A key.
+    gba::BindKey(bindings, gba::GbaButton::A, gba::KeyCode::X);
+    REQUIRE(bindings.Key(gba::GbaButton::A) == gba::KeyCode::X);
+    REQUIRE(bindings.Key(gba::GbaButton::B) == gba::KeyCode::Z);
+
+    // Escape is reserved for the pause menu.
+    gba::BindKey(bindings, gba::GbaButton::Start, gba::KeyCode::Escape);
+    REQUIRE(bindings.Key(gba::GbaButton::Start) == gba::KeyCode::Enter);
+    REQUIRE_FALSE(gba::IsBindableKey(gba::KeyCode::Escape));
+    REQUIRE_FALSE(gba::IsBindableKey(gba::KeyCode::Other));
+
+    REQUIRE(gba::ButtonFromConfigKey("key_select") == gba::GbaButton::Select);
+    REQUIRE_FALSE(gba::ButtonFromConfigKey("key_turbo").has_value());
+}
+
+TEST_CASE("Control bindings parse from config and reject unknown or reserved keys")
+{
+    std::istringstream config("key_a = space\nkey_start = Numpad5\n");
+    const auto settings = gba::ParseConfig(config);
+    REQUIRE(settings.controls.Key(gba::GbaButton::A) == gba::KeyCode::Space);
+    REQUIRE(settings.controls.Key(gba::GbaButton::Start) == gba::KeyCode::Numpad5);
+    REQUIRE(settings.controls.Key(gba::GbaButton::B) == gba::KeyCode::X);
+    std::istringstream unknown("key_a = Hyper\n");
+    REQUIRE_THROWS_AS(gba::ParseConfig(unknown), std::runtime_error);
+    std::istringstream reserved("key_b = Escape\n");
+    REQUIRE_THROWS_AS(gba::ParseConfig(reserved), std::runtime_error);
+}
+
+TEST_CASE("Each theme brings its own shape")
+{
+    gba::UITheme theme;
+    gba::SetColorTheme(theme, gba::UIColorTheme::Xbox);
+    REQUIRE(theme.radius == Catch::Approx(6.0F));
+    REQUIRE(theme.controlHeight == Catch::Approx(42.0F));
+    // Switching back restores the default shape instead of keeping Xbox's.
+    gba::SetColorTheme(theme, gba::UIColorTheme::Light);
+    REQUIRE(theme.radius == Catch::Approx(gba::defaultUITheme.radius));
+    REQUIRE(theme.controlHeight == Catch::Approx(gba::defaultUITheme.controlHeight));
 }

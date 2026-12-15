@@ -20,13 +20,17 @@ set(TEST_SOURCES
   RomLibraryTests.cpp
   UIStateTests.cpp
   ../src/Config.cpp
+  ../src/KeyBindings.cpp
+  ../src/KeyCode.cpp
   ../src/EmulatorCore.cpp
   ../src/Logger.cpp
   ../src/MemoryArena.cpp
   ../src/RomLibrary.cpp
   ../src/RomThumbnails.cpp
   ../src/UI/Animation.cpp
+  ../src/UI/Renderer2D.cpp
   ../src/UI/TextEdit.cpp
+  ../src/UI/Typography.cpp
 )
 
 set(TEST_ROM_DIR "${CMAKE_CURRENT_BINARY_DIR}/roms")

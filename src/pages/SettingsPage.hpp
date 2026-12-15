@@ -1,11 +1,13 @@
 #pragma once
 
 #include "Config.hpp"
+#include "KeyBindings.hpp"
 #include "Localization.hpp"
 #include "PageAction.hpp"
 #include "UI/TextEdit.hpp"
 #include "UI/UI.hpp"
 
+#include <optional>
 #include <string_view>
 
 namespace gba::pages
@@ -24,6 +26,8 @@ struct SettingsState
     TextEdit pathEdit{4096};
     // Set when the user asks to save the edited path; the app validates and applies it.
     bool commitPathRequested{false};
+    // The GBA button waiting for a key press; the app routes the next key here.
+    std::optional<GbaButton> rebinding;
     float scrollOffset{0.0F};
     // Measured on the previous frame so the scroll area fits whatever the sections need.
     float contentHeight{2000.0F};

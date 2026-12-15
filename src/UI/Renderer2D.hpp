@@ -14,6 +14,13 @@
 
 namespace gba
 {
+// Bold text draws each glyph twice, the second copy shifted right by BoldOffset.
+enum class FontWeight : std::uint8_t
+{
+    Regular,
+    Bold
+};
+
 enum class BitmapIcon
 {
     ChevronUp,
@@ -34,7 +41,8 @@ class Renderer2D
     void DrawLine(float x1, float y1, float x2, float y2, float thickness, Color color);
     void DrawCircle(float x, float y, float radius, Color color);
     void DrawTriangle(float ax, float ay, float bx, float by, float cx, float cy, Color color);
-    void DrawText(float x, float y, float scale, std::string_view text, Color color);
+    void DrawText(float x, float y, float scale, std::string_view text, Color color,
+                  FontWeight weight = FontWeight::Regular);
     void DrawBitmapIcon(BitmapIcon icon, float x, float y, float size, Color color);
     // A rounded rectangle border of the given thickness drawn inside the rectangle's edge.
     void DrawRoundedOutline(float x, float y, float width, float height, float radius,
@@ -58,7 +66,10 @@ class Renderer2D
     void SetOpacity(float opacity);
     [[nodiscard]] float Opacity() const;
     // Width of text drawn at scale with the built-in 6-pixel-advance bitmap font.
-    [[nodiscard]] static float MeasureText(std::string_view text, float scale);
+    [[nodiscard]] static float MeasureText(std::string_view text, float scale,
+                                           FontWeight weight = FontWeight::Regular);
+    // How far bold text's second glyph copy is shifted, in whole pixels.
+    [[nodiscard]] static float BoldOffset(float scale);
     void Flush();
     void EndFrame();
 

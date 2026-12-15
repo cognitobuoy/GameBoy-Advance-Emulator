@@ -143,42 +143,86 @@ struct Window::Impl
 
     static KeyCode TranslateKey(int key)
     {
+        if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z)
+        {
+            return KeyOffset(KeyCode::A, key - GLFW_KEY_A);
+        }
+        if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9)
+        {
+            return KeyOffset(KeyCode::Num0, key - GLFW_KEY_0);
+        }
+        if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F12)
+        {
+            return KeyOffset(KeyCode::F1, key - GLFW_KEY_F1);
+        }
+        if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9)
+        {
+            return KeyOffset(KeyCode::Numpad0, key - GLFW_KEY_KP_0);
+        }
         switch (key)
         {
         case GLFW_KEY_ESCAPE:
             return KeyCode::Escape;
-        case GLFW_KEY_S:
-            return KeyCode::S;
-        case GLFW_KEY_F1:
-            return KeyCode::F1;
-        case GLFW_KEY_DOWN:
-            return KeyCode::Down;
-        case GLFW_KEY_RIGHT:
-            return KeyCode::Right;
-        case GLFW_KEY_UP:
-            return KeyCode::Up;
-        case GLFW_KEY_LEFT:
-            return KeyCode::Left;
         case GLFW_KEY_ENTER:
+        case GLFW_KEY_KP_ENTER:
             return KeyCode::Enter;
-        case GLFW_KEY_A:
-            return KeyCode::A;
-        case GLFW_KEY_X:
-            return KeyCode::X;
-        case GLFW_KEY_Z:
-            return KeyCode::Z;
+        case GLFW_KEY_TAB:
+            return KeyCode::Tab;
         case GLFW_KEY_BACKSPACE:
             return KeyCode::Backspace;
-        case GLFW_KEY_R:
-            return KeyCode::R;
+        case GLFW_KEY_SPACE:
+            return KeyCode::Space;
+        case GLFW_KEY_INSERT:
+            return KeyCode::Insert;
         case GLFW_KEY_DELETE:
             return KeyCode::Delete;
         case GLFW_KEY_HOME:
             return KeyCode::Home;
         case GLFW_KEY_END:
             return KeyCode::End;
-        case GLFW_KEY_TAB:
-            return KeyCode::Tab;
+        case GLFW_KEY_PAGE_UP:
+            return KeyCode::PageUp;
+        case GLFW_KEY_PAGE_DOWN:
+            return KeyCode::PageDown;
+        case GLFW_KEY_UP:
+            return KeyCode::Up;
+        case GLFW_KEY_DOWN:
+            return KeyCode::Down;
+        case GLFW_KEY_LEFT:
+            return KeyCode::Left;
+        case GLFW_KEY_RIGHT:
+            return KeyCode::Right;
+        case GLFW_KEY_LEFT_SHIFT:
+        case GLFW_KEY_RIGHT_SHIFT:
+            return KeyCode::Shift;
+        case GLFW_KEY_LEFT_CONTROL:
+        case GLFW_KEY_RIGHT_CONTROL:
+            return KeyCode::Control;
+        case GLFW_KEY_LEFT_ALT:
+        case GLFW_KEY_RIGHT_ALT:
+            return KeyCode::Alt;
+        case GLFW_KEY_MINUS:
+            return KeyCode::Minus;
+        case GLFW_KEY_EQUAL:
+            return KeyCode::Equals;
+        case GLFW_KEY_LEFT_BRACKET:
+            return KeyCode::LeftBracket;
+        case GLFW_KEY_RIGHT_BRACKET:
+            return KeyCode::RightBracket;
+        case GLFW_KEY_BACKSLASH:
+            return KeyCode::Backslash;
+        case GLFW_KEY_SEMICOLON:
+            return KeyCode::Semicolon;
+        case GLFW_KEY_APOSTROPHE:
+            return KeyCode::Apostrophe;
+        case GLFW_KEY_COMMA:
+            return KeyCode::Comma;
+        case GLFW_KEY_PERIOD:
+            return KeyCode::Period;
+        case GLFW_KEY_SLASH:
+            return KeyCode::Slash;
+        case GLFW_KEY_GRAVE_ACCENT:
+            return KeyCode::Grave;
         default:
             return KeyCode::Other;
         }
@@ -265,6 +309,89 @@ constexpr int wglContextProfileMask = 0x9126;
 constexpr int wglContextCoreProfile = 0x00000001;
 using CreateContextAttributes = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
 using SwapInterval = BOOL(WINAPI*)(int);
+
+[[nodiscard]] KeyCode TranslateVirtualKey(WPARAM virtualKey)
+{
+    if (virtualKey >= 'A' && virtualKey <= 'Z')
+    {
+        return KeyOffset(KeyCode::A, static_cast<int>(virtualKey - 'A'));
+    }
+    if (virtualKey >= '0' && virtualKey <= '9')
+    {
+        return KeyOffset(KeyCode::Num0, static_cast<int>(virtualKey - '0'));
+    }
+    if (virtualKey >= VK_F1 && virtualKey <= VK_F12)
+    {
+        return KeyOffset(KeyCode::F1, static_cast<int>(virtualKey - VK_F1));
+    }
+    if (virtualKey >= VK_NUMPAD0 && virtualKey <= VK_NUMPAD9)
+    {
+        return KeyOffset(KeyCode::Numpad0, static_cast<int>(virtualKey - VK_NUMPAD0));
+    }
+    switch (virtualKey)
+    {
+    case VK_ESCAPE:
+        return KeyCode::Escape;
+    case VK_RETURN:
+        return KeyCode::Enter;
+    case VK_TAB:
+        return KeyCode::Tab;
+    case VK_BACK:
+        return KeyCode::Backspace;
+    case VK_SPACE:
+        return KeyCode::Space;
+    case VK_INSERT:
+        return KeyCode::Insert;
+    case VK_DELETE:
+        return KeyCode::Delete;
+    case VK_HOME:
+        return KeyCode::Home;
+    case VK_END:
+        return KeyCode::End;
+    case VK_PRIOR:
+        return KeyCode::PageUp;
+    case VK_NEXT:
+        return KeyCode::PageDown;
+    case VK_UP:
+        return KeyCode::Up;
+    case VK_DOWN:
+        return KeyCode::Down;
+    case VK_LEFT:
+        return KeyCode::Left;
+    case VK_RIGHT:
+        return KeyCode::Right;
+    case VK_SHIFT:
+        return KeyCode::Shift;
+    case VK_CONTROL:
+        return KeyCode::Control;
+    case VK_MENU:
+        return KeyCode::Alt;
+    case VK_OEM_MINUS:
+        return KeyCode::Minus;
+    case VK_OEM_PLUS:
+        return KeyCode::Equals;
+    case VK_OEM_4:
+        return KeyCode::LeftBracket;
+    case VK_OEM_6:
+        return KeyCode::RightBracket;
+    case VK_OEM_5:
+        return KeyCode::Backslash;
+    case VK_OEM_1:
+        return KeyCode::Semicolon;
+    case VK_OEM_7:
+        return KeyCode::Apostrophe;
+    case VK_OEM_COMMA:
+        return KeyCode::Comma;
+    case VK_OEM_PERIOD:
+        return KeyCode::Period;
+    case VK_OEM_2:
+        return KeyCode::Slash;
+    case VK_OEM_3:
+        return KeyCode::Grave;
+    default:
+        return KeyCode::Other;
+    }
+}
 
 bool IsValidWglProcedure(PROC procedure)
 {
@@ -463,63 +590,7 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
     case WM_KEYUP:
     case WM_SYSKEYUP:
     {
-        KeyCode key = KeyCode::Other;
-        switch (wParam)
-        {
-        case VK_ESCAPE:
-            key = KeyCode::Escape;
-            break;
-        case 'S':
-            key = KeyCode::S;
-            break;
-        case VK_F1:
-            key = KeyCode::F1;
-            break;
-        case VK_DOWN:
-            key = KeyCode::Down;
-            break;
-        case VK_RIGHT:
-            key = KeyCode::Right;
-            break;
-        case VK_UP:
-            key = KeyCode::Up;
-            break;
-        case VK_LEFT:
-            key = KeyCode::Left;
-            break;
-        case VK_RETURN:
-            key = KeyCode::Enter;
-            break;
-        case 'A':
-            key = KeyCode::A;
-            break;
-        case 'X':
-            key = KeyCode::X;
-            break;
-        case 'Z':
-            key = KeyCode::Z;
-            break;
-        case VK_BACK:
-            key = KeyCode::Backspace;
-            break;
-        case 'R':
-            key = KeyCode::R;
-            break;
-        case VK_DELETE:
-            key = KeyCode::Delete;
-            break;
-        case VK_HOME:
-            key = KeyCode::Home;
-            break;
-        case VK_END:
-            key = KeyCode::End;
-            break;
-        case VK_TAB:
-            key = KeyCode::Tab;
-            break;
-        default:
-            break;
-        }
+        const KeyCode key = TranslateVirtualKey(wParam);
         if (self->keyCallback)
         {
             const bool keyUp = message == WM_KEYUP || message == WM_SYSKEYUP;
@@ -527,6 +598,12 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
             self->keyCallback(key, keyUp    ? KeyAction::Release
                                    : repeat ? KeyAction::Repeat
                                             : KeyAction::Press);
+        }
+        if (wParam == VK_MENU || wParam == VK_F10)
+        {
+            // Alone, these keys open the window menu and swallow the next key presses, which
+            // would break them as game controls.
+            return 0;
         }
         return DefWindowProcW(handle, message, wParam, lParam);
     }

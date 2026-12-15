@@ -1,6 +1,7 @@
 #include "SettingsPage.hpp"
 
 #include "Components/Dropdown.hpp"
+#include "Components/KeyCap.hpp"
 #include "Components/RadioGroup.hpp"
 #include "Components/ThemePicker.hpp"
 #include "Config.hpp"
@@ -8,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <exception>
 #include <string_view>
 #include <utility>
@@ -37,15 +37,16 @@ void ApplyConfigChange(AppConfig& config, const memory::String& configPath, cons
 
 void SectionHeader(UI& ui, std::string_view label, float scale, const UITheme& theme)
 {
-    const float textScale = 1.25F * theme.textScale * scale;
-    const Rect row = ui.Reserve(ui.ContainerRect().width, 22.0F * scale, {8.0F * scale, 0, 0, 0});
+    const Typography type = ui.Type();
+    const Rect row = ui.Reserve(ui.ContainerRect().width, type.LineHeight(TextRole::Heading2),
+                                {10.0F * scale, 0, 2.0F * scale, 0});
     auto& renderer = ui.Renderer();
-    renderer.DrawRoundedQuad(row.x, row.y + (row.height - 14.0F * scale) * 0.5F, 4.0F * scale,
-                             14.0F * scale, 2.0F * scale, theme.accent);
-    const float textX = row.x + 12.0F * scale;
-    renderer.DrawText(textX, row.y + (row.height - 7.0F * textScale) * 0.5F, textScale, label,
-                      theme.text);
-    const float lineX = textX + Renderer2D::MeasureText(label, textScale) + 12.0F * scale;
+    const float barHeight = type.Height(TextRole::Heading2);
+    renderer.DrawRoundedQuad(row.x, row.y + (row.height - barHeight) * 0.5F, 4.0F * scale,
+                             barHeight, 2.0F * scale, theme.accent);
+    const float textX = row.x + 14.0F * scale;
+    type.DrawCentered(renderer, textX, row.y, row.height, label, TextRole::Heading2, theme.text);
+    const float lineX = textX + type.Width(label, TextRole::Heading2) + 14.0F * scale;
     if (lineX < row.x + row.width)
     {
         renderer.DrawQuad(lineX, row.y + row.height * 0.5F, row.x + row.width - lineX,
@@ -53,9 +54,9 @@ void SectionHeader(UI& ui, std::string_view label, float scale, const UITheme& t
     }
 }
 
-void FieldLabel(UI& ui, std::string_view label, float scale, const UITheme& theme)
+void FieldLabel(UI& ui, std::string_view label, const UITheme& theme)
 {
-    ui.Text(label, 12.0F * scale * theme.textScale, theme.textScale * scale, theme.mutedText);
+    ui.Text(label, TextRole::Label, theme.mutedText);
 }
 
 void PathField(UI& ui, const Localization& strings, const UITheme& theme, float scale,
@@ -70,7 +71,7 @@ void PathField(UI& ui, const Localization& strings, const UITheme& theme, float 
                           0.0F);
     const auto saveLabel = strings.Text("settings.save_path");
     const float saveWidth =
-        editing ? Renderer2D::MeasureText(saveLabel, 1.4F * theme.textScale) + 40.0F * scale : 0.0F;
+        editing ? ui.Type().Width(saveLabel, TextRole::Label) + 40.0F * scale : 0.0F;
     const float fieldWidth =
         editing ? std::max(0.0F, ui.ContainerRect().width - saveWidth - gap) : 0.0F;
     const auto event = ui.TextInput(id, editing ? state.pathEdit : display, {}, editing, fieldWidth,
@@ -89,10 +90,45 @@ void PathField(UI& ui, const Localization& strings, const UITheme& theme, float 
         state.editingPathField = field;
         state.pathEdit.SetText(value);
         state.localeDropdownOpen = false;
+        state.rebinding.reset();
     }
     else if (event == TextInputEvent::Blur && !state.commitPathRequested)
     {
         state.editingPathField = SettingsPathField::None;
+    }
+}
+// One row of the controls grid: the GBA button's name and a key cap to rebind it.
+void ControlRow(UI& ui, const Localization& strings, const UITheme& theme, float scale,
+                const KeyBindings& controls, GbaButton button, float width, SettingsState& state)
+{
+    const Typography type = ui.Type();
+    const Rect row = ui.Reserve(width, theme.controlHeight);
+    auto& renderer = ui.Renderer();
+    const bool waiting = state.rebinding == button;
+    const std::uint64_t id = ui.WidgetId(ButtonConfigKey(button));
+    const bool hovered = ui.Hovered(row);
+    const float hover = ui.Animate(id, hovered ? 1.0F : 0.0F, 0.0F);
+    renderer.DrawRoundedQuad(row.x, row.y, row.width, row.height,
+                             theme.buttonRadius * theme.componentScale,
+                             animation::Lerp(theme.card, theme.cardSelected, hover * 0.6F));
+    const float padding = 14.0F * scale;
+    type.DrawCentered(renderer, row.x + padding, row.y, row.height,
+                      strings.Text(ButtonLabelKey(button)), TextRole::Body, theme.text);
+
+    const auto keyLabel =
+        waiting ? strings.Text("settings.press_key") : KeyName(controls.Key(button));
+    const float capHeight = row.height - 10.0F * scale;
+    const float capWidth =
+        std::min(components::KeyCapWidth(ui, keyLabel, capHeight), row.width * 0.55F);
+    const Rect cap{row.x + row.width - capWidth - 5.0F * scale, row.y + 5.0F * scale, capWidth,
+                   capHeight};
+    const float highlight = waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F) : 0.0F;
+    components::DrawKeyCap(ui, cap, keyLabel, highlight);
+    if (ui.Clicked(row))
+    {
+        state.rebinding = waiting ? std::nullopt : std::optional<GbaButton>(button);
+        state.editingPathField = SettingsPathField::None;
+        state.localeDropdownOpen = false;
     }
 }
 } // namespace
@@ -103,7 +139,7 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                             SettingsState& state)
 {
     auto& renderer = ui.Renderer();
-    const float textScale = scale * theme.textScale;
+    const Typography type = ui.Type();
     PageAction action = PageAction::None;
     const Rect page = ui.ContainerRect();
     renderer.DrawGradient(page.x - theme.componentPadding, page.y - theme.componentPadding,
@@ -111,24 +147,24 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                           animation::WithOpacity(theme.accent, 0.14F),
                           animation::WithOpacity(theme.accent, 0.0F));
 
-    const float headerHeight = 52.0F * scale;
+    const float headerHeight = 64.0F * scale;
     ui.BeginFlexContainer(FlexDirection::Row, 0.0F, headerHeight, theme.componentSpacing, 0.0F,
                           {0, 0, 0, 0}, 0.0F);
     {
         const auto backLabel = strings.Text("nav.library");
-        const float backWidth =
-            Renderer2D::MeasureText(backLabel, 1.4F * theme.textScale) + 44.0F * scale;
+        const float backWidth = type.Width(backLabel, TextRole::Label) + 44.0F * scale;
         const Rect header = ui.ContainerRect();
         const Rect title = ui.Reserve(
             std::max(0.0F, header.width - backWidth - theme.componentSpacing), headerHeight);
-        const float headingScale = theme.settingsHeadingTextScale * textScale;
-        renderer.DrawText(title.x, title.y + 4.0F * scale, headingScale,
-                          strings.Text("settings.heading"), theme.text);
-        const float underlineY = title.y + 4.0F * scale + 7.0F * headingScale + 6.0F * scale;
+        type.Draw(renderer, title.x, title.y + 2.0F * scale, strings.Text("settings.heading"),
+                  TextRole::Heading1, theme.text);
+        const float underlineY =
+            title.y + 2.0F * scale + type.Height(TextRole::Heading1) + 5.0F * scale;
         renderer.DrawRoundedQuad(title.x, underlineY, 40.0F * scale, 4.0F * scale, 2.0F * scale,
                                  theme.accent);
-        renderer.DrawText(title.x, underlineY + 10.0F * scale, textScale,
-                          strings.Text("settings.subtitle"), theme.mutedText);
+        type.Draw(renderer, title.x, underlineY + 10.0F * scale,
+                  type.Fit(strings.Text("settings.subtitle"), TextRole::Body, title.width),
+                  TextRole::Body, theme.mutedText);
         if (ui.FlexButton(backLabel, backWidth, theme.controlHeight, 0.0F, theme.card, theme.text,
                           {(headerHeight - theme.controlHeight) * 0.5F, 0.0F, 0.0F, 0.0F}))
         {
@@ -137,7 +173,7 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     }
     ui.EndContainer();
 
-    const float footerHeight = 10.0F * textScale;
+    const float footerHeight = type.LineHeight(TextRole::Caption);
     const float scrollHeight =
         std::max(120.0F * scale, ui.RemainingSpace() - footerHeight - theme.componentSpacing);
     [[maybe_unused]] const float contentWidth =
@@ -145,18 +181,17 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
 
     // Library folders.
     SectionHeader(ui, strings.Text("settings.section_library"), scale, theme);
-    FieldLabel(ui, strings.Text("settings.rom_directory"), scale, theme);
+    FieldLabel(ui, strings.Text("settings.rom_directory"), theme);
     PathField(ui, strings, theme, scale, "settings-rom-directory", SettingsPathField::RomDirectory,
               config.romDirectory, state);
-    FieldLabel(ui, strings.Text("settings.save_directory"), scale, theme);
+    FieldLabel(ui, strings.Text("settings.save_directory"), theme);
     PathField(ui, strings, theme, scale, "settings-save-directory",
               SettingsPathField::SaveDataDirectory, config.saveDataDirectory, state);
-    ui.Text(strings.Text("settings.path_hint"), 12.0F * textScale, textScale,
-            animation::WithOpacity(theme.mutedText, 0.8F));
+    ui.Text(strings.Text("settings.path_hint"), TextRole::Caption, theme.text);
 
     // Appearance.
     SectionHeader(ui, strings.Text("settings.section_appearance"), scale, theme);
-    FieldLabel(ui, strings.Text("settings.theme"), scale, theme);
+    FieldLabel(ui, strings.Text("settings.theme"), theme);
     struct ThemeOption
     {
         const char* key;
@@ -189,7 +224,7 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         GBA_LOG_INFO("UI color theme changed to %s", option.id);
     }
 
-    FieldLabel(ui, strings.Text("settings.animations"), scale, theme);
+    FieldLabel(ui, strings.Text("settings.animations"), theme);
     const std::array<std::string_view, 2> onOff{strings.Text("settings.option_on"),
                                                 strings.Text("settings.option_off")};
     std::size_t animationChoice = config.animations ? 0U : 1U;
@@ -200,7 +235,7 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                           { updated.animations = animationChoice == 0U; });
     }
 
-    FieldLabel(ui, strings.Text("settings.locale"), scale, theme);
+    FieldLabel(ui, strings.Text("settings.locale"), theme);
     constexpr std::array<std::pair<const char*, const char*>, 2> locales{
         {{"settings.locale_en", "en"}, {"settings.locale_es", "es"}}};
     std::array<std::string_view, locales.size()> localeLabels{};
@@ -228,9 +263,48 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         }
     }
 
+    // Controls.
+    SectionHeader(ui, strings.Text("settings.section_controls"), scale, theme);
+    {
+        constexpr std::array<GbaButton, gbaButtonCount> order{
+            GbaButton::Up, GbaButton::Down, GbaButton::Left, GbaButton::Right, GbaButton::A,
+            GbaButton::B,  GbaButton::L,    GbaButton::R,    GbaButton::Start, GbaButton::Select};
+        const float gap = theme.componentSpacing * 0.5F;
+        const float available = ui.ContainerRect().width;
+        const std::size_t columns = available >= 560.0F * scale ? 2U : 1U;
+        const float rowWidth =
+            (available - static_cast<float>(columns - 1U) * gap) / static_cast<float>(columns);
+        for (std::size_t first = 0; first < order.size(); first += columns)
+        {
+            ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
+                                  {0, 0, 0, 0}, 0.0F);
+            for (std::size_t index = first; index < std::min(order.size(), first + columns);
+                 ++index)
+            {
+                ControlRow(ui, strings, theme, scale, config.controls, order[index], rowWidth,
+                           state);
+            }
+            ui.EndContainer();
+        }
+        ui.Text(strings.Text("settings.controls_hint"), TextRole::Caption, theme.text);
+        const auto resetLabel = strings.Text("settings.reset_controls");
+        ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
+                              {0, 0, 0, 0}, 0.0F);
+        if (ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
+                          theme.controlHeight, 0.0F, theme.card, theme.text) &&
+            config.controls != KeyBindings{})
+        {
+            state.rebinding.reset();
+            ApplyConfigChange(config, configPath, "controls",
+                              [](AppConfig& updated) { updated.controls = KeyBindings{}; });
+            GBA_LOG_INFO("Controls reset to defaults");
+        }
+        ui.EndContainer();
+    }
+
     // Display.
     SectionHeader(ui, strings.Text("settings.section_display"), scale, theme);
-    FieldLabel(ui, strings.Text("settings.vsync"), scale, theme);
+    FieldLabel(ui, strings.Text("settings.vsync"), theme);
     std::size_t verticalSyncChoice = config.verticalSync ? 0U : 1U;
     if (components::RadioGroup(ui, onOff, verticalSyncChoice, theme))
     {
@@ -239,80 +313,19 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                           { updated.verticalSync = verticalSyncChoice == 0U; });
         GBA_LOG_INFO("Vertical sync changed to %s", config.verticalSync ? "on" : "off");
     }
-
-    // Layout tokens.
-    SectionHeader(ui, strings.Text("settings.layout"), scale, theme);
-    struct LayoutOption
-    {
-        const char* label;
-        float UITheme::* value;
-        float step;
-        float maximum;
-    };
-    constexpr std::array<LayoutOption, 10U> layoutOptions{{
-        {"settings.component_scale", &UITheme::componentScale, 0.1F, 3.0F},
-        {"settings.text_scale", &UITheme::textScale, 0.1F, 3.0F},
-        {"settings.component_spacing", &UITheme::componentSpacing, 1.0F, 64.0F},
-        {"settings.component_padding", &UITheme::componentPadding, 1.0F, 64.0F},
-        {"settings.margin", &UITheme::margin, 1.0F, 64.0F},
-        {"settings.radius", &UITheme::radius, 1.0F, 64.0F},
-        {"settings.border_width", &UITheme::borderWidth, 0.25F, 8.0F},
-        {"settings.button_height", &UITheme::controlHeight, 1.0F, 120.0F},
-        {"settings.button_radius", &UITheme::buttonRadius, 1.0F, 64.0F},
-        {"settings.hover_brightness", &UITheme::hoverBrightness, 0.01F, 1.0F},
-    }};
-    for (const auto& option : layoutOptions)
-    {
-        const float value = config.uiTheme.*(option.value);
-        std::array<char, 32U> formattedValue{};
-        const auto formatted =
-            std::to_chars(formattedValue.data(), formattedValue.data() + formattedValue.size(),
-                          value, std::chars_format::fixed, 2);
-        ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight,
-                              theme.componentSpacing * 0.25F, 0.0F, {0, 0, 0, 0}, 0.0F);
-        const Rect row = ui.ContainerRect();
-        const float buttonWidth = theme.controlHeight;
-        const Rect label = ui.Reserve(
-            std::max(0.0F, row.width - 2.0F * buttonWidth - theme.componentSpacing * 0.5F),
-            theme.controlHeight);
-        renderer.DrawRoundedQuad(label.x, label.y, label.width, label.height,
-                                 theme.buttonRadius * theme.componentScale, theme.card);
-        const float labelScale = 1.4F * theme.textScale;
-        const float labelY = label.y + (label.height - 7.0F * labelScale) * 0.5F;
-        renderer.DrawText(label.x + 14.0F * scale, labelY, labelScale, strings.Text(option.label),
-                          theme.text);
-        const std::string_view valueText(
-            formattedValue.data(), static_cast<std::size_t>(formatted.ptr - formattedValue.data()));
-        renderer.DrawText(label.x + label.width - 14.0F * scale -
-                              Renderer2D::MeasureText(valueText, labelScale),
-                          labelY, labelScale, valueText, theme.accent);
-        const bool decrease =
-            ui.FlexButton("-", buttonWidth, theme.controlHeight, 0.0F, theme.card, theme.text);
-        const bool increase =
-            ui.FlexButton("+", buttonWidth, theme.controlHeight, 0.0F, theme.card, theme.text);
-        ui.EndContainer();
-        if (decrease || increase)
-        {
-            const float delta = decrease ? -option.step : option.step;
-            ApplyConfigChange(config, configPath, option.label,
-                              [&option, value, delta](AppConfig& updated)
-                              {
-                                  updated.uiTheme.*(option.value) =
-                                      std::clamp(value + delta, 0.0F, option.maximum);
-                              });
-        }
-    }
     ui.EndContainer();
     state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
 
     const Rect footer = ui.Reserve(ui.ContainerRect().width, footerHeight);
     const memory::String version =
         memory::String(strings.Text("app.version")) + " " + memory::String(appVersion);
-    const float versionWidth = Renderer2D::MeasureText(version, textScale);
-    renderer.DrawText(footer.x, footer.y, textScale, strings.Text("settings.session_note"),
-                      theme.mutedText);
-    renderer.DrawText(footer.x + footer.width - versionWidth, footer.y, textScale, version,
-                      theme.mutedText);
+    const float versionWidth = type.Width(version, TextRole::Caption);
+    type.DrawCentered(renderer, footer.x, footer.y, footer.height,
+                      type.Fit(strings.Text("settings.session_note"), TextRole::Caption,
+                               std::max(0.0F, footer.width - versionWidth - 20.0F * scale)),
+                      TextRole::Caption, theme.text);
+    type.DrawCentered(renderer, footer.x + footer.width - versionWidth, footer.y, footer.height,
+                      version, TextRole::Caption, theme.text);
     return action;
 }
 } // namespace gba::pages

@@ -7,13 +7,15 @@ vsync = on
 animations = on
 color_theme = light
 
-component_scale = 1.0
-text_scale = 1.0
-component_spacing = 16
-component_padding = 20
-margin = 24
-radius = 16
-border_width = 1
-button_height = 40
-button_radius = 20
-hover_brightness = 0.05
+# Game controls. Each value is a key name such as Z, Enter, Space, Up, F1, Numpad0, or Slash.
+# A key can press one button; Escape is reserved for the pause menu.
+key_a = Z
+key_b = X
+key_l = A
+key_r = S
+key_start = Enter
+key_select = Backspace
+key_up = Up
+key_down = Down
+key_left = Left
+key_right = Right

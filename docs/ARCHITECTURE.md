@@ -7,13 +7,14 @@
 | Path | Responsibility |
 | --- | --- |
 | `src/PlatformEntry.cpp`, `src/Main.cpp` | Platform entry point, startup, and configuration loading. |
-| `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, and the playing screen. |
+| `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, and the playing screen: top bar, controls panel, and pause menu. |
+| `src/KeyCode.*`, `src/KeyBindings.*` | Platform-neutral key codes with config names, and the mapping from keys to GBA buttons. |
 | `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, and cartridge saves. |
 | `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
 | `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
 | `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
-| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, and `TitleBar`. |
-| `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Animation`, `TextEdit`, and `Color`. |
+| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, and `TitleBar`. |
+| `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `Animation`, `TextEdit`, and `Color`. |
 | `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. |
 | `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
 | `src/Config.*`, `src/Localization.*` | Configuration and translated strings. |
@@ -24,7 +25,7 @@
 `Renderer2D` queues indexed quads in batches. It flushes a batch when it reaches the batch or texture limit, when the caller explicitly marks a state boundary, and at frame end.
 
 - **Shapes:** rounded rectangles, outlines, soft shadows, gradients, and lines are drawn as signed-distance fields in the fragment shader.
-- **Text:** text comes from a bitmap glyph atlas generated from built-in 5x7 glyphs. It is sampled with nearest-neighbor filtering and drawn at whole-pixel positions so it stays sharp.
+- **Text:** text comes from a bitmap glyph atlas generated from built-in 5x7 glyphs. It is sampled with nearest-neighbor filtering and drawn at whole-pixel positions so it stays sharp. Bold text draws each glyph a second time, shifted right by about 0.4 of a glyph pixel.
 - **Opacity:** a global opacity setting lets pages and menus fade.
 
 `UI` is an immediate-mode flex layout:
@@ -32,9 +33,18 @@
 - **Layout:** pages open row and column containers, place widgets at the layout cursor, and get back interaction results.
 - **Widgets:** buttons, radio buttons, dropdowns, images, text, scroll areas, and single-line text inputs.
 - **Text input:** fields are backed by the UTF-8 aware `TextEdit` model. The caller owns focus and routes key and text events to the focused field.
+- **Typography:** every piece of text uses one of six roles: `Heading1`, `Heading2`, `Title`, `Body`, `Label`, or `Caption`. Each role sets a size, weight, and opacity. `Typography` turns a role and the current UI scale into a whole-pixel glyph scale and measures, shortens, and draws text. `UI::Text` takes a role and sizes itself to its wrapped lines.
 - **Animation:** `AnimationStore` smooths per-widget values between frames, keyed by `UI::WidgetId`. Values not requested for a few frames are forgotten. All animation snaps to its target when animations are disabled.
 
 Add new shared visuals as focused component modules so screens share sizing and theme behavior.
+
+Layout comes from the theme rather than from the config file. `SetColorTheme` resets spacing, padding, radius, outline width, and hover brightness, then applies the theme's own values. The app scales the result with the window size each frame.
+
+## Input and the playing screen
+
+Each window backend turns native key codes into `KeyCode` values. On the playing screen, `Escape` toggles the pause menu, and other keys go through `KeyBindings`, which maps each key to at most one GBA button in KEYINPUT bit order. Settings rebinds a button by waiting for the next key press. If another button already uses that key, the two buttons swap keys. `Escape` cancels a rebind and cannot be bound.
+
+While paused, emulation stops and the frame deadline resets, so the game does not run to catch up when it resumes. The controls panel highlights each key cap while its button is held. The top bar shows the measured emulation rate over each second.
 
 ## Game library
 

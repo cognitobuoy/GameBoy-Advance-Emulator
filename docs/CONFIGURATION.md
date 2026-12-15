@@ -32,8 +32,8 @@ cp config/matrix.conf "$HOME/.config/GameBoy Advance Emulator/config.conf"
 
 - Plain text, one `key = value` per line.
 - Blank lines and lines beginning with `#` or `;` are comments.
-- Numeric values must be finite and nonnegative.
-- Unknown keys, unsupported themes, and malformed values are errors.
+- Unknown keys, unsupported themes, unknown key names, and malformed values are errors.
+- Layout keys from older versions (`component_scale`, `text_scale`, `component_spacing`, `component_padding`, `margin`, `radius`, `border_width`, `button_height`, `button_radius`, `hover_brightness`) are accepted and ignored, and are dropped the next time Settings saves the file. Layout now comes from the theme and the window size.
 - Omitted keys keep their built-in values.
 
 See [`config/config.conf.example`](../config/config.conf.example) for a complete file.
@@ -46,17 +46,24 @@ See [`config/config.conf.example`](../config/config.conf.example) for a complete
 | `color_theme` | `light`, `catppuccin_mocha`, `matrix`, `nightly`, or `xbox`. The legacy value `material` loads as `light`. |
 | `animations` | `on` or `off`. Off makes every hover, selection, page, and loading transition immediate. |
 | `vsync` | `on` synchronizes frames with the display refresh; `off` allows uncapped rendering. |
-| `component_scale` | Overall component multiplier, combined with window-resize scaling. |
-| `text_scale` | Additional multiplier for UI text. |
-| `component_spacing` | Default gap between components, in UI pixels. |
-| `component_padding` | Inset between component edges and their content. |
-| `margin` | Distance from the window edge to the main panel. |
-| `radius` | Panel and card corner radius. |
-| `border_width` | Card outline thickness. |
-| `button_height`, `button_radius` | Height of buttons, inputs, and dropdowns, plus their corner radius. |
-| `hover_brightness` | Brightness added on hover, clamped to the display range. |
+| `key_a`, `key_b` | Keys for the A and B buttons. Defaults: `Z`, `X`. |
+| `key_l`, `key_r` | Keys for the shoulder buttons. Defaults: `A`, `S`. |
+| `key_start`, `key_select` | Defaults: `Enter`, `Backspace`. |
+| `key_up`, `key_down`, `key_left`, `key_right` | D-pad keys. Defaults: the arrow keys. |
 
-Each theme supplies all surface and text colors; individual color keys such as `canvas` or `panel` are not supported.
+Each theme supplies all surface and text colors plus its spacing, corner radius, and outline width; individual color or size keys such as `canvas` or `radius` are not supported.
+
+### Key names
+
+Key names are not case-sensitive:
+
+- Letters `A` to `Z` and digits `0` to `9`.
+- `F1` to `F12` and `Numpad0` to `Numpad9`.
+- `Space`, `Enter`, `Tab`, `Backspace`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`.
+- `Up`, `Down`, `Left`, `Right`, `Shift`, `Ctrl`, `Alt`.
+- `Minus`, `Equals`, `LeftBracket`, `RightBracket`, `Backslash`, `Semicolon`, `Apostrophe`, `Comma`, `Period`, `Slash`, `Grave`.
+
+`Escape` is reserved for the pause menu and cannot be bound. Each key presses one button; when Settings assigns a key that another button uses, the two buttons swap keys.
 
 Bundled files:
 
@@ -64,7 +71,7 @@ Bundled files:
 - [`catppuccin-mocha.conf`](../config/catppuccin-mocha.conf)
 - [`matrix.conf`](../config/matrix.conf)
 - [`nightly.conf`](../config/nightly.conf)
-- [`xbox.conf`](../config/xbox.conf), which also uses tighter spacing and squarer corners
+- [`xbox.conf`](../config/xbox.conf)
 
 ## Saves and preview images
 

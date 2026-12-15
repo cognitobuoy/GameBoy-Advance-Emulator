@@ -301,22 +301,9 @@ bool UI::NextRect(float width, float height, Insets margin, float& x, float& y)
     return true;
 }
 
-void UI::Text(std::string_view value, float height, float scale, Color color, Insets margin)
+void UI::WrapText(std::string_view value, std::size_t columns)
 {
-    if (stack_.empty())
-    {
-        return;
-    }
-    float x = 0.0F, y = 0.0F;
-    auto& parent = stack_.back();
-    if (!NextRect(parent.width - margin.left - margin.right, height, margin, x, y))
-    {
-        return;
-    }
-
-    const float maxChars =
-        std::max(1.0F, (parent.width - margin.left - margin.right) / (6.0F * scale));
-    const std::size_t columns = static_cast<std::size_t>(maxChars);
+    columns = std::max<std::size_t>(1U, columns);
     textLines_.clear();
     std::size_t paragraphStart = 0;
     while (paragraphStart <= value.size())
@@ -380,19 +367,36 @@ void UI::Text(std::string_view value, float height, float scale, Color color, In
             textLines_.emplace_back();
         }
     }
+}
 
-    const float lineHeight = 8.0F * scale;
-    const std::size_t maxLines = static_cast<std::size_t>(
-        std::max(0.0F, (height - margin.top - margin.bottom) / lineHeight));
-    std::size_t lineIndex = 0;
+float UI::TextBlockHeight(std::string_view value, TextRole role, float width)
+{
+    const Typography type = Type();
+    WrapText(value, type.Columns(width, role));
+    const auto lines = static_cast<float>(std::max<std::size_t>(1U, textLines_.size()));
+    return (lines - 1.0F) * type.LineHeight(role) + type.Height(role);
+}
+
+void UI::Text(std::string_view value, TextRole role, Color color, Insets margin)
+{
+    if (stack_.empty())
+    {
+        return;
+    }
+    const float width = std::max(0.0F, stack_.back().width - margin.left - margin.right);
+    const float height = TextBlockHeight(value, role, width);
+    float x = 0.0F, y = 0.0F;
+    if (!NextRect(width, height, margin, x, y))
+    {
+        return;
+    }
+    const Typography type = Type();
+    const float lineHeight = type.LineHeight(role);
+    float lineY = y;
     for (const auto line : textLines_)
     {
-        if (lineIndex >= maxLines)
-        {
-            break;
-        }
-        renderer_.DrawText(x, y + static_cast<float>(lineIndex) * lineHeight, scale, line, color);
-        ++lineIndex;
+        type.Draw(renderer_, x, lineY, line, role, color);
+        lineY += lineHeight;
     }
 }
 
@@ -407,10 +411,11 @@ bool UI::Button(std::string_view value, float width, float height, Color color, 
     const bool hovered = Hovered({x, y, width, height});
     renderer_.DrawRoundedQuad(x, y, width, height, theme_.buttonRadius * theme_.componentScale,
                               AnimatedFill(WidgetId(value), color, hovered));
-    const float textWidth = static_cast<float>(value.size()) * 6.0F * 1.4F * theme_.textScale;
-    renderer_.DrawText(x + std::max(7.0F * theme_.componentScale, (width - textWidth) * 0.5F),
-                       y + (height - 10.0F * theme_.textScale) * 0.5F, 1.4F * theme_.textScale,
-                       value, textColor);
+    const Typography type = Type();
+    const float textWidth = type.Width(value, TextRole::Label);
+    type.DrawCentered(renderer_,
+                      x + std::max(7.0F * theme_.componentScale, (width - textWidth) * 0.5F), y,
+                      height, value, TextRole::Label, textColor);
     return hovered && mouseClicked_;
 }
 
@@ -440,14 +445,14 @@ bool UI::FlexButtonImpl(std::string_view value, float basis, float height, float
     renderer_.DrawRoundedQuad(x, y, width, resolvedHeight,
                               theme_.buttonRadius * theme_.componentScale,
                               AnimatedFill(WidgetId(value), color, hovered));
-    const float textWidth = static_cast<float>(value.size()) * 6.0F * 1.4F * theme_.textScale;
+    const Typography type = Type();
+    const float textWidth = type.Width(value, TextRole::Label);
     const float chevronSize =
         showChevron ? std::min(resolvedHeight * 0.48F, 16.0F * theme_.componentScale) : 0.0F;
     const float chevronPadding = showChevron ? 10.0F * theme_.componentScale : 0.0F;
     const float textAreaWidth = std::max(0.0F, width - chevronSize - chevronPadding);
-    renderer_.DrawText(x + std::max(7.0F, (textAreaWidth - textWidth) * 0.5F),
-                       y + (resolvedHeight - 10.0F * theme_.textScale) * 0.5F,
-                       1.4F * theme_.textScale, value, textColor);
+    type.DrawCentered(renderer_, x + std::max(7.0F, (textAreaWidth - textWidth) * 0.5F), y,
+                      resolvedHeight, value, TextRole::Label, textColor);
     if (showChevron)
     {
         const float iconX = x + width - chevronPadding - chevronSize;
@@ -596,12 +601,12 @@ bool UI::RadioButton(std::string_view label, bool selected, float basis, float h
         renderer_.DrawRoundedQuad(circleX + (size - dot) * 0.5F, circleY + (size - dot) * 0.5F, dot,
                                   dot, dot * 0.5F, theme_.accent);
     }
-    const float textScale = 1.4F * theme_.textScale;
+    const Typography type = Type();
     const float textX = circleX + size + padding;
-    const float maxCharacters = std::max(0.0F, (x + width - padding - textX) / (6.0F * textScale));
-    const auto visible = label.substr(0, static_cast<std::size_t>(maxCharacters));
-    renderer_.DrawText(textX, y + (resolvedHeight - 7.0F * textScale) * 0.5F, textScale, visible,
-                       animation::Lerp(theme_.mutedText, theme_.text, std::max(selection, hover)));
+    const auto visible =
+        type.Fit(label, TextRole::Body, std::max(0.0F, x + width - padding - textX));
+    type.DrawCentered(renderer_, textX, y, resolvedHeight, visible, TextRole::Body,
+                      animation::Lerp(theme_.mutedText, theme_.text, std::max(selection, hover)));
     return hovered && mouseClicked_;
 }
 
@@ -643,10 +648,11 @@ TextInputEvent UI::TextInput(std::string_view idLabel, TextEdit& edit, std::stri
         }
         display.push_back(byte < 0x80U ? character : '?');
     }
-    const float textScale = 1.4F * theme_.textScale;
+    const Typography type = Type();
+    const float textScale = type.GlyphScale(TextRole::Body);
     const float advance = 6.0F * textScale;
     const float padding = 12.0F * scale;
-    const float textY = y + (resolvedHeight - 7.0F * textScale) * 0.5F;
+    const float textY = y + (resolvedHeight - type.Height(TextRole::Body)) * 0.5F;
     const float textWidth = std::max(0.0F, width - 2.0F * padding);
     const auto visibleColumns = static_cast<std::size_t>(std::max(1.0F, textWidth / advance));
     const std::size_t cursorColumn = edit.CursorColumn();
@@ -667,14 +673,15 @@ TextInputEvent UI::TextInput(std::string_view idLabel, TextEdit& edit, std::stri
     if (display.empty())
     {
         const auto shownPlaceholder = placeholder.substr(0, visibleColumns);
-        renderer_.DrawText(x + padding, textY, textScale, shownPlaceholder,
-                           animation::WithOpacity(theme_.mutedText, 1.0F - 0.35F * focus));
+        // Same size as typed text so the field does not change size when typing starts.
+        type.Draw(renderer_, x + padding, textY, shownPlaceholder, TextRole::Body,
+                  animation::WithOpacity(theme_.text, 0.55F - 0.2F * focus));
     }
     else
     {
-        renderer_.DrawText(x + padding, textY, textScale,
-                           std::string_view(display).substr(firstColumn, visibleColumns),
-                           theme_.text);
+        type.Draw(renderer_, x + padding, textY,
+                  std::string_view(display).substr(firstColumn, visibleColumns), TextRole::Body,
+                  theme_.text);
     }
     if (focused)
     {
@@ -686,7 +693,7 @@ TextInputEvent UI::TextInput(std::string_view idLabel, TextEdit& edit, std::stri
             phase < 0.5F ? 1.0F : std::max(0.0F, 1.0F - (phase - 0.5F) * 6.0F);
         const float caretX =
             x + padding + static_cast<float>(cursorColumn - firstColumn) * advance - textScale;
-        const float caretHeight = 11.0F * textScale;
+        const float caretHeight = 10.0F * textScale;
         renderer_.DrawQuad(caretX, y + (resolvedHeight - caretHeight) * 0.5F,
                            std::max(1.0F, 1.5F * scale), caretHeight,
                            animation::WithOpacity(theme_.accent, caretOpacity * focus));

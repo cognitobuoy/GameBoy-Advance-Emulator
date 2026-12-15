@@ -103,7 +103,7 @@ The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msv
 
 The tests do not create an OpenGL context. They cover:
 
-- **Configuration:** config parsing, path resolution, and the bundled themes.
+- **Configuration:** config parsing, path resolution, the bundled themes, control bindings, and ignored legacy layout keys.
 - **Emulator core:** synthetic ROM execution for the implemented ARM and Thumb operations, plus:
   - processor-mode register banks and IRQ exceptions
   - memory wait-state timing, immediate and timed DMA, BIOS calls, and keypad input
@@ -111,7 +111,7 @@ The tests do not create an OpenGL context. They cover:
   - save media
   - scanline effects, text backgrounds, bitmap modes, and basic objects
 - **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
-- **UI state:** animation helpers, text editing, and the Xbox theme.
+- **UI state:** animation helpers, text editing, text roles, theme shapes, key names, and key binding.
 - **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
 
 ## Demos

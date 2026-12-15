@@ -699,9 +699,19 @@ float Renderer2D::Opacity() const
     return opacity_;
 }
 
-float Renderer2D::MeasureText(std::string_view text, float scale)
+float Renderer2D::MeasureText(std::string_view text, float scale, FontWeight weight)
 {
-    return text.empty() ? 0.0F : (static_cast<float>(text.size()) * 6.0F - 1.0F) * scale;
+    if (text.empty())
+    {
+        return 0.0F;
+    }
+    const float width = (static_cast<float>(text.size()) * 6.0F - 1.0F) * scale;
+    return weight == FontWeight::Bold ? width + BoldOffset(scale) : width;
+}
+
+float Renderer2D::BoldOffset(float scale)
+{
+    return std::max(1.0F, std::round(scale * 0.4F));
 }
 
 void Renderer2D::AppendQuad(float x, float y, float width, float height, Color color)
@@ -829,8 +839,10 @@ void Renderer2D::DrawTriangle(float ax, float ay, float bx, float by, float cx, 
     Triangle(ax, ay, bx, by, cx, cy, color);
 }
 
-void Renderer2D::DrawText(float x, float y, float scale, std::string_view text, Color color)
+void Renderer2D::DrawText(float x, float y, float scale, std::string_view text, Color color,
+                          FontWeight weight)
 {
+    const float boldOffset = weight == FontWeight::Bold ? BoldOffset(scale) : 0.0F;
     // Whole-pixel origins keep the bitmap glyphs crisp under nearest-neighbour sampling.
     x = std::round(x);
     y = std::round(y);
@@ -862,9 +874,17 @@ void Renderer2D::DrawText(float x, float y, float scale, std::string_view text, 
             static_cast<float>((glyphIndex % columns) * static_cast<int>(cellWidth));
         const float cellY =
             static_cast<float>((glyphIndex / columns) * static_cast<int>(cellHeight));
-        AppendTexturedQuad(cursor, y, 5.0F * scale, 7.0F * scale, color, fontAtlas_,
-                           (cellX + 1.0F) / atlasWidth, cellY / atlasHeight,
-                           (cellX + 6.0F) / atlasWidth, (cellY + 7.0F) / atlasHeight);
+        const float u0 = (cellX + 1.0F) / atlasWidth;
+        const float v0 = cellY / atlasHeight;
+        const float u1 = (cellX + 6.0F) / atlasWidth;
+        const float v1 = (cellY + 7.0F) / atlasHeight;
+        AppendTexturedQuad(cursor, y, 5.0F * scale, 7.0F * scale, color, fontAtlas_, u0, v0, u1,
+                           v1);
+        if (boldOffset > 0.0F)
+        {
+            AppendTexturedQuad(cursor + boldOffset, y, 5.0F * scale, 7.0F * scale, color,
+                               fontAtlas_, u0, v0, u1, v1);
+        }
         cursor += 6.0F * scale;
     }
 }

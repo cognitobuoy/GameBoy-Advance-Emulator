@@ -1,5 +1,6 @@
 #pragma once
 
+#include "KeyCode.hpp"
 #include "MemoryArena.hpp"
 
 #include <cstdint>
@@ -8,27 +9,6 @@
 
 namespace gba
 {
-enum class KeyCode
-{
-    Escape,
-    S,
-    F1,
-    Down,
-    Right,
-    Up,
-    Left,
-    Enter,
-    A,
-    X,
-    Z,
-    Backspace,
-    R,
-    Delete,
-    Home,
-    End,
-    Tab,
-    Other
-};
 enum class KeyAction
 {
     Press,

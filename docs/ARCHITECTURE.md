@@ -1,0 +1,116 @@
+# Architecture
+
+[Back to README](../README.md) · [Building](BUILDING.md) · [Configuration](CONFIGURATION.md)
+
+## Source layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/PlatformEntry.cpp`, `src/Main.cpp` | Platform entry point, startup, and configuration loading. |
+| `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, and the playing screen: top bar, controls panel, and pause menu. |
+| `src/KeyCode.*`, `src/KeyBindings.*` | Platform-neutral key codes with config names, and the mapping from keys to GBA buttons. |
+| `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, and cartridge saves. |
+| `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
+| `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
+| `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
+| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `AppIconCache`, and `TitleBar`. |
+| `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `AppIcon`, `Animation`, `TextEdit`, and `Color`. |
+| `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. |
+| `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
+| `src/Config.*`, `src/Localization.*` | Configuration and translated strings. |
+| `src/MemoryArena.*` | The project allocator used by every container and executable. |
+
+## UI toolkit
+
+`Renderer2D` queues indexed quads in batches. It flushes a batch when it reaches the batch or texture limit, when the caller explicitly marks a state boundary, and at frame end.
+
+- **Shapes:** rounded rectangles, outlines, soft shadows, gradients, and lines are drawn as signed-distance fields in the fragment shader.
+- **Text:** text comes from a bitmap glyph atlas generated from built-in 5x7 glyphs. It is sampled with nearest-neighbor filtering and drawn at whole-pixel positions so it stays sharp. Bold text draws each glyph a second time, shifted right by about 0.4 of a glyph pixel.
+- **Opacity:** a global opacity setting lets pages and menus fade.
+
+`UI` is an immediate-mode flex layout:
+
+- **Layout:** pages open row and column containers, place widgets at the layout cursor, and get back interaction results.
+- **Widgets:** buttons, radio buttons, dropdowns, images, text, scroll areas, and single-line text inputs.
+- **Text input:** fields are backed by the UTF-8 aware `TextEdit` model. The caller owns focus and routes key and text events to the focused field.
+- **Typography:** every piece of text uses one of six roles: `Heading1`, `Heading2`, `Title`, `Body`, `Label`, or `Caption`. Each role sets a size, weight, and opacity. `Typography` turns a role and the current UI scale into a whole-pixel glyph scale and measures, shortens, and draws text. `UI::Text` takes a role and sizes itself to its wrapped lines.
+- **Animation:** `AnimationStore` smooths per-widget values between frames, keyed by `UI::WidgetId`. Values not requested for a few frames are forgotten. All animation snaps to its target when animations are disabled.
+
+Add new shared visuals as focused component modules so screens share sizing and theme behavior.
+
+Every theme shares one layout, which comes from `defaultUITheme` rather than from the config file. `SetColorTheme` resets spacing, padding, margin, corner radius, outline width, and control height to those defaults and then applies the theme's colors, so switching themes never moves or resizes anything. Only the hover brightness step varies by theme, because dark surfaces need a stronger one to show. Each frame, `ThemeForDisplay` sizes the result for the display: lengths follow the framebuffer's pixel density (1 on Windows, 2 on a HiDPI GLFW display), and text also follows `UITheme::textScale`, the `font_scale` setting. The window's size plays no part, so text and controls keep their pixel size when the window is resized. Pages respond to the space they get instead: the library grid adds or removes columns, flex rows stretch their buttons, and the spotlight and controls panels appear when there is room. Boxes that hold text, such as page headers, game tiles, theme tiles, and the pause menu, size themselves from `Typography` so large text never overflows them, and `ThemeForDisplay` raises `controlHeight` just enough to fit a label.
+
+Scroll areas reserve a gutter on the right: the scroll bar track, its inset from the edge, and `UITheme::scrollBarGap` of space between it and the content. `UI::ScrollBarGutter()` reports that width, for pages such as the library grid that size their content before opening the scroll area.
+
+### App icon
+
+`AppIcon` draws the handheld-console icon into RGBA pixels with 4 x 4 supersampling. `AppIconColorsFor` takes its colors from the theme: the body uses the text color, and the screen, hills, and buttons use the accent colors. Below 28 pixels the fine details (speaker grille, power light, sun, Start and Select) are left out. Because the renderer samples images without smoothing, `components::AppIconCache` makes a texture at each exact size drawn, for the title bar badge and the empty library, and rebuilds them when the theme's colors change. `EmulatorApp` also passes several sizes to `Window::SetIcon` on each theme change; Win32 builds alpha icons for `WM_SETICON`, and GLFW calls `glfwSetWindowIcon`. The `assets/app_icon.*` files hold the same design in fixed colors, for the executable file and the desktop launcher, which cannot change at runtime.
+
+## Input and the playing screen
+
+Each window backend turns native key codes into `KeyCode` values. On the playing screen, `Escape` toggles the pause menu, and other keys go through `KeyBindings`, which maps each key to at most one GBA button in KEYINPUT bit order. Settings rebinds a button by waiting for the next key press. If another button already uses that key, the two buttons swap keys. `Escape` cancels a rebind and cannot be bound.
+
+While paused, emulation stops and the frame deadline resets, so the game does not run to catch up when it resumes. The controls panel highlights each key cap while its button is held. The top bar shows the measured emulation rate over each second.
+
+## Game library
+
+`ScanRomDirectory` reads each ROM's header (title, game code, maker code, revision, and checksum), its size and modification time, and whether a save exists. `MakeDisplayName` builds the name shown in the library: it removes bracketed tags from the file name, turns underscores into spaces, and falls back to the file stem.
+
+`ThumbnailLoader` captures preview images on one to three worker threads, starting with the games currently on screen. For each ROM, a worker:
+
+1. runs it headlessly for 900 frames with `SaveMode::Discard`, so no save file is created;
+2. taps Start and A from frame 240 to get past the title screens;
+3. scores sampled frames by color variety and contrast, penalizing frames that are mostly one color;
+4. writes the best frame to the cache with a write-then-rename, so a cache file is never left half-written.
+
+The app pauses the workers while a game is playing and uploads finished images as textures on the main thread.
+
+## Emulator core
+
+The in-progress native core implements:
+
+- **CPU:** ARM and Thumb instruction subsets, with every ARM7TDMI processor mode and register bank.
+- **Memory and input:** the common GBA memory regions and keypad input.
+- **Video:** bitmap modes 3–5, mode 0 text backgrounds, mode 1/2 affine backgrounds, and objects.
+- **BIOS:** selected BIOS services.
+- **DMA:** immediate, HBlank, VBlank, and Direct Sound transfers.
+- **Sound and saves:** the sound unit, plus cartridge SRAM, Flash, and EEPROM saves.
+
+### Timing and video
+
+- **Cycle costs:** execution is cycle-counted. Each instruction costs its opcode fetch, data accesses, and internal cycles, using the GBA memory wait states (including the cartridge `WAITCNT` setting).
+- **DMA:** DMA stalls the CPU.
+- **Scanlines:** a frame ends when the display enters VBlank. Each scanline is drawn at its HBlank, so register, palette, and OAM changes made by HBlank interrupts or DMA affect later lines.
+- **Pacing:** the app paces emulated frames against a 59.73 Hz deadline, independent of the display refresh rate.
+
+### Interrupts and BIOS
+
+- **IRQ handling:** hardware interrupts are taken as real IRQ exceptions. No BIOS file is needed: a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`.
+- **Halt and IntrWait:** both stop the CPU until an interrupt. IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware.
+- **BIOS calls:** these are emulated in C++ with estimated cycle costs.
+
+### Sound
+
+The sound unit follows GBATEK:
+
+- **Channels:** the two square channels (with sweep on channel 1), the banked wave channel, and the noise channel's shift register all run with length counters and envelopes from a 512 Hz frame sequencer.
+- **Direct Sound:** each FIFO plays one byte per overflow of its selected timer and requests sound DMA when half empty.
+- **Mixing:** the mix uses `SOUNDCNT_L`/`SOUNDCNT_H` volumes and `SOUNDBIAS`, producing 44.1 kHz stereo in step with emulated time.
+
+### Saves
+
+- **Detection and loading:** the emulator recognizes ROM save markers for SRAM, 64/128 KiB Flash, and EEPROM. Existing save files load at launch.
+- **When saves are written:** changed data is written once the game has stopped changing it for half a second, or after at most five seconds of continuous changes. It is also written when the emulator closes or returns to the library.
+- **Safe writes:** each write goes to a temporary file that then replaces the save.
+- **Bus details:** SRAM and Flash sit on an 8-bit bus, so 16- and 32-bit reads repeat the addressed byte. Cartridges larger than 16 MiB expose EEPROM only at `0x0DFFFF00` and above.
+
+### Known gaps
+
+- the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
+- some BIOS calls, such as HuffUnComp and BgAffineSet
+- windows and mosaic
+- color effects other than semi-transparent objects
+- affine bitmap modes
+- sound edge cases, such as CPU access to the wave channel's sample memory in 64-digit wave mode
+
+Many commercial ROMs will therefore not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).

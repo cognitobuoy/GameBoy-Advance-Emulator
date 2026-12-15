@@ -43,7 +43,10 @@ struct TitleBarResult
     TitleBarAction action{TitleBarAction::None};
 };
 
-[[nodiscard]] TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme, std::string_view title,
-                            GLuint badge, const TitleBarInput& input);
+// The badge's size in pixels, so callers can make a texture of exactly that size.
+[[nodiscard]] float BadgeSize(const UITheme& theme, const TitleBarInput& input);
+[[nodiscard]] TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme,
+                                          std::string_view title, GLuint badge,
+                                          const TitleBarInput& input);
 } // namespace components
 } // namespace gba

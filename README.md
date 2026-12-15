@@ -1,216 +1,94 @@
 # Game Boy Advance Emulator
 
-This project is a desktop OpenGL Game Boy Advance library and an early native emulator core. It scans a configurable folder for `.gba` and `.agb` ROMs, reads their internal titles, and runs ROM code using the in-project ARM/Thumb interpreter and GBA memory/video implementation. Startup is in `src/Main.cpp`; `src/EmulatorApp.*` owns the desktop loop, input, and page routing; `src/EmulatorCore.*` implements ROM loading, CPU execution, memory mapping, input, and initial video modes; individual screens live in `src/pages/`; reusable widgets are split into individual modules in `src/Components/`; the layout and 2D renderer live in `src/UI/`; platform-specific window and OpenGL context handling is in `src/Window.*`; application configuration is in `src/Config.*`, and translated strings are in `locales/` and `src/Localization.*`.
+A desktop Game Boy Advance emulator built around your game collection. Point it at a folder of `.gba` and `.agb` files and it builds a library you can browse. Each game gets a cleaned-up name, its cartridge details, and a preview image, captured by briefly running the game in the background. Pick a game and play it in the same window, with sound and cartridge saves.
 
-## Build and run
+![Game library in the Xbox theme](docs/screenshots/xbox.png)
 
-Requirements: CMake 3.24+, a C compiler, a C++20 compiler, OpenGL development libraries, and a graphics driver that supports OpenGL 4.6 core. The Clang presets use Ninja. Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub. Windows builds use native Win32 windowing and WGL and do not use GLFW. From the repository root:
+## Features
 
-```sh
-cmake --preset dev-clang
-cmake --build --preset dev-clang
-build/dev-clang/bin/GameBoyAdvanceEmulator
-build/dev-clang/bin/UIDemo
-build/dev-clang/bin/Renderer2DDemo
-```
+- **Previews from the games themselves.** Games appear as a grid of tiles showing screenshots captured from each game. Capture runs on background threads, so you can use the library straight away. The images are cached, so later launches are instant.
+- **Readable names and cartridge details.** Names come from the filename with tags such as `(USA)` or `[!]` removed. The spotlight panel shows the game code, region, size, publisher code, revision, and whether you already have a save.
+- **Search and sort.** Press <kbd>/</kbd> and type to filter by name, internal title, or game code. Sort by name, file size, or most recently modified.
+- **Keyboard first.** Arrow keys move through the grid, <kbd>Enter</kbd> plays, and the selection stays in view as you scroll.
+- **Your keys, your way.** Rebind every GBA button from Settings: click a button and press a key.
+- **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, restart, or quit.
+- **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, each with its own colors over the same layout, switchable instantly from Settings. The app icon in the title bar and taskbar changes color to match.
+- **Adjustable text size.** Pick 75% to 200% in Settings. Resizing the window shows more games rather than bigger text.
+- **Smooth, optional animations.** Hover, selection, page transitions, and loading shimmer. You can turn them all off.
+- **Saves that survive crashes.** SRAM, Flash, and EEPROM saves go to a separate folder shortly after the game changes them. Each save is written to a new file first and then swapped in, so an interrupted write never corrupts a save.
+- **English and Spanish.** Switch the language from Settings.
+- **Windows and Linux.** Native Win32 on Windows and GLFW on Linux, both with a themed title bar.
 
-On Windows, install Visual Studio 2026 with the **Desktop development with C++** workload and use the native MSVC preset. The application and both demos are built as Windows GUI executables and use native Win32 windows with WGL OpenGL contexts. CMake uses a Win32 `wWinMain` entry point to convert Windows command-line arguments to UTF-8 before dispatching to each program. Errors are shown in a Windows message box, and diagnostic logs are sent to the debugger:
+## Tour
 
-```powershell
-cmake --preset windows-msvc
-cmake --build --preset windows-msvc
-ctest --preset windows-msvc
+### Find a game
 
-cmake --preset windows-msvc-release
-cmake --build --preset windows-msvc-release
-ctest --preset windows-msvc-release
-```
+Type to search; the spotlight panel follows the selection.
 
-The `GBA_EMULATOR_BUILD_EXAMPLES` option controls whether `UIDemo` and `Renderer2DDemo` are generated; it defaults to `ON`. Set it to `OFF` to skip example targets. The Release preset turns examples off by default; pass `-DGBA_EMULATOR_BUILD_EXAMPLES=ON` when configuring that preset to include them.
+![Searching the library in the Catppuccin Mocha theme](docs/screenshots/catppuccin-mocha.png)
 
-The executables are written under `build/windows-msvc/bin/Debug/` (with `.exe` extensions):
+### Play it
 
-```powershell
-.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe
-.\build\windows-msvc\bin\Debug\UIDemo.exe
-.\build\windows-msvc\bin\Debug\Renderer2DDemo.exe
-```
+The game scales to fill the window. The controls panel shows your keys and highlights each one as you press it; hide it with **Controls** for a larger picture. Press <kbd>Esc</kbd> to pause.
 
-The Release preset builds the optimized application and tests without development diagnostics or sanitizers. Its application executable is under `build/windows-msvc-release/bin/Release/`:
+![A game running in the Nightly Dark theme](docs/screenshots/gameplay.png)
 
-```powershell
-.\build\windows-msvc-release\bin\Release\GameBoyAdvanceEmulator.exe
-```
+### Make it yours
 
-If examples are enabled for that preset, `UIDemo.exe` and `Renderer2DDemo.exe` are also placed in that directory.
+Change folders, theme, text size, animations, language, controls, and vertical sync. Changes apply immediately and are remembered.
 
-The CMake executable targets and filenames are `GameBoyAdvanceEmulator`, `UIDemo`, and `Renderer2DDemo`. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary. Windows adds the `.exe` suffix to each filename.
+![Settings page in the Xbox theme](docs/screenshots/settings.png)
 
-When available, `assets/app_icon.ico` is embedded into each Windows application/demo executable, and GLFW windows use `assets/app_icon.ppm` on non-Windows platforms. On Linux, `cmake --install build/dev-clang --prefix "$HOME/.local"` installs the application, desktop launcher, and `assets/app_icon.png` icon when that PNG exists. Missing platform icon assets disable only the corresponding icon integration.
+### Themes
 
-The default application version is `1.0.0`. Set it while configuring CMake to embed a release version in the app and show it on the Settings page:
-
-```sh
-cmake --preset dev-clang -DGBA_EMULATOR_VERSION=1.2.3
-```
-
-For a GitHub Actions release triggered by a `v1.2.3` tag, pass the tag without its leading `v` when configuring:
-
-```sh
-cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
-  -DGBA_EMULATOR_VERSION="${GITHUB_REF_NAME#v}"
-```
-
-Only numeric CMake versions (`major.minor`, optionally followed by patch and tweak numbers) are accepted.
-
-## Testing
-
-The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. Tests cover configuration parsing, path resolution, bundled themes, synthetic ROM execution for implemented ARM/Thumb CPU operations, processor-mode register banks, IRQ exceptions, memory wait-state timing, memory, immediate and timed DMA, BIOS calls, keypad input, scanline effects, text backgrounds, bitmap modes, and basic objects. The suite also runs three bundled ROM-backed startup and graphics checks. They do not create an OpenGL context. Run the suite with:
-
-```sh
-cmake --preset dev-clang-sanitizers
-cmake --build --preset dev-clang-sanitizers
-ctest --preset dev-clang-sanitizers
-```
-
-With examples enabled, `EmulatorRomDemo` runs a ROM for a chosen number of frames and writes the final image as PPM. It also supports stepping until a requested PC for startup debugging:
-
-```sh
-build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba 120 frame.ppm
-build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba --trace 0800019a 100000
-```
-
-`EmulatorRomTester` boots every `.gba` and `.agb` in a directory, records an initial frame, presses each GBA button, and compares each result against a neutral run at the same frame. It writes `summary.csv`, `buttons.csv`, and per-ROM PPM captures; generated saves go into the output directory instead of the ROM folder:
-
-```powershell
-.\build\dev-clang\bin\EmulatorRomTester.exe "C:\Users\you\Downloads\roms" ".\build\rom-tester-results"
-```
-
-The optional arguments set startup frames and frames held per button (defaults: 60 and 5).
-
-The test executable target is `ProjectTests`, with output name `project-tests` (`project-tests.exe` on Windows). The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets enable tests and register them with CTest; run the matching `ctest --preset` command after building. Use `UIDemo` for interactive verification of the shared UI layout and component APIs.
-
-## Continuous integration
-
-The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on project C++ sources.
-
-Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and scans `rom_directory` from that config. It defaults to `roms` in the current working directory; add legally obtained `.gba` or `.agb` files there and press **R** to refresh the library. The app reads the title from the ROM header and falls back to the filename if the header title is empty. Select a card or press **Enter** to launch. During gameplay, use arrows for the D-pad, **Z/X** for A/B, **A/S** for L/R, **Enter** for Start, **Backspace** for Select, and **Escape** to return to the library.
-
-The in-progress native core implements ARM/Thumb instruction subsets with every ARM7TDMI processor mode and register bank, common GBA memory regions, keypad input, bitmap display modes 3–5, mode 0 text backgrounds, mode 1/2 affine backgrounds, objects, selected BIOS services, immediate, HBlank, VBlank, and Direct Sound DMA, the sound unit, and cartridge SRAM/Flash/EEPROM saves. The sound unit follows GBATEK: the two square channels (with sweep on channel 1), the banked wave channel, and the noise LFSR run with their length counters and envelopes from a 512 Hz frame sequencer; each Direct Sound FIFO plays one byte per overflow of its selected timer and requests sound DMA when half empty; and the mix uses `SOUNDCNT_L`/`SOUNDCNT_H` volumes and `SOUNDBIAS`, producing 44.1 kHz stereo in step with emulated time. Execution is cycle-counted: each instruction costs its opcode fetch, data accesses, and internal cycles using the GBA memory wait states (including the cartridge `WAITCNT` setting), and DMA stalls the CPU. A frame ends when the display enters VBlank. Each scanline is drawn at its HBlank, so register, palette, and OAM changes made by HBlank interrupts or DMA affect later lines. Hardware interrupts are taken as real IRQ exceptions: no BIOS file is needed, because a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`. Halt and IntrWait stop the CPU until an interrupt, and IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware. BIOS calls themselves are emulated in C++ with estimated cycle costs. Windows plays audio through waveOut; Linux uses ALSA when its development package is available. Remaining gaps include the cartridge prefetch buffer (modeled as one cycle per sequential halfword), some BIOS calls such as HuffUnComp and BgAffineSet, windows, mosaic, color effects other than semi-transparent objects, affine bitmap modes, and sound edge cases such as the 64-digit wave mode's CPU bank access, so many commercial ROMs will not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).
-
-Cartridge saves use the ROM basename with a `.sav` extension inside `save_data_directory`. The default is `%LOCALAPPDATA%/GameBoy Advance Emulator/saves` on Windows, `$HOME/Library/Application Support/GameBoy Advance Emulator/saves` on macOS, and `$XDG_DATA_HOME/gameboy-advance-emulator/saves` or `$HOME/.local/share/gameboy-advance-emulator/saves` on Linux. The Settings page lets you edit the ROM and save directories by clicking the path, typing, and pressing Enter. Theme, language, vertical sync, and every configurable layout value are also available there. The emulator recognizes ROM save markers for SRAM, 64/128 KiB Flash, and EEPROM; existing save files load at launch. Changed data is written once the game has stopped changing it for half a second (or after at most five seconds of continuous changes) and when the emulator closes or returns to the library. Each write goes to a temporary file that then replaces the save, so an interrupted write cannot leave a truncated save. SRAM and Flash sit on an 8-bit bus, so 16- and 32-bit reads repeat the addressed byte, and cartridges larger than 16 MiB expose EEPROM only at `0x0DFFFF00` and above.
-
-## Theme screenshots
-
-These client-area screenshots were captured from the running app at a shared size. The library view shows detected ROMs with the application badge as a fallback cover.
-
-### Light
-
-![Light game library theme](docs/screenshots/material.png)
-
-### Catppuccin Mocha
-
-![Catppuccin Mocha game library theme](docs/screenshots/catppuccin-mocha.png)
-
-### Matrix
-
-![Matrix game library theme](docs/screenshots/matrix.png)
-
-### Nightly Dark
-
-![Nightly Dark game library theme](docs/screenshots/nightly.png)
-
-### Settings
-
-![Settings page with vertical sync option](docs/screenshots/settings.png)
-
-## Demo screenshots
-
-The UI demo exercises layout, components, input, and scrolling. The renderer demo focuses on renderer drawing and batching.
-
-### UIDemo
-
-![UIDemo screenshot](docs/screenshots/ui-demo.png)
-
-### Renderer2DDemo
-
-![Renderer2DDemo screenshot](docs/screenshots/renderer2d-demo.png)
-
-## Application configuration
-
-The game library and UI demo accept a config path with `--config path` or `--config=path`. Run from the repository root so relative config paths resolve. Use the executable directory for the preset you built:
-
-```sh
-# Clang presets
-build/dev-clang/bin/GameBoyAdvanceEmulator --config config/matrix.conf
-build/dev-clang-sanitizers/bin/GameBoyAdvanceEmulator --config=config/catppuccin-mocha.conf
-build/dev-clang/bin/UIDemo --config config/config.conf.example
-```
-
-For the Windows MSVC preset, use its Debug output directory and Windows-style paths in PowerShell:
-
-```powershell
-.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe --config .\config\matrix.conf
-.\build\windows-msvc\bin\Debug\UIDemo.exe --config=.\config\catppuccin-mocha.conf
-```
-
-On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/GameBoy Advance Emulator/` (or `$HOME/.config/GameBoy Advance Emulator/`) on non-Windows systems, or `%APPDATA%\GameBoy Advance Emulator\` on Windows. The Settings page saves theme, locale, and vertical sync selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Light, Catppuccin Mocha, Matrix, or Nightly palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
-
-```sh
-mkdir -p "$HOME/.config/GameBoy Advance Emulator"
-cp config/matrix.conf "$HOME/.config/GameBoy Advance Emulator/config.conf"
-```
-
-The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `vsync` accepts `on` or `off` and controls synchronization with the display refresh. `color_theme` accepts `light`, `catppuccin_mocha`, `matrix`, or `nightly`; legacy `material` values load as `light`. Per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed values are errors. Omitted keys keep their built-in values.
-
-| Setting | Purpose |
+| Light | Matrix |
 | --- | --- |
-| `color_theme` | Selects the Light, Catppuccin Mocha, Matrix, or Nightly color palette. |
-| `vsync` | Synchronizes frame presentation with the display refresh when on; off allows uncapped rendering. |
-| `component_scale` | Overall component multiplier, combined with window-resize scaling. |
-| `component_spacing` | Default flex gap between components, in UI pixels. |
-| `component_padding` | Root and component inset between edges and content. |
-| `text_scale` | Additional multiplier for UI text. |
-| `margin` | Distance from the window edge to the root panel. |
-| `radius` | Root and card corner radius. |
-| `border_width` | Game card outline thickness. |
-| `button_height`, `button_radius` | Shared height for buttons and dropdown controls, plus their corner shape. |
-| `hover_brightness` | RGB increase on hover, clamped to the display range. |
+| ![Light theme](docs/screenshots/material.png) | ![Matrix theme](docs/screenshots/matrix.png) |
+| **Nightly Dark** | **Catppuccin Mocha** |
+| ![Nightly Dark theme](docs/screenshots/nightly.png) | ![Catppuccin Mocha theme](docs/screenshots/catppuccin-mocha.png) |
 
-Bundled files: [`config.conf.example`](config/config.conf.example), [`catppuccin-mocha.conf`](config/catppuccin-mocha.conf), and [`matrix.conf`](config/matrix.conf).
+## Getting started
 
-## Localization
+1. Build the app for your platform by following [docs/BUILDING.md](docs/BUILDING.md).
+2. Launch it, open **Settings** (<kbd>S</kbd>), and set **ROM directory** to the folder that holds your legally obtained `.gba` or `.agb` files. The library rescans when you save the path.
+3. Wait a moment while preview images are captured, then pick a game and press <kbd>Enter</kbd>.
 
-Application labels are stored in `locales/<language>.lang`; UI demo labels are stored in `examples/locales/<language>.lang`. Each catalog has English fallback strings (`en.lang`) and an optional translated catalog (`es.lang`). Select a startup language with either option form:
+Settings are saved to your user configuration folder. [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists every option and the bundled theme files.
 
-```sh
-build/dev-clang/bin/GameBoyAdvanceEmulator --locale es
-build/dev-clang-sanitizers/bin/UIDemo --locale=es
-```
+## Controls
 
-For Windows MSVC in PowerShell:
+| In the library | |
+| --- | --- |
+| Arrow keys | Move the selection |
+| <kbd>Enter</kbd> or click the selected tile | Play |
+| <kbd>/</kbd> or <kbd>Tab</kbd> | Search |
+| <kbd>Esc</kbd> | Clear the search, or quit when it is empty |
+| <kbd>R</kbd> | Rescan the ROM folder |
+| <kbd>S</kbd> or <kbd>F1</kbd> | Settings |
 
-```powershell
-.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe --locale es
-.\build\windows-msvc\bin\Debug\UIDemo.exe --locale=es
-```
+| In a game (default keys) | GBA button |
+| --- | --- |
+| Arrow keys | D-pad |
+| <kbd>Z</kbd> / <kbd>X</kbd> | A / B |
+| <kbd>A</kbd> / <kbd>S</kbd> | L / R |
+| <kbd>Enter</kbd> | Start |
+| <kbd>Backspace</kbd> | Select |
+| <kbd>Esc</kbd> | Pause menu: resume, restart, or quit to the library |
 
-The UI demo also lets you switch its color theme and language while it is running.
+Change any game key under **Settings → Controls**. While paused, the arrow keys and <kbd>Enter</kbd> pick a menu item.
 
-An explicit `--locale` overrides the saved locale for that run. Otherwise, the application uses the locale saved in `config.conf`; on first start, it initializes this setting from the two-letter language prefix in `LANG` (unset, `C`, and `POSIX` use English). Catalogs are UTF-8 `key=value` files; `#` and `;` start comments. Keep translated keys aligned with the English catalog in the same directory. Missing translated keys use their English value. The current bitmap font supports basic uppercase ASCII, so Spanish catalog copy avoids accented letters. The application and UI demo load their respective catalogs. The renderer demo uses fixed labels and has no UI or localization dependency.
+## Compatibility
 
-## Controls and demos
+The emulator core is written from scratch and is still in progress. It runs ARM and Thumb code with cycle counting and real interrupts, and needs no BIOS file. It supports:
 
-Click, scroll, and drag the scrollbar in `UIDemo` to exercise the full UI toolkit: root, fixed and flex containers; row/column and flex-grow layout; text wrapping; theme scaling and button states; component widgets; image placement; mouse input; and scroll-area clipping. This is the only demo that accepts `--config` and `--locale`. `Renderer2DDemo` calls only the `Renderer2D` drawing API and focuses on solid/rounded shapes, circles, shader-rendered capsule lines, PPM textures, bitmap-atlas text at multiple scales, deferred batches, explicit flushing, and frame completion. The atlas is generated from the built-in 5x7 glyphs and uses nearest-neighbor filtering to keep scaled text crisp.
+- text and affine backgrounds, bitmap modes, and sprites
+- DMA, timers, and the full sound unit
+- every cartridge save type
 
-The application is structured as `EmulatorApp`, making its input and frame rendering separate from `Main.cpp` startup/configuration. `src/PlatformEntry.cpp` provides the platform entry point, while `src/Window.*` implements Win32/WGL on Windows and GLFW elsewhere behind a shared interface. `src/pages/` contains the library and settings screens. The flex layout and drawing API are in `src/UI/`; each reusable widget has its own header and implementation in `src/Components/` (`Card`, `PrimaryButton`, `TonalButton`, and `SectionLabel`). Pages and demos include only the components they use. New screens should expose a page drawing function and return a `PageAction`; add shared visual elements as focused component modules so screens share consistent sizing and theme behavior. The library adapts between one, two, and three columns and clips its game cards to a scroll viewport. Scroll with the mouse wheel; arrow keys also move the selection through the list.
+Windows, mosaic, most color effects, affine bitmap modes, and some BIOS calls are not implemented yet, so many commercial games show glitches or do not run. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#emulator-core) for details.
 
-## Settings page
+## Documentation
 
-Open Settings from the library screen or press `S`/`F1`. Choose Light, Catppuccin Mocha, Matrix, or Nightly Dark to change the color theme immediately. Choose English or Spanish to change the locale and window title immediately. Vertical Sync can be enabled or disabled while the app is running. Settings-page changes are saved to the active config file. Escape or Back to Library returns to the game library.
-
-## Logging and clangd
-
-The app uses `GBA_LOG_DEBUG`, `GBA_LOG_INFO`, `GBA_LOG_WARNING`, and `GBA_LOG_ERROR` from `src/Logger.hpp`. Messages are formatted into a fixed-size buffer and serialized across threads before writing, without stream-based output.
-
-The VS Code workspace settings select the `dev-clang-sanitizers` CMake preset and point the C/C++ extension at `build/dev-clang-sanitizers/compile_commands.json`. Root `.clangd` configures the same database and enables clangd's background index. Install the CMake Tools extension and either the Microsoft C/C++ extension or clangd extension. The `windows-msvc` Visual Studio generator does not produce `compile_commands.json`; use a Clang Ninja preset for clangd indexing while building with MSVC separately if needed.
+- [Building, testing, and tools](docs/BUILDING.md)
+- [Configuration and localization](docs/CONFIGURATION.md)
+- [Architecture and the emulator core](docs/ARCHITECTURE.md)

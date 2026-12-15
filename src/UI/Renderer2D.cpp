@@ -13,7 +13,7 @@ namespace gba
 {
 namespace
 {
-GLuint MakeShader(GLenum type, const char* source)
+[[nodiscard]] GLuint MakeShader(GLenum type, const char* source)
 {
     const GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, nullptr);
@@ -31,7 +31,7 @@ GLuint MakeShader(GLenum type, const char* source)
     return shader;
 }
 
-std::array<std::uint8_t, 7> Glyph(char ch)
+[[nodiscard]] std::array<std::uint8_t, 7> Glyph(char ch)
 {
     using Rows = std::array<std::uint8_t, 7>;
     switch (ch)
@@ -116,12 +116,68 @@ std::array<std::uint8_t, 7> Glyph(char ch)
         return Rows{0, 12, 12, 0, 12, 12, 0};
     case '/':
         return Rows{1, 2, 2, 4, 8, 8, 16};
+    case '\\':
+        return Rows{16, 8, 8, 4, 2, 2, 1};
+    case '_':
+        return Rows{0, 0, 0, 0, 0, 0, 31};
+    case '(':
+        return Rows{6, 8, 8, 8, 8, 8, 6};
+    case ')':
+        return Rows{12, 2, 2, 2, 2, 2, 12};
+    case '[':
+        return Rows{14, 8, 8, 8, 8, 8, 14};
+    case ']':
+        return Rows{14, 2, 2, 2, 2, 2, 14};
+    case '{':
+        return Rows{6, 4, 4, 8, 4, 4, 6};
+    case '}':
+        return Rows{12, 4, 4, 2, 4, 4, 12};
+    case '!':
+        return Rows{4, 4, 4, 4, 4, 0, 4};
+    case '?':
+        return Rows{14, 17, 1, 2, 4, 0, 4};
+    case ',':
+        return Rows{0, 0, 0, 0, 12, 4, 8};
+    case ';':
+        return Rows{0, 12, 12, 0, 12, 4, 8};
+    case '\'':
+        return Rows{4, 4, 8, 0, 0, 0, 0};
+    case '"':
+        return Rows{10, 10, 0, 0, 0, 0, 0};
+    case '`':
+        return Rows{8, 4, 0, 0, 0, 0, 0};
+    case '+':
+        return Rows{0, 4, 4, 31, 4, 4, 0};
+    case '=':
+        return Rows{0, 0, 31, 0, 31, 0, 0};
+    case '*':
+        return Rows{0, 21, 14, 31, 14, 21, 0};
+    case '#':
+        return Rows{10, 10, 31, 10, 31, 10, 10};
+    case '&':
+        return Rows{12, 18, 20, 8, 21, 18, 13};
+    case '%':
+        return Rows{24, 25, 2, 4, 8, 19, 3};
+    case '<':
+        return Rows{2, 4, 8, 16, 8, 4, 2};
+    case '>':
+        return Rows{8, 4, 2, 1, 2, 4, 8};
+    case '|':
+        return Rows{4, 4, 4, 4, 4, 4, 4};
+    case '~':
+        return Rows{0, 0, 8, 21, 2, 0, 0};
+    case '^':
+        return Rows{4, 10, 17, 0, 0, 0, 0};
+    case '@':
+        return Rows{14, 17, 23, 21, 23, 16, 14};
+    case '$':
+        return Rows{4, 15, 20, 14, 5, 30, 4};
     default:
         return Rows{};
     }
 }
 
-std::array<std::uint8_t, 64> MakeChevronGlyph(bool pointsUp)
+[[nodiscard]] std::array<std::uint8_t, 64> MakeChevronGlyph(bool pointsUp)
 {
     constexpr int glyphSize = 8;
     constexpr int samplesPerAxis = 4;
@@ -178,7 +234,7 @@ std::array<std::uint8_t, 64> MakeChevronGlyph(bool pointsUp)
     return pixels;
 }
 
-GLuint MakeProgram(const char* vertexSource, const char* fragmentSource)
+[[nodiscard]] GLuint MakeProgram(const char* vertexSource, const char* fragmentSource)
 {
     const GLuint vertex = MakeShader(GL_VERTEX_SHADER, vertexSource);
     const GLuint fragment = MakeShader(GL_FRAGMENT_SHADER, fragmentSource);
@@ -206,7 +262,7 @@ void SetTextureParameters()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-memory::Vector<std::uint8_t> MakeFontAtlas()
+[[nodiscard]] memory::Vector<std::uint8_t> MakeFontAtlas()
 {
     constexpr int columns = 16;
     constexpr int cellWidth = 8;
@@ -274,6 +330,7 @@ Renderer2D::Renderer2D()
     layout(location = 4) in vec2 vertex_local_position;
     layout(location = 5) in vec2 vertex_shape_size;
     layout(location = 6) in vec2 vertex_shape_data;
+    layout(location = 7) in float vertex_shape_parameter;
     uniform vec2 viewport;
     out vec4 color;
     out vec2 uv;
@@ -282,6 +339,7 @@ Renderer2D::Renderer2D()
     flat out vec2 shape_size;
     flat out float shape_radius;
     flat out int shape_type;
+    flat out float shape_parameter;
     void main() {
       vec2 normalized = vec2(position.x / viewport.x * 2.0 - 1.0,
                              1.0 - position.y / viewport.y * 2.0);
@@ -293,6 +351,7 @@ Renderer2D::Renderer2D()
       shape_size = vertex_shape_size;
       shape_radius = vertex_shape_data.x;
       shape_type = int(vertex_shape_data.y);
+      shape_parameter = vertex_shape_parameter;
     }
   )";
     constexpr char fragmentSource[] = R"(#version 460 core
@@ -303,6 +362,7 @@ Renderer2D::Renderer2D()
     flat in vec2 shape_size;
     flat in float shape_radius;
     flat in int shape_type;
+    flat in float shape_parameter;
     uniform sampler2D textures[16];
     out vec4 output_color;
     vec4 SampleTexture() {
@@ -339,8 +399,17 @@ Renderer2D::Renderer2D()
     }
     void main() {
       vec4 fragment_color = SampleTexture() * color;
-      if (shape_type != 0) {
-        float distance = shape_type == 1 ? RoundedRectangleDistance() : CapsuleDistance();
+      if (shape_type == 4) {
+        float distance = RoundedRectangleDistance();
+        float blur = max(shape_parameter, 0.0001);
+        float falloff = 1.0 - smoothstep(-blur * 0.5, blur, distance);
+        fragment_color.a *= falloff * falloff;
+      } else if (shape_type != 0) {
+        float distance = shape_type == 2 ? CapsuleDistance() : RoundedRectangleDistance();
+        if (shape_type == 3) {
+          float half_thickness = shape_parameter * 0.5;
+          distance = abs(distance + half_thickness) - half_thickness;
+        }
         float antialias = max(fwidth(distance), 0.0001);
         fragment_color.a *= 1.0 - smoothstep(-antialias, antialias, distance);
       }
@@ -399,6 +468,9 @@ Renderer2D::Renderer2D()
     glEnableVertexAttribArray(6);
     glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(Vertex)),
                           reinterpret_cast<void*>(13 * sizeof(float)));
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(Vertex)),
+                          reinterpret_cast<void*>(15 * sizeof(float)));
     vertices_.reserve(maxBatchQuads_ * 4);
 
     glGenTextures(1, &whiteTexture_);
@@ -436,6 +508,7 @@ void Renderer2D::BeginFrame(int width, int height, Color clearColor)
     quadCount_ = 0;
     textureSlots_[0] = whiteTexture_;
     textureSlotCount_ = 1;
+    opacity_ = 1.0F;
     glViewport(0, 0, width, height);
     glClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -488,11 +561,157 @@ std::size_t Renderer2D::TextureSlot(GLuint texture)
 Renderer2D::Vertex Renderer2D::MakeVertex(float x, float y, Color color, float u, float v,
                                           float textureSlot, float localX, float localY,
                                           float shapeWidth, float shapeHeight, float radius,
-                                          ShapeType shapeType) const
+                                          ShapeType shapeType, float shapeParameter) const
 {
-    return {x,       y,          color.r,     color.g,     color.b,
-            color.a, u,          v,           textureSlot, localX,
-            localY,  shapeWidth, shapeHeight, radius,      static_cast<float>(shapeType)};
+    return {x,
+            y,
+            color.r,
+            color.g,
+            color.b,
+            color.a * opacity_,
+            u,
+            v,
+            textureSlot,
+            localX,
+            localY,
+            shapeWidth,
+            shapeHeight,
+            radius,
+            static_cast<float>(shapeType),
+            shapeParameter};
+}
+
+void Renderer2D::AppendRoundedShape(const RoundedShape& shape)
+{
+    if (shape.width <= 0.0F || shape.height <= 0.0F)
+    {
+        return;
+    }
+    EnsureBatchCapacity();
+    const GLuint texture = shape.texture == 0 ? whiteTexture_ : shape.texture;
+    const float textureSlot = static_cast<float>(TextureSlot(texture));
+    const float spread = shape.spread;
+    const float left = shape.x - spread;
+    const float top = shape.y - spread;
+    const float right = shape.x + shape.width + spread;
+    const float bottom = shape.y + shape.height + spread;
+    // Texture coordinates continue past the edges so the image stays aligned with the shape.
+    const float u0 = -spread / shape.width;
+    const float v0 = -spread / shape.height;
+    const float u1 = 1.0F + spread / shape.width;
+    const float v1 = 1.0F + spread / shape.height;
+    const float radius = std::clamp(shape.radius, 0.0F, std::min(shape.width, shape.height) * 0.5F);
+    StoreQuad({MakeVertex(left, top, shape.colors[0], u0, v0, textureSlot, -spread, -spread,
+                          shape.width, shape.height, radius, shape.type, shape.parameter),
+               MakeVertex(right, top, shape.colors[1], u1, v0, textureSlot, shape.width + spread,
+                          -spread, shape.width, shape.height, radius, shape.type, shape.parameter),
+               MakeVertex(right, bottom, shape.colors[2], u1, v1, textureSlot, shape.width + spread,
+                          shape.height + spread, shape.width, shape.height, radius, shape.type,
+                          shape.parameter),
+               MakeVertex(left, bottom, shape.colors[3], u0, v1, textureSlot, -spread,
+                          shape.height + spread, shape.width, shape.height, radius, shape.type,
+                          shape.parameter)});
+}
+
+void Renderer2D::DrawRoundedOutline(float x, float y, float width, float height, float radius,
+                                    float thickness, Color color)
+{
+    if (thickness <= 0.0F)
+    {
+        return;
+    }
+    AppendRoundedShape({x,
+                        y,
+                        width,
+                        height,
+                        radius,
+                        thickness,
+                        2.0F,
+                        ShapeType::RoundedOutline,
+                        {color, color, color, color},
+                        0});
+}
+
+void Renderer2D::DrawShadow(float x, float y, float width, float height, float radius, float blur,
+                            Color color)
+{
+    const float spread = std::max(2.0F, blur) + 2.0F;
+    AppendRoundedShape({x,
+                        y,
+                        width,
+                        height,
+                        radius,
+                        std::max(0.5F, blur),
+                        spread,
+                        ShapeType::Shadow,
+                        {color, color, color, color},
+                        0});
+}
+
+void Renderer2D::DrawGradient(float x, float y, float width, float height, float radius,
+                              Color start, Color end, bool horizontal)
+{
+    const std::array<Color, 4> colors = horizontal ? std::array<Color, 4>{start, end, end, start}
+                                                   : std::array<Color, 4>{start, start, end, end};
+    AppendRoundedShape({x, y, width, height, radius, 0.0F, radius > 0.0F ? 2.0F : 0.0F,
+                        radius > 0.0F ? ShapeType::RoundedQuad : ShapeType::Solid, colors, 0});
+}
+
+void Renderer2D::DrawImage(GLuint image, float x, float y, float width, float height, Color tint,
+                           float radius)
+{
+    AppendRoundedShape({x,
+                        y,
+                        width,
+                        height,
+                        radius,
+                        0.0F,
+                        radius > 0.0F ? 2.0F : 0.0F,
+                        radius > 0.0F ? ShapeType::RoundedQuad : ShapeType::Solid,
+                        {tint, tint, tint, tint},
+                        image});
+}
+
+void Renderer2D::DeleteImage(GLuint image)
+{
+    if (image == 0 || image == whiteTexture_ || image == fontAtlas_)
+    {
+        return;
+    }
+    const auto owned = std::find(ownedTextures_.begin(), ownedTextures_.end(), image);
+    if (owned == ownedTextures_.end())
+    {
+        return;
+    }
+    // A queued quad may still sample the texture, so draw it before the texture goes away.
+    FlushVertices();
+    glDeleteTextures(1, &image);
+    ownedTextures_.erase(owned);
+}
+
+void Renderer2D::SetOpacity(float opacity)
+{
+    opacity_ = std::clamp(opacity, 0.0F, 1.0F);
+}
+
+float Renderer2D::Opacity() const
+{
+    return opacity_;
+}
+
+float Renderer2D::MeasureText(std::string_view text, float scale, FontWeight weight)
+{
+    if (text.empty())
+    {
+        return 0.0F;
+    }
+    const float width = (static_cast<float>(text.size()) * 6.0F - 1.0F) * scale;
+    return weight == FontWeight::Bold ? width + BoldOffset(scale) : width;
+}
+
+float Renderer2D::BoldOffset(float scale)
+{
+    return std::max(1.0F, std::round(scale * 0.4F));
 }
 
 void Renderer2D::AppendQuad(float x, float y, float width, float height, Color color)
@@ -614,8 +833,19 @@ void Renderer2D::DrawCircle(float x, float y, float radius, Color color)
     }
 }
 
-void Renderer2D::DrawText(float x, float y, float scale, std::string_view text, Color color)
+void Renderer2D::DrawTriangle(float ax, float ay, float bx, float by, float cx, float cy,
+                              Color color)
 {
+    Triangle(ax, ay, bx, by, cx, cy, color);
+}
+
+void Renderer2D::DrawText(float x, float y, float scale, std::string_view text, Color color,
+                          FontWeight weight)
+{
+    const float boldOffset = weight == FontWeight::Bold ? BoldOffset(scale) : 0.0F;
+    // Whole-pixel origins keep the bitmap glyphs crisp under nearest-neighbour sampling.
+    x = std::round(x);
+    y = std::round(y);
     float cursor = x;
     for (char ch : text)
     {
@@ -644,9 +874,17 @@ void Renderer2D::DrawText(float x, float y, float scale, std::string_view text, 
             static_cast<float>((glyphIndex % columns) * static_cast<int>(cellWidth));
         const float cellY =
             static_cast<float>((glyphIndex / columns) * static_cast<int>(cellHeight));
-        AppendTexturedQuad(cursor, y, 5.0F * scale, 7.0F * scale, color, fontAtlas_,
-                           (cellX + 1.0F) / atlasWidth, cellY / atlasHeight,
-                           (cellX + 6.0F) / atlasWidth, (cellY + 7.0F) / atlasHeight);
+        const float u0 = (cellX + 1.0F) / atlasWidth;
+        const float v0 = cellY / atlasHeight;
+        const float u1 = (cellX + 6.0F) / atlasWidth;
+        const float v1 = (cellY + 7.0F) / atlasHeight;
+        AppendTexturedQuad(cursor, y, 5.0F * scale, 7.0F * scale, color, fontAtlas_, u0, v0, u1,
+                           v1);
+        if (boldOffset > 0.0F)
+        {
+            AppendTexturedQuad(cursor + boldOffset, y, 5.0F * scale, 7.0F * scale, color,
+                               fontAtlas_, u0, v0, u1, v1);
+        }
         cursor += 6.0F * scale;
     }
 }

@@ -1725,6 +1725,38 @@ TEST_CASE("SRAM cartridge saves persist across emulator reloads")
     std::filesystem::remove_all(saveDirectory);
 }
 
+TEST_CASE("Discarded saves leave no save file and still unload")
+{
+    ArmRomBuilder builder;
+    builder.LoadLiteral(0U, 0x0E000000U);
+    builder.LoadLiteral(1U, 0x5AU);
+    builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-sram-discarded.gba");
+    const auto saveDirectory =
+        std::filesystem::temp_directory_path() / "gba-emulator-discarded-save-directory";
+    std::filesystem::remove_all(saveDirectory);
+
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string(), gba::SaveMode::Discard));
+    // Long enough for the debounced writer to flush a persistent save.
+    for (int frame = 0; frame < 400; ++frame)
+    {
+        emulator.RunFrame();
+    }
+    REQUIRE(emulator.Unload());
+    REQUIRE_FALSE(std::filesystem::exists(saveDirectory / "gba-emulator-sram-discarded.sav"));
+    REQUIRE_FALSE(
+        std::filesystem::exists(rom.Path().parent_path() / "gba-emulator-sram-discarded.sav"));
+
+    // A later persistent load of the same ROM saves normally again.
+    REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Unload());
+    REQUIRE(std::filesystem::exists(saveDirectory / "gba-emulator-sram-discarded.sav"));
+    std::filesystem::remove_all(saveDirectory);
+}
+
 TEST_CASE("Failed save writes prevent unloading the cartridge")
 {
     ArmRomBuilder builder;

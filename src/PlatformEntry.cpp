@@ -2,7 +2,7 @@
 #error "GBA_APP_ENTRY_POINT must name the application entry function"
 #endif
 
-extern int GBA_APP_ENTRY_POINT(int argc, char** argv);
+[[nodiscard]] extern int GBA_APP_ENTRY_POINT(int argc, char** argv);
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -17,7 +17,7 @@ extern int GBA_APP_ENTRY_POINT(int argc, char** argv);
 
 namespace
 {
-gba::memory::String ToUtf8(const wchar_t* argument)
+[[nodiscard]] gba::memory::String ToUtf8(const wchar_t* argument)
 {
     const int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argument, -1, nullptr, 0,
                                            nullptr, nullptr);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "KeyBindings.hpp"
 #include "UI/UI.hpp"
 
 #include <istream>
@@ -8,6 +9,8 @@
 namespace gba
 {
 [[nodiscard]] memory::String DefaultSaveDataDirectory();
+// Where library screenshots captured from ROMs are cached, beside the default save directory.
+[[nodiscard]] memory::String DefaultThumbnailCacheDirectory();
 
 struct AppConfig
 {
@@ -16,6 +19,10 @@ struct AppConfig
     memory::String romDirectory{"roms"};
     memory::String saveDataDirectory{DefaultSaveDataDirectory()};
     bool verticalSync{true};
+    // Off makes hover, focus, and page transitions instant, for people who prefer less motion.
+    bool animations{true};
+    // Which keyboard key presses each GBA button.
+    KeyBindings controls{};
 };
 
 struct LoadedConfig
@@ -27,6 +34,7 @@ struct LoadedConfig
 [[nodiscard]] AppConfig ParseConfig(std::istream& input, AppConfig base = {});
 [[nodiscard]] AppConfig LoadConfig(std::string_view path, AppConfig base = {});
 void SaveConfig(std::string_view path, const AppConfig& config);
+// Applies a theme's palette and its shape: corner radii, borders, spacing, and hover strength.
 void SetColorTheme(UITheme& theme, UIColorTheme colorTheme);
 [[nodiscard]] memory::String UserConfigDirectory();
 [[nodiscard]] memory::String ResolveConfigFilePath(int argc, const char* const argv[],

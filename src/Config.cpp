@@ -2,12 +2,12 @@
 
 #include "Environment.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
-#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -19,7 +19,7 @@ namespace
 {
 constexpr char userConfigDirectoryName[] = "GameBoy Advance Emulator";
 
-std::string_view Trim(std::string_view value)
+[[nodiscard]] std::string_view Trim(std::string_view value)
 {
     while (!value.empty() &&
            (value.front() == ' ' || value.front() == '\t' || value.front() == '\r'))
@@ -33,7 +33,7 @@ std::string_view Trim(std::string_view value)
     return value;
 }
 
-bool IsValidLocale(std::string_view locale)
+[[nodiscard]] bool IsValidLocale(std::string_view locale)
 {
     return !locale.empty() &&
            locale.find_first_not_of(
@@ -41,23 +41,34 @@ bool IsValidLocale(std::string_view locale)
                std::string_view::npos;
 }
 
-float ParseFloat(std::string_view value, std::size_t line)
+// Layout keys written by earlier versions. Layout now comes from the theme, so these are
+// accepted and ignored to keep old config files loading.
+constexpr std::array<std::string_view, 10> retiredLayoutKeys{
+    "component_scale", "text_scale",      "component_spacing", "component_padding",
+    "margin",          "radius",          "border_width",      "button_height",
+    "button_radius",   "hover_brightness"};
+
+[[nodiscard]] float ParseFontScale(std::string_view value, std::size_t line)
 {
-    if (!value.empty() && value.front() == '+')
+    float scale = 0.0F;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), scale);
+    if (error != std::errc{} || end != value.data() + value.size() || !std::isfinite(scale) ||
+        scale < minimumTextScale || scale > maximumTextScale)
     {
-        value.remove_prefix(1);
+        throw std::runtime_error("Font scale must be a number from 0.75 to 2 on config line " +
+                                 std::to_string(line));
     }
-    float result = 0.0F;
-    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
-    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-        !std::isfinite(result))
-    {
-        throw std::runtime_error("Invalid number on config line " + std::to_string(line));
-    }
-    return result;
+    return scale;
 }
 
-UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
+[[nodiscard]] memory::String FormatFontScale(float scale)
+{
+    std::array<char, 32> text{};
+    const auto [end, error] = std::to_chars(text.data(), text.data() + text.size(), scale);
+    return error == std::errc{} ? memory::String(text.data(), end) : memory::String("1");
+}
+
+[[nodiscard]] UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
 {
     if (value == "light" || value == "material")
     {
@@ -75,10 +86,14 @@ UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
     {
         return UIColorTheme::Nightly;
     }
+    if (value == "xbox")
+    {
+        return UIColorTheme::Xbox;
+    }
     throw std::runtime_error("Unknown color theme on config line " + std::to_string(line));
 }
 
-std::string_view ColorThemeName(UIColorTheme colorTheme)
+[[nodiscard]] std::string_view ColorThemeName(UIColorTheme colorTheme)
 {
     switch (colorTheme)
     {
@@ -90,31 +105,24 @@ std::string_view ColorThemeName(UIColorTheme colorTheme)
         return "matrix";
     case UIColorTheme::Nightly:
         return "nightly";
+    case UIColorTheme::Xbox:
+        return "xbox";
     }
     throw std::runtime_error("Cannot save an unknown color theme");
 }
 
-memory::String ToMemoryString(const std::filesystem::path& path)
+[[nodiscard]] memory::String ToMemoryString(const std::filesystem::path& path)
 {
     const auto nativePath = path.string();
     return {nativePath.begin(), nativePath.end()};
 }
 
-constexpr Color FromRgb(unsigned int rgb)
+[[nodiscard]] constexpr Color FromRgb(unsigned int rgb)
 {
     constexpr float channelScale = 1.0F / 255.0F;
     return {static_cast<float>((rgb >> 16U) & 0xffU) * channelScale,
             static_cast<float>((rgb >> 8U) & 0xffU) * channelScale,
             static_cast<float>(rgb & 0xffU) * channelScale, 1.0F};
-}
-
-void CheckNonnegative(float value, std::size_t line)
-{
-    if (value < 0.0F)
-    {
-        throw std::runtime_error("Config sizes must be nonnegative on line " +
-                                 std::to_string(line));
-    }
 }
 
 void ValidateConfig(const AppConfig& config)
@@ -123,25 +131,25 @@ void ValidateConfig(const AppConfig& config)
     {
         throw std::runtime_error(("Cannot save an invalid locale: " + config.locale).c_str());
     }
+    if (!(config.uiTheme.textScale >= minimumTextScale &&
+          config.uiTheme.textScale <= maximumTextScale))
+    {
+        throw std::runtime_error("Cannot save a font scale outside 0.75 to 2");
+    }
     if (config.romDirectory.empty() || config.saveDataDirectory.empty())
     {
         throw std::runtime_error("Cannot save empty ROM or save-data directories");
     }
-    const auto& theme = config.uiTheme;
-    const float values[]{theme.componentScale,   theme.textScale,     theme.componentSpacing,
-                         theme.componentPadding, theme.margin,        theme.radius,
-                         theme.borderWidth,      theme.controlHeight, theme.buttonRadius,
-                         theme.hoverBrightness};
-    for (const float value : values)
+    for (const KeyCode key : config.controls.keys)
     {
-        if (!std::isfinite(value) || value < 0.0F)
+        if (!IsBindableKey(key))
         {
-            throw std::runtime_error("Cannot save invalid UI configuration values");
+            throw std::runtime_error("Cannot save a control bound to an unusable key");
         }
     }
 }
 
-std::optional<memory::String> ExplicitConfigPath(int argc, const char* const argv[])
+[[nodiscard]] std::optional<memory::String> ExplicitConfigPath(int argc, const char* const argv[])
 {
     std::optional<memory::String> path;
     for (int index = 1; index < argc; ++index)
@@ -185,6 +193,16 @@ std::optional<memory::String> ExplicitConfigPath(int argc, const char* const arg
 void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
 {
     theme.colorTheme = colorTheme;
+    // Every theme shares one layout, so switching themes changes colors and never moves or
+    // resizes anything. Only the hover step varies, since dark surfaces need a stronger one.
+    theme.componentSpacing = defaultUITheme.componentSpacing;
+    theme.componentPadding = defaultUITheme.componentPadding;
+    theme.margin = defaultUITheme.margin;
+    theme.radius = defaultUITheme.radius;
+    theme.borderWidth = defaultUITheme.borderWidth;
+    theme.controlHeight = defaultUITheme.controlHeight;
+    theme.buttonRadius = defaultUITheme.buttonRadius;
+    theme.hoverBrightness = defaultUITheme.hoverBrightness;
     switch (colorTheme)
     {
     case UIColorTheme::Light:
@@ -210,6 +228,7 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.mutedText = FromRgb(0xA6ADC8U);
         theme.accent = FromRgb(0xA6E3A1U);
         theme.accentText = FromRgb(0x1E1E2EU);
+        theme.hoverBrightness = 0.12F;
         break;
     case UIColorTheme::Matrix:
         theme.canvas = FromRgb(0x020804U);
@@ -222,6 +241,7 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.mutedText = FromRgb(0x4F9B59U);
         theme.accent = FromRgb(0x1F9D3AU);
         theme.accentText = FromRgb(0xD5FFD0U);
+        theme.hoverBrightness = 0.12F;
         break;
     case UIColorTheme::Nightly:
         theme.canvas = FromRgb(0x0D111BU);
@@ -234,6 +254,21 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.mutedText = FromRgb(0xA0AEC0U);
         theme.accent = FromRgb(0x4F8FEAU);
         theme.accentText = FromRgb(0xFFFFFFU);
+        theme.hoverBrightness = 0.08F;
+        break;
+    case UIColorTheme::Xbox:
+        // Console-dashboard look: near-black surfaces, white text, and the signature green.
+        theme.canvas = FromRgb(0x0A0A0AU);
+        theme.panel = FromRgb(0x141414U);
+        theme.card = FromRgb(0x222222U);
+        theme.cardSelected = FromRgb(0x1C3A1CU);
+        theme.border = FromRgb(0x333333U);
+        theme.borderSelected = FromRgb(0x5DC21EU);
+        theme.text = FromRgb(0xF2F2F2U);
+        theme.mutedText = FromRgb(0x9A9A9AU);
+        theme.accent = FromRgb(0x107C10U);
+        theme.accentText = FromRgb(0xFFFFFFU);
+        theme.hoverBrightness = 0.10F;
         break;
     }
 }
@@ -290,6 +325,22 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
                                          std::to_string(lineNumber));
             }
         }
+        else if (key == "animations")
+        {
+            if (value == "on")
+            {
+                config.animations = true;
+            }
+            else if (value == "off")
+            {
+                config.animations = false;
+            }
+            else
+            {
+                throw std::runtime_error("Animations must be 'on' or 'off' on config line " +
+                                         std::to_string(lineNumber));
+            }
+        }
         else if (key == "rom_directory")
         {
             config.romDirectory = value;
@@ -302,57 +353,24 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
         {
             SetColorTheme(theme, ParseColorTheme(value, lineNumber));
         }
-        else if (key == "component_scale")
+        else if (key == "font_scale")
         {
-            theme.componentScale = ParseFloat(value, lineNumber);
+            theme.textScale = ParseFontScale(value, lineNumber);
         }
-        else if (key == "text_scale")
+        else if (const auto button = ButtonFromConfigKey(key); button.has_value())
         {
-            theme.textScale = ParseFloat(value, lineNumber);
+            const auto boundKey = ParseKeyName(value);
+            if (!boundKey.has_value() || !IsBindableKey(*boundKey))
+            {
+                throw std::runtime_error("Unknown or reserved key name on config line " +
+                                         std::to_string(lineNumber));
+            }
+            config.controls.keys[static_cast<std::size_t>(*button)] = *boundKey;
         }
-        else if (key == "component_spacing")
-        {
-            theme.componentSpacing = ParseFloat(value, lineNumber);
-        }
-        else if (key == "component_padding")
-        {
-            theme.componentPadding = ParseFloat(value, lineNumber);
-        }
-        else if (key == "margin")
-        {
-            theme.margin = ParseFloat(value, lineNumber);
-        }
-        else if (key == "radius")
-        {
-            theme.radius = ParseFloat(value, lineNumber);
-        }
-        else if (key == "border_width")
-        {
-            theme.borderWidth = ParseFloat(value, lineNumber);
-        }
-        else if (key == "button_height")
-        {
-            theme.controlHeight = ParseFloat(value, lineNumber);
-        }
-        else if (key == "button_radius")
-        {
-            theme.buttonRadius = ParseFloat(value, lineNumber);
-        }
-        else if (key == "hover_brightness")
-        {
-            theme.hoverBrightness = ParseFloat(value, lineNumber);
-        }
-        else
+        else if (std::find(retiredLayoutKeys.begin(), retiredLayoutKeys.end(), key) ==
+                 retiredLayoutKeys.end())
         {
             throw std::runtime_error("Unknown config key on line " + std::to_string(lineNumber));
-        }
-
-        if (key == "component_scale" || key == "text_scale" || key == "component_spacing" ||
-            key == "component_padding" || key == "margin" || key == "radius" ||
-            key == "border_width" || key == "button_height" || key == "button_radius" ||
-            key == "hover_brightness")
-        {
-            CheckNonnegative(ParseFloat(value, lineNumber), lineNumber);
         }
     }
     if (input.bad())
@@ -388,22 +406,18 @@ void SaveConfig(std::string_view path, const AppConfig& config)
     }
     const auto& theme = config.uiTheme;
     file << "# Game Boy Advance Emulator configuration\n"
-         << std::setprecision(std::numeric_limits<float>::max_digits10)
          << "locale = " << config.locale << "\n"
          << "rom_directory = " << config.romDirectory << "\n"
          << "save_data_directory = " << config.saveDataDirectory << "\n"
          << "vsync = " << (config.verticalSync ? "on" : "off") << "\n"
+         << "animations = " << (config.animations ? "on" : "off") << "\n"
          << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n"
-         << "component_scale = " << theme.componentScale << "\n"
-         << "text_scale = " << theme.textScale << "\n"
-         << "component_spacing = " << theme.componentSpacing << "\n"
-         << "component_padding = " << theme.componentPadding << "\n"
-         << "margin = " << theme.margin << "\n"
-         << "radius = " << theme.radius << "\n"
-         << "border_width = " << theme.borderWidth << "\n"
-         << "button_height = " << theme.controlHeight << "\n"
-         << "button_radius = " << theme.buttonRadius << "\n"
-         << "hover_brightness = " << theme.hoverBrightness << "\n";
+         << "font_scale = " << FormatFontScale(theme.textScale) << "\n";
+    for (std::size_t index = 0; index < gbaButtonCount; ++index)
+    {
+        const auto button = static_cast<GbaButton>(index);
+        file << ButtonConfigKey(button) << " = " << KeyName(config.controls.Key(button)) << "\n";
+    }
     file.flush();
     if (!file)
     {
@@ -478,6 +492,12 @@ memory::String DefaultSaveDataDirectory()
     }
 #endif
     return ToMemoryString(std::filesystem::temp_directory_path() / productDirectory / "saves");
+}
+
+memory::String DefaultThumbnailCacheDirectory()
+{
+    return ToMemoryString(std::filesystem::path(DefaultSaveDataDirectory()).parent_path() /
+                          "thumbnails");
 }
 
 memory::String ResolveConfigFilePath(int argc, const char* const argv[],

@@ -12,6 +12,7 @@ set(APP_TARGET GameBoyAdvanceEmulator)
 set(UI_DEMO_TARGET UIDemo)
 set(RENDERER_DEMO_TARGET Renderer2DDemo)
 set(TEST_TARGET ProjectTests)
+set(UI_E2E_TEST_TARGET UIEndToEndTests)
 set(PROJECT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set(GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(APP_LOCALE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/locales")
@@ -163,17 +164,27 @@ else()
     list(APPEND GRAPHICS_LIBRARIES X11::X11)
   endif()
 endif()
-set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES})
+# Library thumbnails are captured on worker threads.
+find_package(Threads REQUIRED)
+set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES} Threads::Threads)
 set(UI_COMPONENT_SOURCES
+  src/Components/AppIconCache.cpp
   src/Components/Card.cpp
   src/Components/Dropdown.cpp
+  src/Components/KeyCap.cpp
   src/Components/PrimaryButton.cpp
+  src/Components/RadioGroup.cpp
   src/Components/SectionLabel.cpp
+  src/Components/ThemePicker.cpp
   src/Components/TitleBar.cpp
   src/Components/TonalButton.cpp
 )
 set(UI_LAYER_SOURCES
+  src/UI/Animation.cpp
+  src/UI/AppIcon.cpp
   src/UI/Renderer2D.cpp
+  src/UI/TextEdit.cpp
+  src/UI/Typography.cpp
   src/UI/UI.cpp
 )
 set(APP_SOURCES
@@ -183,10 +194,14 @@ set(APP_SOURCES
   src/EmulatorCore.cpp
   src/pages/LibraryPage.cpp
   src/pages/SettingsPage.cpp
+  src/RomLibrary.cpp
+  src/RomThumbnails.cpp
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Window.cpp
   src/Config.cpp
+  src/KeyBindings.cpp
+  src/KeyCode.cpp
   src/Localization.cpp
   src/Logger.cpp
   src/MemoryArena.cpp
@@ -194,9 +209,10 @@ set(APP_SOURCES
 set(UI_DEMO_SOURCES
   examples/UIDemo.cpp
   ${UI_COMPONENT_SOURCES}
-  src/UI/Renderer2D.cpp
-  src/UI/UI.cpp
+  ${UI_LAYER_SOURCES}
   src/Config.cpp
+  src/KeyBindings.cpp
+  src/KeyCode.cpp
   src/Localization.cpp
   src/Logger.cpp
   src/Window.cpp
@@ -235,7 +251,6 @@ elseif(ALSA_FOUND)
   target_link_libraries(${APP_TARGET} PRIVATE ALSA::ALSA)
   target_compile_definitions(${APP_TARGET} PRIVATE GBA_AUDIO_ALSA=1)
 endif()
-target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_LOCALE_DIR="${APP_LOCALE_DIR}")
 if(GBA_EMULATOR_DEVELOPMENT)
   target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_DEVELOPMENT=1)
@@ -249,10 +264,11 @@ if(GBA_EMULATOR_BUILD_EXAMPLES)
   foreach(DEMO_TARGET ${RENDERER_DEMO_TARGET} ${UI_DEMO_TARGET})
     target_include_directories(${DEMO_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
     target_link_libraries(${DEMO_TARGET} PRIVATE ${PROJECT_LIBRARIES})
-    target_compile_definitions(${DEMO_TARGET} PRIVATE
-      GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
-    )
   endforeach()
+  # The renderer demo draws the bundled icon image to show image loading.
+  target_compile_definitions(${RENDERER_DEMO_TARGET} PRIVATE
+    GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+  )
   target_compile_definitions(${UI_DEMO_TARGET} PRIVATE
     GBA_UI_DEMO_LOCALE_DIR="${UI_DEMO_LOCALE_DIR}"
   )

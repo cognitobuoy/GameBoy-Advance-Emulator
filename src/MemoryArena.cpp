@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
-#include <exception>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -22,9 +23,12 @@ namespace gba::memory
 {
 namespace
 {
-constexpr std::size_t arenaCapacity = sizeof(void*) >= 8U ? 1024U * 1024U * 1024U
-                                                          : 128U * 1024U * 1024U;
+constexpr std::size_t arenaCapacity =
+    sizeof(void*) >= 8U ? 1024U * 1024U * 1024U : 128U * 1024U * 1024U;
 constexpr std::uint64_t allocationMarker = 0x4742414152454E41ULL;
+// Free space kept committed past the last live block, so allocations that come and go at the
+// top of the arena every frame do not commit and decommit pages each time.
+constexpr std::size_t decommitSlack = 256U * 1024U;
 
 struct alignas(std::max_align_t) Block
 {
@@ -43,7 +47,7 @@ struct AllocationHeader
     std::uint64_t marker{};
 };
 
-std::size_t AlignUp(std::size_t value, std::size_t alignment)
+[[nodiscard]] std::size_t AlignUp(std::size_t value, std::size_t alignment)
 {
     if (value > std::numeric_limits<std::size_t>::max() - (alignment - 1U))
     {
@@ -52,7 +56,7 @@ std::size_t AlignUp(std::size_t value, std::size_t alignment)
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
-std::uintptr_t AlignAddress(std::uintptr_t value, std::size_t alignment)
+[[nodiscard]] std::uintptr_t AlignAddress(std::uintptr_t value, std::size_t alignment)
 {
     const auto remainder = value % alignment;
     return remainder == 0U ? value : value + (alignment - remainder);
@@ -76,8 +80,8 @@ class Arena
             throw std::bad_alloc();
         }
         pageSize_ = static_cast<std::size_t>(pageSize);
-        void* reservation = mmap(nullptr, arenaCapacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS,
-                                 -1, 0);
+        void* reservation =
+            mmap(nullptr, arenaCapacity, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (reservation != MAP_FAILED)
         {
             base_ = static_cast<std::byte*>(reservation);
@@ -94,7 +98,7 @@ class Arena
         freeHead_ = firstBlock;
     }
 
-    void* Allocate(std::size_t requestedSize, std::size_t requestedAlignment)
+    [[nodiscard]] void* Allocate(std::size_t requestedSize, std::size_t requestedAlignment)
     {
         const std::size_t size = std::max<std::size_t>(requestedSize, 1U);
         const std::size_t alignment = std::max(requestedAlignment, alignof(std::max_align_t));
@@ -107,8 +111,8 @@ class Arena
         for (Block* block = freeHead_; block != nullptr; block = block->nextFree)
         {
             const auto blockAddress = reinterpret_cast<std::uintptr_t>(block);
-            const auto payloadAddress = AlignAddress(
-                blockAddress + sizeof(Block) + sizeof(AllocationHeader), alignment);
+            const auto payloadAddress =
+                AlignAddress(blockAddress + sizeof(Block) + sizeof(AllocationHeader), alignment);
             const auto baseAddress = reinterpret_cast<std::uintptr_t>(base_);
             if (payloadAddress < blockAddress || payloadAddress < baseAddress ||
                 payloadAddress > baseAddress + arenaCapacity ||
@@ -117,8 +121,8 @@ class Arena
                 continue;
             }
             const auto endAddress = payloadAddress + size;
-            const std::size_t usedSize = AlignUp(static_cast<std::size_t>(endAddress - blockAddress),
-                                                 alignof(Block));
+            const std::size_t usedSize =
+                AlignUp(static_cast<std::size_t>(endAddress - blockAddress), alignof(Block));
             if (usedSize == std::numeric_limits<std::size_t>::max() || usedSize > block->size)
             {
                 continue;
@@ -127,8 +131,8 @@ class Arena
             const std::size_t remainderSize = block->size - usedSize;
             const bool split = remainderSize >= sizeof(Block) + alignof(std::max_align_t);
             const std::size_t allocatedBlockSize = split ? usedSize : block->size;
-            const auto blockOffset = static_cast<std::size_t>(blockAddress -
-                                                              reinterpret_cast<std::uintptr_t>(base_));
+            const auto blockOffset =
+                static_cast<std::size_t>(blockAddress - reinterpret_cast<std::uintptr_t>(base_));
             // Keep the remainder header committed too. It can begin on the next page
             // when the allocation ends exactly at a page boundary.
             const std::size_t committedEnd =
@@ -138,7 +142,6 @@ class Arena
                 throw std::bad_alloc();
             }
 
-            RemoveFree(block);
             if (split)
             {
                 auto* remainder = std::construct_at(reinterpret_cast<Block*>(
@@ -153,12 +156,17 @@ class Arena
                 }
                 block->nextPhysical = remainder;
                 block->size = allocatedBlockSize;
-                AddFree(remainder);
+                // The remainder takes the block's place, which keeps the list in address order.
+                ReplaceFree(block, remainder);
+            }
+            else
+            {
+                RemoveFree(block);
             }
             block->isFree = false;
 
-            auto* allocationHeader = std::construct_at(reinterpret_cast<AllocationHeader*>(
-                payloadAddress - sizeof(AllocationHeader)));
+            auto* allocationHeader = std::construct_at(
+                reinterpret_cast<AllocationHeader*>(payloadAddress - sizeof(AllocationHeader)));
             allocationHeader->block = block;
             allocationHeader->requestedSize = size;
             allocationHeader->marker = allocationMarker;
@@ -185,8 +193,8 @@ class Arena
         {
             std::terminate();
         }
-        auto* allocationHeader = reinterpret_cast<AllocationHeader*>(
-            address - sizeof(AllocationHeader));
+        auto* allocationHeader =
+            reinterpret_cast<AllocationHeader*>(address - sizeof(AllocationHeader));
         if (allocationHeader->marker != allocationMarker || allocationHeader->block == nullptr)
         {
             std::terminate();
@@ -194,7 +202,8 @@ class Arena
 
         std::lock_guard lock(mutex_);
         Block* block = allocationHeader->block;
-        if (block->isFree || allocationHeader->requestedSize > inUseBytes_ || liveAllocations_ == 0U)
+        if (block->isFree || allocationHeader->requestedSize > inUseBytes_ ||
+            liveAllocations_ == 0U)
         {
             std::terminate();
         }
@@ -230,15 +239,15 @@ class Arena
         DecommitFreeTail(block);
     }
 
-    Usage GetUsage() noexcept
+    [[nodiscard]] Usage GetUsage() noexcept
     {
         std::lock_guard lock(mutex_);
-        return {arenaCapacity, committedBytes_, inUseBytes_, peakInUseBytes_, liveAllocations_,
-                totalAllocations_};
+        return {arenaCapacity,   committedBytes_,  inUseBytes_,
+                peakInUseBytes_, liveAllocations_, totalAllocations_};
     }
 
   private:
-    bool Commit(std::size_t endOffset) noexcept
+    [[nodiscard]] bool Commit(std::size_t endOffset) noexcept
     {
         const std::size_t required = std::min(AlignUp(endOffset, pageSize_), arenaCapacity);
         if (required <= committedBytes_)
@@ -280,15 +289,54 @@ class Arena
         block->nextFree = nullptr;
     }
 
+    // The free list is kept in address order, so Allocate's first fit is the lowest free block
+    // that fits. Reusing low holes first keeps live blocks packed toward the start of the arena.
+    // Otherwise blocks carved from the top would push the last live block ever higher, leaving
+    // freed but still committed holes beneath it.
     void AddFree(Block* block) noexcept
     {
-        block->previousFree = nullptr;
-        block->nextFree = freeHead_;
-        if (freeHead_ != nullptr)
+        Block* previous = nullptr;
+        Block* next = freeHead_;
+        while (next != nullptr && std::less<Block*>{}(next, block))
         {
-            freeHead_->previousFree = block;
+            previous = next;
+            next = next->nextFree;
         }
-        freeHead_ = block;
+        block->previousFree = previous;
+        block->nextFree = next;
+        if (previous != nullptr)
+        {
+            previous->nextFree = block;
+        }
+        else
+        {
+            freeHead_ = block;
+        }
+        if (next != nullptr)
+        {
+            next->previousFree = block;
+        }
+    }
+
+    // Puts replacement in block's place in the free list. No free block may lie between them.
+    void ReplaceFree(Block* block, Block* replacement) noexcept
+    {
+        replacement->previousFree = block->previousFree;
+        replacement->nextFree = block->nextFree;
+        if (block->previousFree != nullptr)
+        {
+            block->previousFree->nextFree = replacement;
+        }
+        else
+        {
+            freeHead_ = replacement;
+        }
+        if (block->nextFree != nullptr)
+        {
+            block->nextFree->previousFree = replacement;
+        }
+        block->previousFree = nullptr;
+        block->nextFree = nullptr;
     }
 
     void DecommitFreeTail(Block* block) noexcept
@@ -297,10 +345,10 @@ class Arena
         {
             return;
         }
-        const auto blockOffset = static_cast<std::size_t>(
-            reinterpret_cast<std::byte*>(block) - base_);
+        const auto blockOffset =
+            static_cast<std::size_t>(reinterpret_cast<std::byte*>(block) - base_);
         const std::size_t newCommittedBytes =
-            std::max(pageSize_, AlignUp(blockOffset + sizeof(Block), pageSize_));
+            std::max(pageSize_, AlignUp(blockOffset + sizeof(Block) + decommitSlack, pageSize_));
         if (newCommittedBytes >= committedBytes_)
         {
             return;
@@ -332,7 +380,7 @@ class Arena
     std::mutex mutex_;
 };
 
-Arena& GetArena()
+[[nodiscard]] Arena& GetArena()
 {
     // Keep the arena alive through static destruction, when other objects may still be freed.
     alignas(Arena) static std::byte storage[sizeof(Arena)];
@@ -378,8 +426,7 @@ void* operator new[](std::size_t size, std::align_val_t alignment)
     return gba::memory::Allocate(size, static_cast<std::size_t>(alignment));
 }
 
-void* operator new(std::size_t size, std::align_val_t alignment,
-                   const std::nothrow_t&) noexcept
+void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept
 {
     try
     {
@@ -391,8 +438,7 @@ void* operator new(std::size_t size, std::align_val_t alignment,
     }
 }
 
-void* operator new[](std::size_t size, std::align_val_t alignment,
-                     const std::nothrow_t&) noexcept
+void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept
 {
     try
     {

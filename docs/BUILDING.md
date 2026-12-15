@@ -1,0 +1,188 @@
+# Building, testing, and tools
+
+[Back to README](../README.md) · [Configuration](CONFIGURATION.md) · [Architecture](ARCHITECTURE.md)
+
+## Requirements
+
+- CMake 3.24+
+- A C compiler and a C++20 compiler
+- OpenGL development libraries and a graphics driver that supports OpenGL 4.6 core
+- Ninja, for the Clang presets
+- On Linux, X11 development headers and libraries for the native window controls, and optionally the ALSA development package for audio
+
+Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub. Windows builds use native Win32 windowing and WGL and do not use GLFW.
+
+## Linux and Clang
+
+From the repository root:
+
+```sh
+cmake --preset dev-clang
+cmake --build --preset dev-clang
+build/dev-clang/bin/GameBoyAdvanceEmulator
+build/dev-clang/bin/UIDemo
+build/dev-clang/bin/Renderer2DDemo
+```
+
+On Linux, `glxgears -info` reports the active GL renderer and version.
+
+## Windows and MSVC
+
+Install Visual Studio 2026 with the **Desktop development with C++** workload and a Windows SDK, then use the native MSVC presets:
+
+```powershell
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc
+ctest --preset windows-msvc
+
+cmake --preset windows-msvc-release
+cmake --build --preset windows-msvc-release
+ctest --preset windows-msvc-release
+```
+
+The application and both demos are Windows GUI executables using native Win32 windows with WGL OpenGL contexts. Each uses a Win32 `wWinMain` entry point, which converts command-line arguments to UTF-8 before calling the program. Errors are shown in a message box, and diagnostic logs are sent to the debugger.
+
+Debug executables are written to `build\windows-msvc\bin\Debug\`:
+
+```powershell
+.\build\windows-msvc\bin\Debug\GameBoyAdvanceEmulator.exe
+.\build\windows-msvc\bin\Debug\UIDemo.exe
+.\build\windows-msvc\bin\Debug\Renderer2DDemo.exe
+```
+
+The Release preset builds the optimized application and tests without development diagnostics or sanitizers:
+
+```powershell
+.\build\windows-msvc-release\bin\Release\GameBoyAdvanceEmulator.exe
+```
+
+## Build options
+
+- `GBA_EMULATOR_BUILD_EXAMPLES`
+  - Controls whether `UIDemo`, `Renderer2DDemo`, and the ROM tools are generated.
+  - Defaults to `ON`; the Release preset turns it off.
+  - Pass `-DGBA_EMULATOR_BUILD_EXAMPLES=ON` to include the examples in a Release build.
+- `GBA_EMULATOR_VERSION`
+  - Embeds a numeric version (`major.minor`, optionally followed by patch and tweak numbers) and shows it in the app.
+  - The default is `1.0.0`.
+
+```sh
+cmake --preset dev-clang -DGBA_EMULATOR_VERSION=1.2.3
+```
+
+For a GitHub Actions release triggered by a `v1.2.3` tag, pass the tag without its leading `v`:
+
+```sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
+  -DGBA_EMULATOR_VERSION="${GITHUB_REF_NAME#v}"
+```
+
+The CMake executable targets are `GameBoyAdvanceEmulator`, `UIDemo`, and `Renderer2DDemo`. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary. Windows adds the `.exe` suffix.
+
+## Icons and installation
+
+Each platform's icon support is enabled only when its icon file exists:
+
+- On Windows, `assets/app_icon.ico` is embedded into each executable.
+- On other platforms, GLFW windows use `assets/app_icon.ppm`.
+- On Linux, `cmake --install build/dev-clang --prefix "$HOME/.local"` installs the application and a desktop launcher, plus `assets/app_icon.png` as its icon when that file exists.
+
+These files are the icon outside the running app. While it runs, the app draws the icon itself in the current theme's colors and replaces the window's title bar and taskbar icon whenever the theme changes. The app needs no files from `assets/` at runtime; only `Renderer2DDemo` reads `assets/app_icon.ppm`.
+
+## Testing
+
+Tests use Catch2 and CTest. The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the tests:
+
+```sh
+cmake --preset dev-clang-sanitizers
+cmake --build --preset dev-clang-sanitizers
+ctest --preset dev-clang-sanitizers
+```
+
+The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets do; run the matching `ctest --preset` command after building.
+
+There are two test executables.
+
+`project-tests` (the `ProjectTests` target) does not create an OpenGL context. It covers:
+
+- **Configuration:** config parsing, path resolution, the bundled themes, control bindings, the font scale, and ignored legacy layout keys.
+- **Emulator core:** synthetic ROM execution for the implemented ARM and Thumb operations, plus:
+  - processor-mode register banks and IRQ exceptions
+  - memory wait-state timing, immediate and timed DMA, BIOS calls, and keypad input
+  - the sound unit
+  - save media
+  - scanline effects, text backgrounds, bitmap modes, and basic objects
+- **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
+- **UI state:** animation helpers, text editing, text roles, the layout every theme shares, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
+- **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
+- **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
+
+`ui-e2e-tests` (the `UIEndToEndTests` target, CTest label `ui-e2e`) tests the UI toolkit end to end. Each case opens a real OpenGL 4.6 window and draws into an offscreen framebuffer, so the window is minimized and never needs to be visible. A simulated pointer drives the widgets frame by frame. The tests check what each widget reports and the pixels it draws:
+
+- **Buttons:** a primary and a tonal button report one click per press. A press that starts outside a button doesn't click it. Each button shows its hover and pressed colors.
+- **Layout:** cards draw their fill and outline and pad their children. Flex rows share space by basis and grow, and spacers move the next widget down.
+- **Text:** body text wraps to its column. Each text role has its own size and opacity, and section labels draw their accent bar. Button text keeps its pixel height whether its row is narrow or wide, and a larger text size draws taller glyphs in taller controls.
+- **Choices:** radio groups, dropdowns (open, pick, close), and the theme picker (palette previews and selection).
+- **Text input:** a field takes focus when clicked and draws typed text inside its edges, even past its width. Clicking elsewhere removes focus.
+- **Scroll areas:** they hide and ignore content outside their visible region, leave a gap before the scroll bar, keep the offset in range, and scroll by clicking or dragging the scroll bar.
+- **Other drawing:** key caps blend toward the accent color when highlighted, and images draw their pixels. The app icon is drawn in the theme's colors and rebuilt when the theme changes. The title bar reports its buttons, window moves, and resize edges.
+- **Animation:** hover feedback eases in over several frames and then settles.
+- **Memory:** drawing the same screen for 3,000 frames does not grow live or committed memory.
+
+Without an OpenGL 4.6 driver, for example on headless CI runners, every case is skipped and CTest reports the test as skipped, not failed. Run only these tests with `ctest --preset windows-msvc -L ui-e2e`.
+
+## Demos
+
+`UIDemo` exercises the UI toolkit:
+
+- containers: root, fixed, and flex, with row/column and flex-grow layout
+- text wrapping, theme scaling, and button states
+- radio buttons and text input
+- image placement, mouse input, and scroll-area clipping
+
+It accepts `--config` and `--locale` and lets you switch theme and language while it runs.
+
+![UIDemo screenshot](screenshots/ui-demo.png)
+
+`Renderer2DDemo` calls only the `Renderer2D` drawing API, with no UI or localization dependency. It shows:
+
+- solid and rounded shapes, circles, and shader-rendered capsule lines
+- PPM textures and bitmap-atlas text at multiple scales
+- deferred batches, explicit flushing, and frame completion
+
+![Renderer2DDemo screenshot](screenshots/renderer2d-demo.png)
+
+## ROM tools
+
+With examples enabled, `EmulatorRomDemo` runs a ROM for a chosen number of frames and writes the final image as PPM. It can also step until a requested program counter (PC) for startup debugging:
+
+```sh
+build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba 120 frame.ppm
+build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba --trace 0800019a 100000
+```
+
+`EmulatorRomTester` boots every `.gba` and `.agb` file in a directory. For each ROM it:
+
+1. records an initial frame;
+2. presses each GBA button in turn;
+3. compares each result against a run with no buttons pressed, at the same frame.
+
+It writes `summary.csv`, `buttons.csv`, and per-ROM PPM captures. Saves it creates go into the output directory instead of the ROM folder:
+
+```powershell
+.\build\dev-clang\bin\EmulatorRomTester.exe "D:\Games\GBA" ".\build\rom-tester-results"
+```
+
+Two optional arguments set the number of startup frames and the frames each button is held (defaults: 60 and 5).
+
+## Continuous integration
+
+The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on the project's C++ sources. Run the same checks locally with `run-clang-tidy -p build/dev-clang-sanitizers -checks='clang-analyzer-*' -quiet '^(?!.*_deps).*[/\\](src|test|examples)[/\\].*\.cpp$'` after configuring the sanitizer preset.
+
+## Editor setup and logging
+
+The VS Code workspace settings select the `dev-clang-sanitizers` CMake preset and point the C/C++ extension at `build/dev-clang-sanitizers/compile_commands.json`. The root `.clangd` file configures the same database and enables clangd's background index. Install the CMake Tools extension and either the Microsoft C/C++ extension or the clangd extension.
+
+The `windows-msvc` Visual Studio generator does not produce `compile_commands.json`. If you build with MSVC, run a Clang Ninja preset as well so clangd has an index.
+
+The app logs with `GBA_LOG_DEBUG`, `GBA_LOG_INFO`, `GBA_LOG_WARNING`, and `GBA_LOG_ERROR` from `src/Logger.hpp`. Messages are formatted into a fixed-size buffer and serialized across threads before writing. Development builds also log memory-arena usage every ten seconds.

@@ -85,7 +85,7 @@ class EmulatorCore
     [[nodiscard]] std::uint16_t Read16(std::uint32_t address) const;
     [[nodiscard]] std::uint32_t Read32(std::uint32_t address) const;
     [[nodiscard]] std::uint32_t ReadCpuWord(std::uint32_t address) const;
-    [[nodiscard]] std::uint16_t ReadCpuHalfword(std::uint32_t address) const;
+    [[nodiscard]] std::uint32_t ReadCpuHalfword(std::uint32_t address) const;
     [[nodiscard]] std::int32_t ReadCpuSignedHalfword(std::uint32_t address) const;
     void Write8(std::uint32_t address, std::uint8_t value);
     void Write16(std::uint32_t address, std::uint16_t value);
@@ -114,6 +114,7 @@ class EmulatorCore
     [[nodiscard]] bool InterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
+    void DecompressHuffman(std::uint32_t source, std::uint32_t destination);
     void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
     void ReloadAffineReference(std::size_t background, std::size_t coordinate);
     void RenderScanline(std::uint32_t line);

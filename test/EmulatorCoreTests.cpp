@@ -686,7 +686,7 @@ TEST_CASE("Bitmap transparency preserves the palette backdrop")
     }
 }
 
-TEST_CASE("Odd-address ARM halfword loads swap bytes as on ARM7TDMI")
+TEST_CASE("Odd-address ARM halfword loads rotate the word right by eight bits")
 {
     constexpr std::uint32_t sourceAddress = workRamAddress + 1U;
     ArmRomBuilder builder;
@@ -698,13 +698,154 @@ TEST_CASE("Odd-address ARM halfword loads swap bytes as on ARM7TDMI")
     builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x12U));
     builder.Emit(ArmRomBuilder::StrByte(1U, 0U));
     builder.LoadLiteral(0U, sourceAddress);
-    builder.Emit(ArmRomBuilder::Ldrh(2U, 0U));
+    builder.Emit(ArmRomBuilder::Ldrh(2U, 0U)); // Reads 0x1234 at the aligned address.
+    builder.LoadLiteral(3U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::Strh(2U, 3U));
+    builder.Emit(0xE1A04822U); // MOV r4, r2, LSR #16.
+    builder.Emit(ArmRomBuilder::Strh(4U, 3U, 2U));
+    builder.EmitSelfBranch();
+
+    // ROR(0x00001234, 8) = 0x34000012: the low byte moves to bits 24-31, not bits 8-15.
+    const auto pixels = RunRom(builder, "gba-emulator-odd-halfword-load.gba");
+    REQUIRE(pixels[0] == ExpandedColor(0x0012U));
+    REQUIRE(pixels[1] == ExpandedColor(0x3400U));
+}
+
+TEST_CASE("RCNT starts at the post-BIOS value 0x8000")
+{
+    // Games such as Sonic Advance 2 treat any other value as a link-cable (multiboot) start.
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, 0x04000134U);
+    builder.Emit(ArmRomBuilder::Ldrh(1U, 0U));
+    builder.Emit(0xE1A01421U); // MOV r1, r1, LSR #8 keeps bit 15 visible in the pixel.
+    builder.LoadLiteral(3U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::Strh(1U, 3U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-rcnt-boot.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x0080U));
+}
+
+TEST_CASE("ARM misaligned word stores write the word-aligned address")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, workRamAddress);
+    builder.LoadLiteral(1U, 0x00001234U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U, 3U)); // STR r1, [r0, #3] stores at r0.
+    builder.Emit(ArmRomBuilder::LdrWord(2U, 0U));
+    builder.Emit(0xE5904004U); // LDR r4, [r0, #4]: the next word must stay untouched.
+    builder.LoadLiteral(3U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::Strh(2U, 3U));
+    builder.Emit(ArmRomBuilder::Strh(4U, 3U, 2U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-misaligned-str.gba");
+    REQUIRE(pixels[0] == ExpandedColor(0x1234U));
+    REQUIRE(pixels[1] == ExpandedColor(0U));
+}
+
+TEST_CASE("ARM loads with write-back to their own base register keep the loaded value")
+{
+    SECTION("LDR")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3U);
+        builder.LoadLiteral(0U, workRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x77U));
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U, 4U));
+        builder.Emit(0xE5B00004U); // LDR r0, [r0, #4]!
+        builder.LoadLiteral(3U, videoRamAddress);
+        builder.Emit(ArmRomBuilder::Strh(0U, 3U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-ldr-writeback-self.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x77U));
+    }
+    SECTION("LDRH")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3U);
+        builder.LoadLiteral(0U, workRamAddress);
+        builder.Emit(ArmRomBuilder::MovImmediate(1U, 0x66U));
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U));
+        builder.Emit(0xE1F000B4U); // LDRH r0, [r0, #4]!
+        builder.LoadLiteral(3U, videoRamAddress);
+        builder.Emit(ArmRomBuilder::Strh(0U, 3U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-ldrh-writeback-self.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x66U));
+    }
+}
+
+TEST_CASE("ARM register-specified shifts read PC as the instruction address plus twelve")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.Emit(ArmRomBuilder::MovImmediate(0U, 0U));
+    builder.Emit(0xE1A0101FU); // MOV r1, pc, LSL r0: PC reads as this address + 12.
+    builder.Emit(0xE041200FU); // SUB r2, r1, pc: PC reads as this address + 8, the same value.
+    builder.Emit(ArmRomBuilder::AddImmediate(2U, 2U, 5U));
     builder.LoadLiteral(3U, videoRamAddress);
     builder.Emit(ArmRomBuilder::Strh(2U, 3U));
     builder.EmitSelfBranch();
 
-    const auto pixels = RunRom(builder, "gba-emulator-odd-halfword-load.gba");
-    REQUIRE(pixels.front() == ExpandedColor(0x3412U));
+    const auto pixels = RunRom(builder, "gba-emulator-arm-register-shift-pc.gba");
+    REQUIRE(pixels.front() == ExpandedColor(5U));
+}
+
+TEST_CASE("ARM block transfers handle empty lists and a listed base register")
+{
+    SECTION("An empty list moves the base by 0x40")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3U);
+        builder.LoadLiteral(0U, workRamAddress);
+        builder.Emit(0xE8A00000U); // STMIA r0!, {} stores PC and adds 0x40 to r0.
+        builder.LoadLiteral(1U, workRamAddress);
+        builder.Emit(0xE0400001U); // SUB r0, r0, r1.
+        builder.LoadLiteral(3U, videoRamAddress);
+        builder.Emit(ArmRomBuilder::Strh(0U, 3U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-stm-empty-list.gba");
+        REQUIRE(pixels.front() == ExpandedColor(0x40U));
+    }
+    SECTION("STM stores the updated base when it is not the first listed register")
+    {
+        ArmRomBuilder builder;
+        builder.EmitMode(3U);
+        builder.LoadLiteral(1U, workRamAddress + 0x20U);
+        builder.Emit(0xE921000FU); // STMDB r1!, {r0-r3}: r1 becomes workRam + 0x10.
+        builder.Emit(0xE5914004U); // LDR r4, [r1, #4] reads the value stored for r1.
+        builder.Emit(0xE0444001U); // SUB r4, r4, r1 is zero when the updated base was stored.
+        builder.Emit(ArmRomBuilder::AddImmediate(4U, 4U, 7U));
+        builder.LoadLiteral(3U, videoRamAddress);
+        builder.Emit(ArmRomBuilder::Strh(4U, 3U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-arm-stm-base-in-list.gba");
+        REQUIRE(pixels.front() == ExpandedColor(7U));
+    }
+}
+
+TEST_CASE("ARM compare with PC as destination restores CPSR from SPSR")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(3U, videoRamAddress);
+    builder.Emit(0xE321F011U); // MSR CPSR_c, #0x11 enters FIQ mode.
+    builder.Emit(0xE361F01FU); // MSR SPSR_c, #0x1F saves System mode as the return mode.
+    builder.Emit(0xE15FF000U); // CMP pc, pc, r0 with Rd = PC copies SPSR to CPSR.
+    builder.Emit(0xE10F1000U); // MRS r1, CPSR.
+    builder.Emit(0xE201101FU); // AND r1, r1, #0x1F keeps the mode bits.
+    builder.Emit(ArmRomBuilder::Strh(1U, 3U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-arm-cmp-pc-spsr.gba");
+    REQUIRE(pixels.front() == ExpandedColor(0x1FU));
 }
 
 TEST_CASE("Unmapped I/O does not mirror the beginning of the register block")
@@ -1687,6 +1828,54 @@ TEST_CASE("BIOS run-length VRAM decompression repeats the encoded byte")
 
     const auto pixels = RunRom(builder, "gba-emulator-rle-vram.gba");
     REQUIRE(pixels.front() == ExpandedColor(0x1F1FU));
+}
+
+TEST_CASE("BIOS HuffUnComp decodes 8-bit data through a multi-level tree")
+{
+    // Codes: 0 -> 'A', 10 -> 'B', 11 -> 'C'. The tree table is padded to 8 bytes so the
+    // bitstream stays word-aligned, as real encoders do.
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, 0x08000200U);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(0xEF130000U); // SWI HuffUnComp.
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x200U, 0x00000428U); // 8-bit units, Huffman, four output bytes.
+    // Bytes 0x204-0x207: table size byte 3 (8 bytes), root 0x80, 'A', and node 0xC0. The
+    // root's child 0 at 0x206 is data; child 1 at 0x207 is a node with offset 0, so its data
+    // children sit at 0x208 ('B') and 0x209 ('C').
+    builder.WriteWord(0x204U, 0xC0418003U);
+    builder.WriteWord(0x208U, 0x00004342U);
+    builder.WriteWord(0x20CU, 0x58000000U); // Bits 0 10 11 0: A, B, C, A.
+
+    const TemporaryRom rom(builder, "gba-emulator-huffman-8bit.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    emulator.RunFrame();
+
+    REQUIRE(!emulator.Diagnostics().hasUnsupportedSoftwareInterrupt);
+    const auto& pixels = emulator.Pixels();
+    REQUIRE(pixels[0] == ExpandedColor(0x4241U)); // 'A', 'B'
+    REQUIRE(pixels[1] == ExpandedColor(0x4143U)); // 'C', 'A'
+}
+
+TEST_CASE("BIOS HuffUnComp packs 4-bit data from the lowest nibble up")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, 0x08000200U);
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(0xEF130000U); // SWI HuffUnComp.
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x200U, 0x00000424U); // 4-bit units, Huffman, four output bytes.
+    // Table size byte 1 (4 bytes); the root (0xC0) has data children 3 (bit 0) and 5 (bit 1).
+    builder.WriteWord(0x204U, 0x0503C001U);
+    builder.WriteWord(0x208U, 0x9D000000U); // Bits 1 0 0 1 1 1 0 1: nibbles 5 3 3 5 5 5 3 5.
+
+    const auto pixels = RunRom(builder, "gba-emulator-huffman-4bit.gba");
+    REQUIRE(pixels[0] == ExpandedColor(0x5335U));
+    REQUIRE(pixels[1] == ExpandedColor(0x5355U));
 }
 
 TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")

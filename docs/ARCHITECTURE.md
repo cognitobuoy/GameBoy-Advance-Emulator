@@ -85,6 +85,7 @@ The in-progress native core implements:
 
 ### Interrupts and BIOS
 
+- **Startup state:** no BIOS file is run, so the core starts the cartridge with the registers the BIOS boot leaves behind: System mode with the BIOS stack pointers, `SOUNDBIAS` at `0x200`, and `RCNT` at `0x8000`. Some games read `RCNT` to tell a normal start from a link-cable start.
 - **IRQ handling:** hardware interrupts are taken as real IRQ exceptions. No BIOS file is needed: a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`.
 - **Halt and IntrWait:** both stop the CPU until an interrupt. IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware.
 - **BIOS calls:** these are emulated in C++ with estimated cycle costs. BgAffineSet and ObjAffineSet use a 256-step sine table in 1.14 fixed point, as the BIOS does.
@@ -107,7 +108,7 @@ The sound unit follows GBATEK:
 ### Known gaps
 
 - the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
-- some BIOS calls, such as HuffUnComp and ArcTan
+- some BIOS calls, such as ArcTan and ArcTan2
 - windows and mosaic
 - color effects other than semi-transparent objects
 - affine bitmap modes

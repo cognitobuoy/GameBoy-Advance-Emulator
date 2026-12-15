@@ -146,12 +146,16 @@ constexpr std::uint32_t thumbMultipleTransferMask = 0xF000U;
 constexpr std::uint32_t thumbMultipleTransferPattern = 0xC000U;
 
 // BIOS calls supported by this core (GBA BIOS SWI numbers).
+// RCNT, the serial port mode register, relative to the I/O base.
+constexpr std::uint32_t serialModeControlOffset = 0x134U;
+
 constexpr std::uint32_t softwareInterruptRegisterRamReset = 0x01U;
 constexpr std::uint32_t softwareInterruptHalt = 0x02U;
 constexpr std::uint32_t softwareInterruptDiv = 0x06U;
 constexpr std::uint32_t softwareInterruptDivArm = 0x07U;
 constexpr std::uint32_t softwareInterruptSqrt = 0x08U;
 constexpr std::uint32_t softwareInterruptLz77Wram = 0x11U;
+constexpr std::uint32_t softwareInterruptHuffman = 0x13U;
 constexpr std::uint32_t softwareInterruptLz77Vram = 0x12U;
 constexpr std::uint32_t softwareInterruptBitUnpack = 0x10U;
 constexpr std::uint32_t softwareInterruptRunLengthWram = 0x14U;
@@ -586,6 +590,10 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory, S
     io_.assign(ioSize, 0);
     // The BIOS leaves SOUNDBIAS at its 0x200 midpoint.
     io_[soundBiasOffset + 1U] = 0x02U;
+    // The BIOS boot leaves RCNT at 0x8000 (serial port in general-purpose mode). Games read
+    // this to tell a normal cartridge boot from a link-cable boot: Sonic Advance 2 checks
+    // (RCNT & 0xC000) == 0x8000 and otherwise starts as a single-cartridge multiplayer guest.
+    io_[serialModeControlOffset + 1U] = 0x80U;
     pixels_.assign(static_cast<std::size_t>(screenWidth) * screenHeight, 0xFF000000U);
     bios_ = BuildBios();
     biosLatch_ = biosStartupLatch;
@@ -944,11 +952,12 @@ std::uint32_t EmulatorCore::ReadCpuWord(std::uint32_t address) const
     return std::rotr(Read32(address), static_cast<int>((address & 3U) * 8U));
 }
 
-std::uint16_t EmulatorCore::ReadCpuHalfword(std::uint32_t address) const
+std::uint32_t EmulatorCore::ReadCpuHalfword(std::uint32_t address) const
 {
-    // ARM7TDMI LDRH discards address bit zero and rotates an odd read by eight bits.
-    const auto value = Read16(address & ~1U);
-    return (address & 1U) == 0U ? value : static_cast<std::uint16_t>((value >> 8U) | (value << 8U));
+    // ARM7TDMI LDRH discards address bit zero and rotates an odd read right by eight bits
+    // across the whole 32-bit register, so the low byte lands in bits 24-31.
+    const auto value = static_cast<std::uint32_t>(Read16(address & ~1U));
+    return (address & 1U) == 0U ? value : std::rotr(value, 8);
 }
 
 std::int32_t EmulatorCore::ReadCpuSignedHalfword(std::uint32_t address) const
@@ -1159,6 +1168,9 @@ void EmulatorCore::Write32(std::uint32_t address, std::uint32_t value)
         Write8(address, static_cast<std::uint8_t>(value >> ((address & 3U) * 8U)));
         return;
     }
+    // Word bus accesses ignore address bits 0-1; without this a store to base + 3 would split
+    // into halfwords at base + 2 and base + 4 and overwrite part of the following word.
+    address &= ~3U;
     Write16(address, static_cast<std::uint16_t>(value));
     Write16(address + 2U, static_cast<std::uint16_t>(value >> 16U));
 }
@@ -1610,7 +1622,9 @@ void EmulatorCore::StepArm()
         {
             Write16(transferAddress, static_cast<std::uint16_t>(registers_[destination]));
         }
-        if ((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U)
+        // As with LDR, a loaded value wins over write-back to the same register.
+        if (((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U) &&
+            !(load && baseRegister == destination))
         {
             registers_[baseRegister] = adjusted;
         }
@@ -1656,7 +1670,11 @@ void EmulatorCore::StepArm()
             // ARM7 stores PC as instruction address + 12, one word ahead of its normal read value.
             Write32(transferAddress, registers_[rd] + (rd == 15U ? 8U : 0U));
         }
-        if ((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U)
+        // When a load's base register is also its destination, the loaded value wins over
+        // the write-back.
+        const bool load = (instruction & (1U << 20U)) != 0U;
+        if (((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U) &&
+            !(load && rn == rd))
         {
             registers_[rn] = adjusted;
         }
@@ -1666,8 +1684,12 @@ void EmulatorCore::StepArm()
     if ((instruction & armBlockTransferMask) == armBlockTransferPattern)
     {
         const auto baseRegister = (instruction >> 16U) & 15U;
-        const auto registerList = instruction & 0xFFFFU;
-        const auto count = static_cast<std::uint32_t>(std::popcount(registerList));
+        // An empty register list transfers only R15 but moves the base by 0x40, as if all
+        // sixteen registers were listed (ARMv4 behavior, GBATEK).
+        const bool emptyList = (instruction & 0xFFFFU) == 0U;
+        const auto registerList = emptyList ? (1U << 15U) : instruction & 0xFFFFU;
+        const auto count =
+            emptyList ? 16U : static_cast<std::uint32_t>(std::popcount(registerList));
         const bool preIndex = (instruction & (1U << 24U)) != 0U;
         const bool up = (instruction & (1U << 23U)) != 0U;
         const bool writeBack = (instruction & (1U << 21U)) != 0U;
@@ -1710,7 +1732,14 @@ void EmulatorCore::StepArm()
             }
             else
             {
+                // With write-back, a base register that is not the lowest listed register is
+                // stored after the base update has already happened (ARM7TDMI behavior).
+                const bool storesUpdatedBase =
+                    writeBack && registerIndex == baseRegister &&
+                    static_cast<std::uint32_t>(std::countr_zero(registerList)) != baseRegister;
+                const auto updatedBase = up ? base + count * 4U : base - count * 4U;
                 const auto value = registerIndex == 15U ? registers_[15] + 8U
+                                   : storesUpdatedBase  ? updatedBase
                                    : userBankTransfer   ? UserRegister(registerIndex)
                                                         : registers_[registerIndex];
                 Write32(transferAddress, value);
@@ -1743,6 +1772,11 @@ void EmulatorCore::StepArm()
     const auto rd = (instruction >> 12U) & 15U;
     const bool oldCarry = (cpsr_ & flagCarry) != 0U;
     ShiftedOperand shiftedOperand{0U, oldCarry};
+    // A register-specified shift takes an extra internal cycle, during which the pipeline
+    // advances: PC then reads as the instruction address + 12 instead of + 8 (GBATEK).
+    const bool shiftByRegister =
+        (instruction & (1U << 25U)) == 0U && (instruction & (1U << 4U)) != 0U;
+    const auto programCounterOffset = shiftByRegister ? 8U : 4U;
     if ((instruction & (1U << 25U)) != 0U)
     {
         const auto rotation = ((instruction >> 8U) & 15U) * 2U;
@@ -1755,8 +1789,7 @@ void EmulatorCore::StepArm()
     else
     {
         const auto rm = instruction & 15U;
-        const auto registerValue = registers_[rm] + (rm == 15U ? 4U : 0U);
-        const bool shiftByRegister = (instruction & (1U << 4U)) != 0U;
+        const auto registerValue = registers_[rm] + (rm == 15U ? programCounterOffset : 0U);
         const auto shiftAmount = shiftByRegister ? registers_[(instruction >> 8U) & 15U] & 0xFFU
                                                  : (instruction >> 7U) & 31U;
         if (shiftByRegister)
@@ -1767,7 +1800,7 @@ void EmulatorCore::StepArm()
                                       shiftByRegister, oldCarry);
     }
     const auto operand = shiftedOperand.value;
-    const auto left = registers_[rn] + (rn == 15U ? 4U : 0U);
+    const auto left = registers_[rn] + (rn == 15U ? programCounterOffset : 0U);
     std::uint32_t result = 0;
     bool writeResult = true;
     bool setFlags = (instruction & (1U << 20U)) != 0U;
@@ -1843,6 +1876,13 @@ void EmulatorCore::StepArm()
     if (writeResult)
     {
         registers_[rd] = rd == 15U ? result & ~3U : result;
+    }
+    if (!writeResult && rd == 15U && BankIndex(cpsr_) != 0U)
+    {
+        // TST/TEQ/CMP/CMN with Rd = PC are the ARMv3 "P" forms: in a privileged mode they copy
+        // SPSR to CPSR instead of setting flags from the result (GBATEK ARM opcodes).
+        SwitchProcessorMode(SavedStatus());
+        return;
     }
     if (setFlags)
     {
@@ -2400,6 +2440,76 @@ void EmulatorCore::LogUnimplementedInstruction(std::uint32_t address, std::uint3
                     static_cast<unsigned int>(instruction), static_cast<unsigned int>(address));
 }
 
+void EmulatorCore::DecompressHuffman(std::uint32_t source, std::uint32_t destination)
+{
+    // HuffUnComp, as described in GBATEK. The header holds the data unit width (bits 0-3, 4 or
+    // 8), the compression type (bits 4-7, 2 for Huffman), and the output size (bits 8-31).
+    // The tree table follows: its first byte is (table size / 2) - 1 and the root node comes
+    // next. Each node's bits 0-5 give the offset to its pair of children at
+    // (node address & ~1) + offset * 2 + 2 (child 0) and the byte after it (child 1); bit 7
+    // marks child 0 as a data byte and bit 6 marks child 1. The bitstream starts after the
+    // table and is read in 32-bit units, most significant bit first. Output is assembled from
+    // the lowest bits up and written as 32-bit words, which keeps VRAM destinations intact.
+    const auto header = Read32(source);
+    const auto dataBits = header & 15U;
+    const auto outputSize = (header >> 8U) & 0x00FFFFFFU;
+    constexpr std::uint32_t huffmanType = 2U;
+    constexpr std::uint32_t maximumDecompressedSize = 16U * 1024U * 1024U;
+    if ((dataBits != 4U && dataBits != 8U) || ((header >> 4U) & 15U) != huffmanType ||
+        outputSize > maximumDecompressedSize)
+    {
+        return;
+    }
+
+    const auto treeAddress = source + 4U;
+    const auto rootAddress = treeAddress + 1U;
+    auto streamAddress = treeAddress + (static_cast<std::uint32_t>(Read8(treeAddress)) + 1U) * 2U;
+    const auto dataMask = (1U << dataBits) - 1U;
+    // A malformed tree may never reach a data node; stop once no valid tree could need more
+    // input (each data unit takes at most one bit per tree level, and the table has at most
+    // 512 bytes, so a path is under 256 nodes deep).
+    const auto maximumStreamWords =
+        static_cast<std::uint64_t>(outputSize) * 8U / dataBits * 256U / 32U + 1U;
+    // The BIOS walks the tree one bit at a time: roughly 24 cycles per output byte.
+    pendingCycles_ += outputSize * 24U;
+
+    auto nodeAddress = rootAddress;
+    auto node = Read8(rootAddress);
+    std::uint32_t outputWord = 0U;
+    std::uint32_t outputShift = 0U;
+    std::uint32_t written = 0U;
+    for (std::uint64_t streamWord = 0U; written < outputSize && streamWord < maximumStreamWords;
+         ++streamWord)
+    {
+        const auto bits = Read32(streamAddress);
+        streamAddress += 4U;
+        for (std::uint32_t bit = 0U; bit < 32U && written < outputSize; ++bit)
+        {
+            const bool takeChildOne = (bits & (0x80000000U >> bit)) != 0U;
+            const auto childPair = (nodeAddress & ~1U) + (node & 0x3FU) * 2U + 2U;
+            const auto childAddress = takeChildOne ? childPair + 1U : childPair;
+            const bool childIsData = (node & (takeChildOne ? 0x40U : 0x80U)) != 0U;
+            if (!childIsData)
+            {
+                nodeAddress = childAddress;
+                node = Read8(childAddress);
+                continue;
+            }
+            outputWord |= (Read8(childAddress) & dataMask) << outputShift;
+            outputShift += dataBits;
+            if (outputShift == 32U)
+            {
+                Write32(destination + written, outputWord);
+                written += 4U;
+                outputWord = 0U;
+                outputShift = 0U;
+            }
+            nodeAddress = rootAddress;
+            node = Read8(rootAddress);
+        }
+    }
+}
+
 void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 {
     // BIOS calls are serviced in C++, so charge estimates of the real BIOS's entry, dispatch, and
@@ -2454,6 +2564,11 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
                 packedWord = 0U;
             }
         }
+        return;
+    }
+    if (number == softwareInterruptHuffman)
+    {
+        DecompressHuffman(registers_[0], registers_[1]);
         return;
     }
     if (number == softwareInterruptLz77Wram || number == softwareInterruptLz77Vram ||

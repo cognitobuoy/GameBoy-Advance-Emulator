@@ -85,21 +85,31 @@ class EmulatorCore
     void WriteCartridgeSave(std::uint32_t address, std::uint8_t value);
     [[nodiscard]] std::uint16_t ReadEepromBit() const;
     void WriteEepromBit(std::uint16_t value);
+    [[nodiscard]] std::uint32_t AccessCycles(std::uint32_t address, std::uint32_t width,
+                                             bool sequential) const;
+    [[nodiscard]] std::uint32_t FetchCycles(std::uint32_t address, std::uint32_t width) const;
+    void AddDataCycles(std::uint32_t address, std::uint32_t width, std::uint32_t count = 1U);
+    [[nodiscard]] std::uint32_t StepCpu();
     void StepArm();
     void StepThumb();
-    void AdvanceVideoClock();
     void AdvanceVideoCycles(std::uint32_t cycles);
+    [[nodiscard]] std::uint32_t CyclesUntilNextEvent() const;
     void AdvanceTimers(std::uint32_t cycles);
     [[nodiscard]] std::uint32_t AdvanceTimer(std::size_t timer, std::uint32_t ticks);
-    void ServiceInterrupt();
+    void EnterIrqException();
     void SwitchProcessorMode(std::uint32_t cpsr);
+    [[nodiscard]] std::uint32_t SavedStatus() const;
+    void SetSavedStatus(std::uint32_t value);
+    [[nodiscard]] std::uint32_t UserRegister(std::uint32_t index) const;
+    void SetUserRegister(std::uint32_t index, std::uint32_t value);
     [[nodiscard]] bool InterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
     void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
-    void Render();
-    void
-    RenderObjects(const std::array<std::uint8_t, screenWidth * screenHeight>& backgroundPriority);
+    void ReloadAffineReference(std::size_t background, std::size_t coordinate);
+    void RenderScanline(std::uint32_t line);
+    void RenderObjects(std::uint32_t line,
+                       const std::array<std::uint8_t, screenWidth>& backgroundPriority);
     void MixAudioFrame();
 
     memory::Vector<std::uint8_t> rom_;
@@ -137,21 +147,29 @@ class EmulatorCore
     bool saveDirty_{false};
     bool saveTypeInferred_{false};
     std::array<bool, 4U> soundChannelEnabled_{};
+    memory::Vector<std::uint8_t> bios_;
     std::uint32_t registers_[16]{};
-    std::uint32_t userStackPointer_{0};
-    std::uint32_t userLinkRegister_{0};
-    std::uint32_t irqStackPointer_{0};
-    std::uint32_t irqLinkRegister_{0};
-    std::uint32_t spsrIrq_{0};
+    // Registers of inactive processor modes. Banks are indexed by BankIndex(): user/system,
+    // FIQ, IRQ, supervisor, abort, and undefined. The active mode's values live in registers_.
+    std::array<std::uint32_t, 6U> bankedStackPointer_{};
+    std::array<std::uint32_t, 6U> bankedLinkRegister_{};
+    std::array<std::uint32_t, 6U> savedStatus_{};
+    std::array<std::uint32_t, 5U> userHighRegisters_{};
+    std::array<std::uint32_t, 5U> fiqHighRegisters_{};
+    std::uint32_t biosLatch_{0};
     std::uint16_t displayControl_{0};
     std::uint16_t keyInput_{0x03FF};
-    std::uint16_t waitingInterruptMask_{0};
     std::uint64_t videoCycles_{0};
     std::uint32_t cpsr_{0x1F};
-    bool waitingForFrame_{false};
-    bool waitingForInterrupt_{false};
-    bool waitingRequiresEnabledInterrupt_{false};
-    bool runningInterruptHandler_{false};
+    std::uint32_t pendingCycles_{0};
+    std::uint32_t dmaStallCycles_{0};
+    std::array<std::array<std::int32_t, 2U>, 2U> affineReference_{};
+    std::uint16_t intrWaitMask_{0};
+    std::uint32_t intrWaitReturnAddress_{0};
+    std::uint32_t intrWaitMode_{0};
+    bool intrWaitActive_{false};
+    bool halted_{false};
+    bool frameComplete_{false};
     bool loggedUnimplementedInstruction_{false};
     std::uint64_t instructionsExecuted_{0};
     std::uint32_t unimplementedInstructionAddress_{0};

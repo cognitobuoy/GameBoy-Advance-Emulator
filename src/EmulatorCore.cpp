@@ -25,8 +25,22 @@ constexpr std::uint32_t flagCarry = 1U << 29U;
 constexpr std::uint32_t flagOverflow = 1U << 28U;
 constexpr std::uint32_t thumbStateBit = 1U << 5U;
 constexpr std::uint32_t processorModeMask = 0x1FU;
+constexpr std::uint32_t processorModeUser = 0x10U;
+constexpr std::uint32_t processorModeFiq = 0x11U;
 constexpr std::uint32_t processorModeIrq = 0x12U;
+constexpr std::uint32_t processorModeSupervisor = 0x13U;
+constexpr std::uint32_t processorModeAbort = 0x17U;
+constexpr std::uint32_t processorModeUndefined = 0x1BU;
+constexpr std::uint32_t processorModeSystem = 0x1FU;
 constexpr std::uint32_t interruptDisableBit = 1U << 7U;
+constexpr std::uint32_t biosSize = 16U * 1024U;
+constexpr std::uint32_t irqVectorAddress = 0x18U;
+// The value a real BIOS leaves on its open bus after the boot sequence hands off to the cartridge.
+constexpr std::uint32_t biosStartupLatch = 0xE129F000U;
+constexpr std::uint32_t haltControlOffset = 0x301U;
+constexpr std::uint32_t waitControlOffset = 0x204U;
+constexpr std::uint16_t prefetchEnableBit = 1U << 14U;
+constexpr std::uint16_t interruptRequestMask = 0x3FFFU;
 
 // GBA memory map regions and backing-store sizes.
 constexpr std::uint32_t externalWorkRamBase = 0x02000000U;
@@ -38,7 +52,6 @@ constexpr std::uint32_t verticalCountAddress = ioBase + 0x06U;
 constexpr std::uint32_t interruptEnableAddress = ioBase + 0x200U;
 constexpr std::uint32_t interruptFlagAddress = ioBase + 0x202U;
 constexpr std::uint32_t interruptMasterEnableAddress = ioBase + 0x208U;
-constexpr std::uint32_t userInterruptHandlerAddress = 0x03007FFCU;
 constexpr std::uint32_t biosInterruptCheckFlagAddress = 0x03007FF8U;
 constexpr std::uint32_t blendControlAddress = ioBase + 0x50U;
 constexpr std::uint32_t blendAlphaAddress = ioBase + 0x52U;
@@ -47,7 +60,6 @@ constexpr std::uint16_t vblankInterruptBit = 1U;
 constexpr std::uint16_t hblankInterruptBit = 1U << 1U;
 constexpr std::uint16_t vcountInterruptBit = 1U << 2U;
 constexpr std::uint16_t keypadInterruptBit = 1U << 12U;
-constexpr std::uint16_t dmaInterruptMask = (1U << 8U) | (1U << 9U) | (1U << 10U) | (1U << 11U);
 constexpr std::uint16_t vblankIrqEnableBit = 1U << 3U;
 constexpr std::uint16_t keypadIrqEnableBit = 1U << 14U;
 constexpr std::uint16_t keypadIrqConditionBit = 1U << 15U;
@@ -59,7 +71,6 @@ constexpr std::uint32_t timerRegisterStride = 4U;
 constexpr std::uint16_t timerCascadeBit = 1U << 2U;
 constexpr std::uint16_t timerIrqEnableBit = 1U << 6U;
 constexpr std::uint16_t timerEnableBit = 1U << 7U;
-constexpr std::uint16_t timerInterruptMask = (1U << 3U) | (1U << 4U) | (1U << 5U) | (1U << 6U);
 constexpr std::uint32_t paletteRamBase = 0x05000000U;
 constexpr std::uint32_t videoRamBase = 0x06000000U;
 constexpr std::uint32_t objectRamBase = 0x07000000U;
@@ -170,6 +181,7 @@ enum ThumbAluOpcode : std::uint32_t
     thumbArithmeticShiftRight = 4,
     thumbAddCarry = 5,
     thumbSubtractCarry = 6,
+    thumbRotateRight = 7,
     thumbTest = 8,
     thumbNegate = 9,
     thumbCompare = 10,
@@ -277,6 +289,75 @@ struct ShiftedOperand
 [[nodiscard]] bool IsThumb(std::uint32_t cpsr)
 {
     return (cpsr & thumbStateBit) != 0U;
+}
+
+// ARM7TDMI multiplies stop early once the remaining multiplier bits are all zero (or, for signed
+// forms, all one), taking one to four internal cycles.
+[[nodiscard]] std::uint32_t MultiplyCycles(std::uint32_t multiplier, bool signedOperand)
+{
+    std::uint32_t cycles = 1U;
+    for (std::uint32_t shift = 8U; shift < 32U; shift += 8U)
+    {
+        const auto upper = multiplier >> shift;
+        const auto ones = 0xFFFFFFFFU >> shift;
+        if (upper == 0U || (signedOperand && upper == ones))
+        {
+            break;
+        }
+        ++cycles;
+    }
+    return cycles;
+}
+
+// Maps a CPSR mode to its register bank: user/system share bank zero, and only banks one to
+// five have a saved program status register.
+[[nodiscard]] std::size_t BankIndex(std::uint32_t mode)
+{
+    switch (mode & processorModeMask)
+    {
+    case processorModeFiq:
+        return 1U;
+    case processorModeIrq:
+        return 2U;
+    case processorModeSupervisor:
+        return 3U;
+    case processorModeAbort:
+        return 4U;
+    case processorModeUndefined:
+        return 5U;
+    default:
+        return 0U;
+    }
+}
+
+void WriteBiosWord(memory::Vector<std::uint8_t>& bios, std::size_t offset, std::uint32_t value)
+{
+    bios[offset] = static_cast<std::uint8_t>(value);
+    bios[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    bios[offset + 2U] = static_cast<std::uint8_t>(value >> 16U);
+    bios[offset + 3U] = static_cast<std::uint8_t>(value >> 24U);
+}
+
+// Builds the replacement BIOS. Software interrupts are serviced in C++, but hardware interrupts
+// run this ARM code exactly as the real BIOS IRQ handler at 0x128 does: save the scratch
+// registers, call the handler stored at 0x03007FFC, restore, and return with SUBS PC, LR, #4.
+[[nodiscard]] memory::Vector<std::uint8_t> BuildBios()
+{
+    memory::Vector<std::uint8_t> bios(biosSize, 0U);
+    WriteBiosWord(bios, 0x000U, 0xE59FF1F8U); // Reset: LDR PC, [PC, #0x1F8] -> cartridge entry.
+    WriteBiosWord(bios, 0x008U,
+                  0xE1B0F00EU); // SWI vector: MOVS PC, LR (calls are serviced in C++).
+    WriteBiosWord(bios, irqVectorAddress, 0xEA000042U); // IRQ vector: B 0x128.
+    WriteBiosWord(bios, 0x128U, 0xE92D500FU);           // STMFD SP!, {R0-R3, R12, LR}
+    WriteBiosWord(bios, 0x12CU, 0xE3A00301U);           // MOV R0, #0x04000000
+    WriteBiosWord(bios, 0x130U, 0xE5101004U); // LDR R1, [R0, #-4] reads 0x03007FFC's mirror.
+    WriteBiosWord(bios, 0x134U, 0xE3510000U); // CMP R1, #0 skips an unset handler.
+    WriteBiosWord(bios, 0x138U, 0xE28FE000U); // ADD LR, PC, #0 returns to 0x140.
+    WriteBiosWord(bios, 0x13CU, 0x112FFF11U); // BXNE R1
+    WriteBiosWord(bios, 0x140U, 0xE8BD500FU); // LDMFD SP!, {R0-R3, R12, LR}
+    WriteBiosWord(bios, 0x144U, 0xE25EF004U); // SUBS PC, LR, #4 restores the interrupted CPSR.
+    WriteBiosWord(bios, 0x200U, cartridgeBase);
+    return bios;
 }
 
 [[nodiscard]] std::uint32_t ExpandColor(std::uint16_t color)
@@ -432,23 +513,34 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     oam_.assign(objectRamSize, 0);
     io_.assign(ioSize, 0);
     pixels_.assign(static_cast<std::size_t>(screenWidth) * screenHeight, 0xFF000000U);
+    bios_ = BuildBios();
+    biosLatch_ = biosStartupLatch;
     std::fill(std::begin(registers_), std::end(registers_), 0U);
+    bankedStackPointer_.fill(0U);
+    bankedLinkRegister_.fill(0U);
+    savedStatus_.fill(0U);
+    userHighRegisters_.fill(0U);
+    fiqHighRegisters_.fill(0U);
+    // The BIOS boot sequence leaves these stack pointers and starts the cartridge in System mode.
     registers_[13] = internalWorkRamBase + internalWorkRamSize - 0x100U;
-    userStackPointer_ = registers_[13];
-    userLinkRegister_ = 0U;
-    irqStackPointer_ = internalWorkRamBase + internalWorkRamSize - 0x60U;
-    irqLinkRegister_ = 0U;
-    spsrIrq_ = 0U;
+    bankedStackPointer_[BankIndex(processorModeIrq)] =
+        internalWorkRamBase + internalWorkRamSize - 0x60U;
+    bankedStackPointer_[BankIndex(processorModeSupervisor)] =
+        internalWorkRamBase + internalWorkRamSize - 0x20U;
     registers_[15] = cartridgeBase;
-    cpsr_ = 0x1FU;
+    cpsr_ = processorModeSystem;
     displayControl_ = 0;
     keyInput_ = 0x03FF;
-    waitingInterruptMask_ = 0U;
     videoCycles_ = 0U;
-    waitingForFrame_ = false;
-    waitingForInterrupt_ = false;
-    waitingRequiresEnabledInterrupt_ = false;
-    runningInterruptHandler_ = false;
+    pendingCycles_ = 0U;
+    dmaStallCycles_ = 0U;
+    affineReference_ = {};
+    intrWaitMask_ = 0U;
+    intrWaitReturnAddress_ = 0U;
+    intrWaitMode_ = 0U;
+    intrWaitActive_ = false;
+    halted_ = false;
+    frameComplete_ = false;
     loggedUnimplementedInstruction_ = false;
     instructionsExecuted_ = 0U;
     unimplementedInstructionAddress_ = 0U;
@@ -499,23 +591,29 @@ bool EmulatorCore::Unload()
     timerCounter_.fill(0U);
     timerPrescalerPhase_.fill(0U);
     soundChannelEnabled_.fill(false);
-    waitingInterruptMask_ = 0U;
-    waitingForInterrupt_ = false;
-    waitingRequiresEnabledInterrupt_ = false;
     noiseLfsr_ = 0x7FFFU;
     audioSampleRemainder_ = 0U;
+    memory::Vector<std::uint8_t>().swap(bios_);
+    biosLatch_ = 0U;
     std::fill(std::begin(registers_), std::end(registers_), 0U);
-    userStackPointer_ = 0U;
-    userLinkRegister_ = 0U;
-    irqStackPointer_ = 0U;
-    irqLinkRegister_ = 0U;
-    spsrIrq_ = 0U;
+    bankedStackPointer_.fill(0U);
+    bankedLinkRegister_.fill(0U);
+    savedStatus_.fill(0U);
+    userHighRegisters_.fill(0U);
+    fiqHighRegisters_.fill(0U);
     displayControl_ = 0U;
     keyInput_ = 0x03FFU;
     videoCycles_ = 0U;
-    cpsr_ = 0x1FU;
-    waitingForFrame_ = false;
-    runningInterruptHandler_ = false;
+    cpsr_ = processorModeSystem;
+    pendingCycles_ = 0U;
+    dmaStallCycles_ = 0U;
+    affineReference_ = {};
+    intrWaitMask_ = 0U;
+    intrWaitReturnAddress_ = 0U;
+    intrWaitMode_ = 0U;
+    intrWaitActive_ = false;
+    halted_ = false;
+    frameComplete_ = false;
     loggedUnimplementedInstruction_ = false;
     instructionsExecuted_ = 0U;
     unimplementedInstructionAddress_ = 0U;
@@ -567,6 +665,16 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
          saveType_ == saveTypeFlash128))
     {
         return ReadCartridgeSave(address);
+    }
+    if (region == 0U && address < biosSize && !bios_.empty())
+    {
+        // The BIOS is readable only while executing inside it; other reads see the last opcode
+        // the BIOS fetched.
+        if (registers_[15] < biosSize)
+        {
+            return bios_[address];
+        }
+        return static_cast<std::uint8_t>(biosLatch_ >> ((address & 3U) * 8U));
     }
     if (region == (externalWorkRamBase >> 24U))
     {
@@ -768,9 +876,23 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
                 }
             }
         }
+        else if (ioOffset == haltControlOffset)
+        {
+            // HALTCNT bit 7 selects Stop mode; this core treats Stop like Halt.
+            halted_ = true;
+        }
         else
         {
             io_[ioOffset] = value;
+            // Writing a BG2/BG3 reference point reloads that coordinate's internal counter.
+            if (ioOffset >= 0x028U && ioOffset < 0x030U)
+            {
+                ReloadAffineReference(0U, (ioOffset - 0x028U) / 4U);
+            }
+            else if (ioOffset >= 0x038U && ioOffset < 0x040U)
+            {
+                ReloadAffineReference(1U, (ioOffset - 0x038U) / 4U);
+            }
             if ((ioOffset == 0x065U || ioOffset == 0x06DU || ioOffset == 0x075U ||
                  ioOffset == 0x07DU) &&
                 (value & 0x80U) != 0U && (io_[soundControlMasterOffset] & 0x80U) != 0U)
@@ -1152,7 +1274,6 @@ void EmulatorCore::WriteEepromBit(std::uint16_t value)
 void EmulatorCore::StepArm()
 {
     ++instructionsExecuted_;
-    AdvanceVideoClock();
     const auto address = registers_[15];
     const auto instruction = Read32(address);
     registers_[15] += 4U;
@@ -1173,7 +1294,8 @@ void EmulatorCore::StepArm()
     // SWI delegates BIOS services such as CpuSet to the software-interrupt handler.
     if ((instruction & 0x0F000000U) == 0x0F000000U)
     {
-        HandleSoftwareInterrupt(instruction & 0x00FFFFFFU);
+        // The BIOS reads an ARM SWI's function number from comment bits 16-23.
+        HandleSoftwareInterrupt((instruction >> 16U) & 0xFFU);
         return;
     }
     // BX uses bit zero of its target to switch between ARM and Thumb state.
@@ -1189,8 +1311,7 @@ void EmulatorCore::StepArm()
     {
         const auto destination = (instruction >> 12U) & 15U;
         const bool savedStatus = (instruction & (1U << 22U)) != 0U;
-        registers_[destination] =
-            savedStatus ? ((cpsr_ & processorModeMask) == processorModeIrq ? spsrIrq_ : 0U) : cpsr_;
+        registers_[destination] = savedStatus ? SavedStatus() : cpsr_;
         return;
     }
     if ((instruction & armMsrRegisterMask) == armMsrRegisterPattern ||
@@ -1212,13 +1333,16 @@ void EmulatorCore::StepArm()
         }
         if ((instruction & (1U << 22U)) != 0U)
         {
-            if ((cpsr_ & processorModeMask) == processorModeIrq)
-            {
-                spsrIrq_ = (spsrIrq_ & ~writeMask) | (source & writeMask);
-            }
+            SetSavedStatus((SavedStatus() & ~writeMask) | (source & writeMask));
         }
         else
         {
+            // User mode may change only the condition flags, and MSR never changes the T bit.
+            if ((cpsr_ & processorModeMask) == processorModeUser)
+            {
+                writeMask &= 0xFF000000U;
+            }
+            writeMask &= ~thumbStateBit;
             SwitchProcessorMode((cpsr_ & ~writeMask) | (source & writeMask));
         }
         return;
@@ -1229,6 +1353,10 @@ void EmulatorCore::StepArm()
         const auto base = registers_[(instruction >> 16U) & 15U];
         const auto destination = (instruction >> 12U) & 15U;
         const auto source = registers_[instruction & 15U];
+        const auto swapWidth = (instruction & (1U << 22U)) != 0U ? 8U : 32U;
+        AddDataCycles(base, swapWidth);
+        AddDataCycles(base, swapWidth);
+        pendingCycles_ += 1U;
         if ((instruction & (1U << 22U)) != 0U)
         {
             const auto previous = Read8(base);
@@ -1264,6 +1392,7 @@ void EmulatorCore::StepArm()
         const bool accumulate = (instruction & (1U << 21U)) != 0U;
         const auto lowRegister = (instruction >> 12U) & 15U;
         const auto highRegister = (instruction >> 16U) & 15U;
+        pendingCycles_ += MultiplyCycles(right, signedMultiply) + (accumulate ? 2U : 1U);
         std::uint64_t result =
             signedMultiply ? static_cast<std::uint64_t>(
                                  static_cast<std::int64_t>(static_cast<std::int32_t>(left)) *
@@ -1290,9 +1419,11 @@ void EmulatorCore::StepArm()
         const auto left = registers_[(instruction >> 8U) & 15U];
         const auto right = registers_[instruction & 15U];
         auto result = left * right;
+        pendingCycles_ += MultiplyCycles(left, true);
         if ((instruction & (1U << 21U)) != 0U)
         {
             result += registers_[accumulator];
+            pendingCycles_ += 1U;
         }
         registers_[destination] = result;
         if ((instruction & (1U << 20U)) != 0U)
@@ -1311,11 +1442,13 @@ void EmulatorCore::StepArm()
         const bool immediateOffset = (instruction & (1U << 22U)) != 0U;
         const auto offset = immediateOffset ? (((instruction >> 4U) & 0xF0U) | (instruction & 15U))
                                             : registers_[instruction & 15U];
-        const auto base = registers_[baseRegister];
+        const auto base = registers_[baseRegister] + (baseRegister == 15U ? 4U : 0U);
         const auto adjusted = (instruction & (1U << 23U)) != 0U ? base + offset : base - offset;
         const auto transferAddress = (instruction & (1U << 24U)) != 0U ? adjusted : base;
+        AddDataCycles(transferAddress, type == 2U ? 8U : 16U);
         if (load)
         {
+            pendingCycles_ += 1U;
             if (type == 1U)
             {
                 registers_[destination] = ReadCpuHalfword(transferAddress);
@@ -1361,8 +1494,10 @@ void EmulatorCore::StepArm()
         const auto adjusted = up ? base + offset : base - offset;
         const auto transferAddress = (instruction & (1U << 24U)) != 0U ? adjusted : base;
         const bool byte = (instruction & (1U << 22U)) != 0U;
+        AddDataCycles(transferAddress, byte ? 8U : 32U);
         if ((instruction & (1U << 20U)) != 0U)
         {
+            pendingCycles_ += 1U;
             registers_[rd] = byte ? Read8(transferAddress) : ReadCpuWord(transferAddress);
             if (rd == 15U)
             {
@@ -1403,6 +1538,11 @@ void EmulatorCore::StepArm()
             up ? base + (preIndex ? 4U : 0U) : base - count * 4U + (preIndex ? 0U : 4U);
         auto transferAddress = start;
         std::uint32_t loadedProgramCounter = registers_[15];
+        AddDataCycles(start, 32U, count);
+        if (load)
+        {
+            pendingCycles_ += 1U;
+        }
         for (std::uint32_t registerIndex = 0; registerIndex < 16U; ++registerIndex)
         {
             if ((registerList & (1U << registerIndex)) == 0U)
@@ -1416,44 +1556,33 @@ void EmulatorCore::StepArm()
                 {
                     loadedProgramCounter = value;
                 }
-                // IRQ mode has a separate user SP/LR bank; ^ transfers access that bank.
-                if (userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
-                    registerIndex == 13U)
+                // ^ without PC transfers the User-mode registers from a privileged mode.
+                else if (userBankTransfer)
                 {
-                    userStackPointer_ = value;
+                    SetUserRegister(registerIndex, value);
                 }
-                else if (userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
-                         registerIndex == 14U)
-                {
-                    userLinkRegister_ = value;
-                }
-                else if (registerIndex != 15U)
+                else
                 {
                     registers_[registerIndex] = value;
                 }
             }
             else
             {
-                const auto value =
-                    userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
-                            registerIndex == 13U
-                        ? userStackPointer_
-                    : userBankTransfer && (cpsr_ & processorModeMask) == processorModeIrq &&
-                            registerIndex == 14U
-                        ? userLinkRegister_
-                        : registers_[registerIndex] + (registerIndex == 15U ? 8U : 0U);
+                const auto value = registerIndex == 15U ? registers_[15] + 8U
+                                   : userBankTransfer   ? UserRegister(registerIndex)
+                                                        : registers_[registerIndex];
                 Write32(transferAddress, value);
             }
             transferAddress += 4U;
         }
-        if (writeBack)
+        if (writeBack && !(load && (registerList & (1U << baseRegister)) != 0U))
         {
             registers_[baseRegister] = up ? base + count * 4U : base - count * 4U;
         }
-        if (exceptionReturn && (cpsr_ & processorModeMask) == processorModeIrq)
+        if (exceptionReturn && BankIndex(cpsr_) != 0U)
         {
-            // LDM^ including PC restores the interrupted CPSR from the IRQ SPSR.
-            SwitchProcessorMode(spsrIrq_);
+            // LDM^ including PC restores the interrupted CPSR from the current mode's SPSR.
+            SwitchProcessorMode(SavedStatus());
         }
         if (load && (registerList & (1U << 15U)) != 0U)
         {
@@ -1488,6 +1617,10 @@ void EmulatorCore::StepArm()
         const bool shiftByRegister = (instruction & (1U << 4U)) != 0U;
         const auto shiftAmount = shiftByRegister ? registers_[(instruction >> 8U) & 15U] & 0xFFU
                                                  : (instruction >> 7U) & 31U;
+        if (shiftByRegister)
+        {
+            pendingCycles_ += 1U;
+        }
         shiftedOperand = ShiftOperand(registerValue, (instruction >> 5U) & 3U, shiftAmount,
                                       shiftByRegister, oldCarry);
     }
@@ -1558,9 +1691,10 @@ void EmulatorCore::StepArm()
         LogUnimplementedInstruction(address, instruction, false);
         return;
     }
-    if (writeResult && rd == 15U && setFlags && (cpsr_ & processorModeMask) == processorModeIrq)
+    if (writeResult && rd == 15U && setFlags && BankIndex(cpsr_) != 0U)
     {
-        SwitchProcessorMode(spsrIrq_);
+        // Exception returns such as SUBS PC, LR, #4 copy the mode's SPSR back to CPSR.
+        SwitchProcessorMode(SavedStatus());
         registers_[15] = result & (IsThumb(cpsr_) ? ~1U : ~3U);
         return;
     }
@@ -1596,7 +1730,6 @@ void EmulatorCore::StepArm()
 void EmulatorCore::StepThumb()
 {
     ++instructionsExecuted_;
-    AdvanceVideoClock();
     const auto instructionAddress = registers_[15];
     const auto instruction = Read16(instructionAddress);
     registers_[15] += 2U;
@@ -1612,6 +1745,8 @@ void EmulatorCore::StepThumb()
         const auto destination = (instruction >> 8U) & 7U;
         const auto address =
             ((registers_[15] + 2U) & ~3U) + static_cast<std::uint32_t>(instruction & 0xFFU) * 4U;
+        AddDataCycles(address, 32U);
+        pendingCycles_ += 1U;
         registers_[destination] = Read32(address);
         return;
     }
@@ -1622,14 +1757,16 @@ void EmulatorCore::StepThumb()
         const auto destination = (instruction & 7U) | ((instruction >> 4U) & 8U);
         const auto source = (instruction >> 3U) & 15U;
         const auto sourceValue = source == 15U ? registers_[15] + 2U : registers_[source];
+        const auto destinationValue =
+            destination == 15U ? registers_[15] + 2U : registers_[destination];
         if (operation == 0U)
         {
-            registers_[destination] += sourceValue;
+            registers_[destination] = destinationValue + sourceValue;
         }
         else if (operation == 1U)
         {
-            const auto result = registers_[destination] - sourceValue;
-            cpsr_ = SetSubFlags(cpsr_, registers_[destination], sourceValue, false, result);
+            const auto result = destinationValue - sourceValue;
+            cpsr_ = SetSubFlags(cpsr_, destinationValue, sourceValue, false, result);
         }
         else if (operation == 2U)
         {
@@ -1641,6 +1778,11 @@ void EmulatorCore::StepThumb()
             cpsr_ = (cpsr_ & ~(1U << 5U)) | ((target & 1U) << 5U);
             registers_[15] = target & (IsThumb(cpsr_) ? ~1U : ~3U);
         }
+        // ADD/MOV into PC branch without leaving Thumb state.
+        if (destination == 15U && operation != 1U && operation != 3U)
+        {
+            registers_[15] &= ~1U;
+        }
         return;
     }
     // Register-offset transfers cover word, halfword, byte, and sign-extending loads.
@@ -1651,6 +1793,12 @@ void EmulatorCore::StepThumb()
         const auto base = registers_[(instruction >> 3U) & 7U];
         const auto destination = instruction & 7U;
         const auto address = base + offset;
+        constexpr std::array<std::uint32_t, 8U> transferWidths{32U, 16U, 8U, 8U, 32U, 16U, 8U, 16U};
+        AddDataCycles(address, transferWidths[operation]);
+        if (operation >= 3U)
+        {
+            pendingCycles_ += 1U;
+        }
         switch (operation)
         {
         case 0: // STR
@@ -1791,6 +1939,9 @@ void EmulatorCore::StepThumb()
         case thumbSubtractCarry:
             result = destination - source - ((cpsr_ & flagCarry) == 0U ? 1U : 0U);
             break;
+        case thumbRotateRight:
+            result = std::rotr(destination, static_cast<int>(source & 31U));
+            break;
         case thumbTest:
             result = destination & source;
             writeResult = false;
@@ -1811,6 +1962,7 @@ void EmulatorCore::StepThumb()
             break;
         case thumbMultiply:
             result = destination * source;
+            pendingCycles_ += MultiplyCycles(destination, true);
             break;
         case thumbBitClear:
             result = destination & ~source;
@@ -1842,8 +1994,9 @@ void EmulatorCore::StepThumb()
         {
             cpsr_ = SetNzFlags(cpsr_, result);
             if (operation == thumbShiftLeft || operation == thumbShiftRight ||
-                operation == thumbArithmeticShiftRight)
+                operation == thumbArithmeticShiftRight || operation == thumbRotateRight)
             {
+                pendingCycles_ += 1U;
                 // Register shifts use the source value's low byte as the shift amount.
                 const auto amount = source & 0xFFU;
                 bool carry = (cpsr_ & flagCarry) != 0U;
@@ -1859,7 +2012,13 @@ void EmulatorCore::StepThumb()
                     }
                     else if (operation == thumbArithmeticShiftRight)
                     {
-                        carry = (destination & 0x80000000U) != 0U;
+                        carry = amount < 32U ? ((destination >> (amount - 1U)) & 1U) != 0U
+                                             : (destination & 0x80000000U) != 0U;
+                    }
+                    else if (operation == thumbRotateRight)
+                    {
+                        // ROR's carry is the last bit rotated out, now bit 31 of the result.
+                        carry = (result & 0x80000000U) != 0U;
                     }
                     else
                     {
@@ -1912,8 +2071,10 @@ void EmulatorCore::StepThumb()
         const auto offset = static_cast<std::uint32_t>((instruction >> 6U) & 31U) * 2U;
         const auto base = registers_[(instruction >> 3U) & 7U];
         const auto destination = instruction & 7U;
+        AddDataCycles(base + offset, 16U);
         if (load)
         {
+            pendingCycles_ += 1U;
             registers_[destination] = ReadCpuHalfword(base + offset);
         }
         else
@@ -1928,8 +2089,10 @@ void EmulatorCore::StepThumb()
         const bool load = (instruction & 0x0800U) != 0U;
         const auto address = registers_[13] + static_cast<std::uint32_t>(instruction & 0xFFU) * 4U;
         const auto destination = (instruction >> 8U) & 7U;
+        AddDataCycles(address, 32U);
         if (load)
         {
+            pendingCycles_ += 1U;
             registers_[destination] = ReadCpuWord(address);
         }
         else
@@ -1961,6 +2124,10 @@ void EmulatorCore::StepThumb()
         const bool pop = (instruction & (1U << 11U)) != 0U;
         const bool extraRegister = (instruction & (1U << 8U)) != 0U;
         auto stack = registers_[13];
+        const auto transferCount = static_cast<std::uint32_t>(std::popcount(instruction & 0xFFU)) +
+                                   (extraRegister ? 1U : 0U);
+        AddDataCycles(pop ? stack : stack - transferCount * 4U, 32U, transferCount);
+        pendingCycles_ += pop ? 1U : 0U;
         if (!pop)
         {
             const auto start =
@@ -2031,8 +2198,10 @@ void EmulatorCore::StepThumb()
         const auto rb = (instruction >> 3U) & 7U;
         const auto rd = instruction & 7U;
         const auto address = registers_[rb] + offset;
+        AddDataCycles(address, byte ? 8U : 32U);
         if (load)
         {
+            pendingCycles_ += 1U;
             registers_[rd] = byte ? Read8(address) : ReadCpuWord(address);
         }
         else if (byte)
@@ -2052,6 +2221,8 @@ void EmulatorCore::StepThumb()
         const auto registerList = instruction & 0xFFU;
         auto address = registers_[baseRegister];
         const bool load = (instruction & (1U << 11U)) != 0U;
+        AddDataCycles(address, 32U, static_cast<std::uint32_t>(std::popcount(registerList)));
+        pendingCycles_ += load ? 1U : 0U;
         for (std::uint32_t index = 0; index < 8U; ++index)
         {
             if ((registerList & (1U << index)) != 0U)
@@ -2089,6 +2260,10 @@ void EmulatorCore::LogUnimplementedInstruction(std::uint32_t address, std::uint3
 
 void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 {
+    // BIOS calls are serviced in C++, so charge estimates of the real BIOS's entry, dispatch, and
+    // return cost plus the per-unit work below. The costs are approximate, not cycle-exact.
+    constexpr std::uint32_t softwareInterruptOverheadCycles = 40U;
+    pendingCycles_ += softwareInterruptOverheadCycles;
     if (number == softwareInterruptBitUnpack)
     {
         // BitUnPack reads low-bit-first source units and writes packed 32-bit words.
@@ -2117,6 +2292,7 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
             destinationWidth == 32U ? 0xFFFFFFFFU : (1U << destinationWidth) - 1U;
         const auto unitCount = static_cast<std::uint32_t>(sourceLength) * 8U / sourceWidth;
         const auto unitsPerWord = 32U / destinationWidth;
+        pendingCycles_ += unitCount * 10U;
         std::uint32_t packedWord = 0U;
         for (std::uint32_t unit = 0U; unit < unitCount; ++unit)
         {
@@ -2158,6 +2334,7 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 
         memory::Vector<std::uint8_t> output;
         output.resize(outputSize);
+        pendingCycles_ += outputSize * 8U;
         auto input = source + 4U;
         std::size_t outputOffset = 0U;
         if (lz77)
@@ -2242,6 +2419,7 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
         }
         const auto numerator = static_cast<std::int32_t>(registers_[0]);
         const auto denominator = static_cast<std::int32_t>(registers_[1]);
+        pendingCycles_ += 60U;
         if (denominator == 0)
         {
             registers_[0] = numerator < 0 ? 1U : 0xFFFFFFFFU;
@@ -2260,44 +2438,32 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
     else if (number == softwareInterruptSqrt)
     {
         registers_[0] = static_cast<std::uint32_t>(std::sqrt(static_cast<double>(registers_[0])));
+        pendingCycles_ += 150U;
     }
     else if (number == softwareInterruptHalt)
     {
-        waitingInterruptMask_ = 0xFFFFU;
-        waitingRequiresEnabledInterrupt_ = true;
-        waitingForInterrupt_ = true;
-        waitingForFrame_ = true;
+        // Halt stops the CPU until IE & IF is nonzero, whether or not IME allows the IRQ.
+        halted_ = true;
     }
     else if (number == softwareInterruptIntrWait || number == softwareInterruptVBlankIntrWait)
     {
-        const auto interruptMask = number == softwareInterruptVBlankIntrWait ? 1U : registers_[1];
-        waitingInterruptMask_ = static_cast<std::uint16_t>(interruptMask);
-        waitingRequiresEnabledInterrupt_ = false;
+        // IntrWait enables IME, then repeatedly halts until an IRQ handler has set one of the
+        // requested bits in the BIOS check flags at 0x03007FF8. StepCpu() performs that loop
+        // whenever execution is back at the instruction after this SWI.
+        const auto interruptMask = static_cast<std::uint16_t>(
+            number == softwareInterruptVBlankIntrWait ? vblankInterruptBit : registers_[1]);
         io_[interruptMasterEnableAddress - ioBase] = 1U;
         io_[interruptMasterEnableAddress + 1U - ioBase] = 0U;
         if (number == softwareInterruptVBlankIntrWait || registers_[0] != 0U)
         {
-            const auto interruptFlags =
-                static_cast<std::uint16_t>(Read16(interruptFlagAddress) & ~interruptMask);
-            io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
-            io_[interruptFlagAddress + 1U - ioBase] =
-                static_cast<std::uint8_t>(interruptFlags >> 8U);
             Write16(
                 biosInterruptCheckFlagAddress,
                 static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) & ~interruptMask));
         }
-        const auto pendingInterrupts =
-            Read16(interruptFlagAddress) &
-            (waitingRequiresEnabledInterrupt_ ? Read16(interruptEnableAddress) : 0xFFFFU);
-        const auto biosPending = Read16(biosInterruptCheckFlagAddress) & interruptMask;
-        waitingForInterrupt_ = ((pendingInterrupts | biosPending) & interruptMask) == 0U;
-        if (!waitingForInterrupt_)
-        {
-            Write16(
-                biosInterruptCheckFlagAddress,
-                static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) & ~interruptMask));
-        }
-        waitingForFrame_ = waitingForInterrupt_;
+        intrWaitMask_ = interruptMask;
+        intrWaitReturnAddress_ = registers_[15];
+        intrWaitMode_ = cpsr_ & processorModeMask;
+        intrWaitActive_ = true;
     }
     else if (number == softwareInterruptCpuSet || number == softwareInterruptCpuFastSet)
     {
@@ -2313,6 +2479,9 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
             count = (count + 7U) & ~7U;
         }
         count = std::min(count, 0x00100000U);
+        const auto unitWidth = wordTransfer ? 32U : 16U;
+        pendingCycles_ += count * (AccessCycles(source, unitWidth, true) +
+                                   AccessCycles(destination, unitWidth, true) + 1U);
         std::uint32_t fillValue = 0;
         if (fixedSource && count != 0U)
         {
@@ -2344,6 +2513,10 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
     else if (number == softwareInterruptRegisterRamReset)
     {
         const auto flags = registers_[0];
+        // Clearing proceeds a word at a time; this charges roughly two cycles per word.
+        pendingCycles_ += ((flags & 1U) != 0U ? externalWorkRamSize / 2U : 0U) +
+                          ((flags & 2U) != 0U ? internalWorkRamSize / 2U : 0U) +
+                          ((flags & 8U) != 0U ? videoRamSize / 2U : 0U);
         if ((flags & 1U) != 0U)
         {
             std::fill(ewram_.begin(), ewram_.end(), 0);
@@ -2463,6 +2636,13 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
                                  : destinationControl == 1U
                                      ? -static_cast<std::int32_t>(transferSize)
                                      : 0;
+    // DMA halts the CPU: two internal cycles, then a nonsequential and count-1 sequential
+    // read/write pairs.
+    const auto unitWidth = transferSize * 8U;
+    dmaStallCycles_ += 2U + AccessCycles(source, unitWidth, false) +
+                       AccessCycles(transferDestination, unitWidth, false) +
+                       (count - 1U) * (AccessCycles(source, unitWidth, true) +
+                                       AccessCycles(transferDestination, unitWidth, true));
     for (std::uint32_t transfer = 0; transfer < count; ++transfer)
     {
         if (transfer32)
@@ -2508,13 +2688,18 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
 
 void EmulatorCore::RunFrame()
 {
-    RunInstructions(cyclesPerFrame);
-    if (loaded_)
+    if (!loaded_)
     {
-        Render();
-        MixAudioFrame();
-        FlushSave();
+        return;
     }
+    // A frame ends when the display enters VBlank, after all 160 visible lines have been drawn.
+    frameComplete_ = false;
+    while (!frameComplete_)
+    {
+        AdvanceVideoCycles(StepCpu());
+    }
+    MixAudioFrame();
+    FlushSave();
 }
 
 void EmulatorCore::MixAudioFrame()
@@ -2717,54 +2902,127 @@ void EmulatorCore::MixAudioFrame()
 
 void EmulatorCore::RunInstructions(std::uint32_t instructionCount)
 {
-    if (!loaded_)
+    for (std::uint32_t step = 0U; loaded_ && step < instructionCount; ++step)
+    {
+        AdvanceVideoCycles(StepCpu());
+    }
+}
+
+std::uint32_t EmulatorCore::AccessCycles(std::uint32_t address, std::uint32_t width,
+                                         bool sequential) const
+{
+    // Total bus cycles (1 + wait states) for one access, from GBATEK's memory timing table.
+    constexpr std::array<std::uint32_t, 4U> firstAccessWaits{4U, 3U, 2U, 8U};
+    constexpr std::array<std::array<std::uint32_t, 2U>, 3U> sequentialWaits{
+        {{2U, 1U}, {4U, 1U}, {8U, 1U}}};
+    const auto region = address >> 24U;
+    if (region == (externalWorkRamBase >> 24U))
+    {
+        return width == 32U ? 6U : 3U;
+    }
+    if (region == (paletteRamBase >> 24U) || region == (videoRamBase >> 24U))
+    {
+        return width == 32U ? 2U : 1U;
+    }
+    if (region < 0x08U || region > 0x0FU || io_.empty())
+    {
+        return 1U;
+    }
+    const auto waitControl = static_cast<std::uint16_t>(
+        io_[waitControlOffset] | (static_cast<std::uint16_t>(io_[waitControlOffset + 1U]) << 8U));
+    if (region >= 0x0EU)
+    {
+        return firstAccessWaits[waitControl & 3U] + 1U;
+    }
+    // Game Pak wait states 0, 1, and 2 each cover a 32 MiB window and use a 16-bit bus, so a
+    // 32-bit access is a first access followed by a sequential one.
+    const auto waitState = (region - 0x08U) / 2U;
+    const auto firstWait = firstAccessWaits[(waitControl >> (2U + waitState * 3U)) & 3U];
+    const auto sequentialWait =
+        sequentialWaits[waitState][(waitControl >> (4U + waitState * 3U)) & 1U];
+    const auto firstAccess = (sequential ? sequentialWait : firstWait) + 1U;
+    return width == 32U ? firstAccess + sequentialWait + 1U : firstAccess;
+}
+
+std::uint32_t EmulatorCore::FetchCycles(std::uint32_t address, std::uint32_t width) const
+{
+    const auto region = address >> 24U;
+    const auto waitControl =
+        io_.empty() ? std::uint16_t{0U}
+                    : static_cast<std::uint16_t>(
+                          io_[waitControlOffset] |
+                          (static_cast<std::uint16_t>(io_[waitControlOffset + 1U]) << 8U));
+    // Approximation: with the Game Pak prefetch buffer enabled, sequential opcode fetches from
+    // ROM usually hit the buffer and cost one cycle per halfword.
+    if (region >= 0x08U && region <= 0x0DU && (waitControl & prefetchEnableBit) != 0U)
+    {
+        return width / 16U;
+    }
+    return AccessCycles(address, width, true);
+}
+
+void EmulatorCore::AddDataCycles(std::uint32_t address, std::uint32_t width, std::uint32_t count)
+{
+    if (count == 0U)
     {
         return;
     }
-    if (waitingForInterrupt_)
+    pendingCycles_ +=
+        AccessCycles(address, width, false) + (count - 1U) * AccessCycles(address, width, true);
+}
+
+std::uint32_t EmulatorCore::StepCpu()
+{
+    pendingCycles_ = 0U;
+    if (halted_)
     {
-        const auto pendingInterrupts =
-            Read16(interruptFlagAddress) &
-            (waitingRequiresEnabledInterrupt_ ? Read16(interruptEnableAddress) : 0xFFFFU);
-        const auto biosPending =
-            waitingRequiresEnabledInterrupt_
-                ? 0U
-                : Read16(biosInterruptCheckFlagAddress) & waitingInterruptMask_;
-        const auto pending = (pendingInterrupts | biosPending) & waitingInterruptMask_;
-        if (pending == 0U)
+        const auto requested = static_cast<std::uint16_t>(
+            Read16(interruptEnableAddress) & Read16(interruptFlagAddress) & interruptRequestMask);
+        if (requested == 0U)
         {
-            const auto frameAdvance =
-                static_cast<std::uint32_t>(cyclesPerFrame - videoCycles_ % cyclesPerFrame);
-            AdvanceVideoCycles(frameAdvance);
-            waitingForFrame_ = true;
-            return;
+            dmaStallCycles_ = 0U;
+            return CyclesUntilNextEvent();
         }
-        if (InterruptPending())
-        {
-            ServiceInterrupt();
-        }
-        const auto interruptFlags =
-            static_cast<std::uint16_t>(Read16(interruptFlagAddress) & ~waitingInterruptMask_);
-        io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
-        io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
-        Write16(biosInterruptCheckFlagAddress,
-                static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) &
-                                           ~waitingInterruptMask_));
-        waitingForInterrupt_ = false;
-        waitingRequiresEnabledInterrupt_ = false;
+        halted_ = false;
     }
-    waitingForFrame_ = false;
-    for (std::uint32_t cycle = 0; cycle < instructionCount && !waitingForFrame_; ++cycle)
+
+    std::uint32_t cycles = 0U;
+    if (InterruptPending())
     {
-        if (!runningInterruptHandler_ && InterruptPending())
+        EnterIrqException();
+        // The exception refills the pipeline from the BIOS vector: one N and one S fetch.
+        cycles = 3U;
+    }
+    else if (intrWaitActive_ && registers_[15] == intrWaitReturnAddress_ &&
+             (cpsr_ & processorModeMask) == intrWaitMode_)
+    {
+        // IntrWait's BIOS loop: finish once a handler has acknowledged a requested interrupt in
+        // the BIOS check flags, otherwise halt until the next interrupt.
+        const auto biosFlags = Read16(biosInterruptCheckFlagAddress);
+        if ((biosFlags & intrWaitMask_) == 0U)
         {
-            ServiceInterrupt();
+            halted_ = true;
+            cycles = 1U;
         }
-        if (waitingForFrame_)
+        else
         {
-            break;
+            Write16(biosInterruptCheckFlagAddress,
+                    static_cast<std::uint16_t>(biosFlags & ~intrWaitMask_));
+            intrWaitActive_ = false;
         }
-        if (IsThumb(cpsr_))
+    }
+
+    if (cycles == 0U)
+    {
+        const bool thumb = IsThumb(cpsr_);
+        const auto width = thumb ? 16U : 32U;
+        const auto address = registers_[15];
+        pendingCycles_ += FetchCycles(address, width);
+        if (address < biosSize)
+        {
+            biosLatch_ = Read32(address);
+        }
+        if (thumb)
         {
             StepThumb();
         }
@@ -2772,22 +3030,18 @@ void EmulatorCore::RunInstructions(std::uint32_t instructionCount)
         {
             StepArm();
         }
-        if (!runningInterruptHandler_ && InterruptPending())
+        if (registers_[15] != address + width / 8U)
         {
-            ServiceInterrupt();
+            // A taken branch discards the pipeline and refetches with one N and one S access.
+            const auto targetWidth = IsThumb(cpsr_) ? 16U : 32U;
+            pendingCycles_ += AccessCycles(registers_[15], targetWidth, false) +
+                              FetchCycles(registers_[15] + targetWidth / 8U, targetWidth);
         }
+        cycles = pendingCycles_;
     }
-    if (waitingForFrame_)
-    {
-        const auto frameAdvance =
-            static_cast<std::uint32_t>(cyclesPerFrame - videoCycles_ % cyclesPerFrame);
-        AdvanceVideoCycles(frameAdvance);
-    }
-}
-
-void EmulatorCore::AdvanceVideoClock()
-{
-    AdvanceVideoCycles(1U);
+    cycles += dmaStallCycles_;
+    dmaStallCycles_ = 0U;
+    return std::max(cycles, 1U);
 }
 
 void EmulatorCore::AdvanceVideoCycles(std::uint32_t cycles)
@@ -2805,40 +3059,95 @@ void EmulatorCore::AdvanceVideoCycles(std::uint32_t cycles)
     for (auto absoluteLine = firstLine; absoluteLine <= lastLine; ++absoluteLine)
     {
         const auto lineStart = static_cast<std::uint64_t>(absoluteLine) * cyclesPerScanline;
-        const auto hblankCycle = lineStart + hblankStartCycle;
-        if (hblankCycle > previousCycle && hblankCycle <= currentCycle)
+        const auto line = static_cast<std::uint32_t>(absoluteLine % scanlinesPerFrame);
+        const auto displayStatus = static_cast<std::uint16_t>(
+            io_[displayStatusAddress - ioBase] |
+            (static_cast<std::uint16_t>(io_[displayStatusAddress + 1U - ioBase]) << 8U));
+        if (lineStart > previousCycle && lineStart <= currentCycle)
         {
-            if ((io_[displayStatusAddress - ioBase] & (1U << 4U)) != 0U)
+            if (line == visibleScanlines)
             {
-                io_[interruptFlagAddress - ioBase] |= 1U << 1U;
+                if ((displayStatus & vblankIrqEnableBit) != 0U)
+                {
+                    io_[interruptFlagAddress - ioBase] |=
+                        static_cast<std::uint8_t>(vblankInterruptBit);
+                }
+                for (std::uint32_t channel = 0U; channel < 4U; ++channel)
+                {
+                    TriggerDma(channel, DmaEvent::VBlank);
+                }
+                // The affine reference counters reload from BGxX/BGxY at the start of VBlank.
+                for (std::size_t background = 0U; background < 2U; ++background)
+                {
+                    ReloadAffineReference(background, 0U);
+                    ReloadAffineReference(background, 1U);
+                }
+                frameComplete_ = true;
             }
-            for (std::uint32_t channel = 0U; channel < 4U; ++channel)
+            const auto compareLine = static_cast<std::uint32_t>(displayStatus >> 8U);
+            if ((displayStatus & (1U << 5U)) != 0U && line == compareLine)
             {
-                TriggerDma(channel, DmaEvent::HBlank);
+                io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(vcountInterruptBit);
             }
         }
 
-        if (lineStart <= previousCycle || lineStart > currentCycle)
+        const auto hblankCycle = lineStart + hblankStartCycle;
+        if (hblankCycle > previousCycle && hblankCycle <= currentCycle)
         {
-            continue;
-        }
-        const auto line = static_cast<std::uint32_t>(absoluteLine % scanlinesPerFrame);
-        if (line == visibleScanlines)
-        {
-            io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(vblankInterruptBit);
-            for (std::uint32_t channel = 0U; channel < 4U; ++channel)
+            if (line < visibleScanlines)
             {
-                TriggerDma(channel, DmaEvent::VBlank);
+                // The line is drawn from the registers as they are now; changes made in HBlank
+                // (by IRQ handlers or HBlank DMA) take effect on the next line.
+                RenderScanline(line);
+                for (std::size_t background = 0U; background < 2U; ++background)
+                {
+                    const auto matrixOffset = 0x20U + background * 0x10U;
+                    const auto pb = static_cast<std::int16_t>(
+                        io_[matrixOffset + 2U] |
+                        (static_cast<std::uint16_t>(io_[matrixOffset + 3U]) << 8U));
+                    const auto pd = static_cast<std::int16_t>(
+                        io_[matrixOffset + 6U] |
+                        (static_cast<std::uint16_t>(io_[matrixOffset + 7U]) << 8U));
+                    affineReference_[background][0] += pb;
+                    affineReference_[background][1] += pd;
+                }
+                // HBlank DMA runs only for visible lines.
+                for (std::uint32_t channel = 0U; channel < 4U; ++channel)
+                {
+                    TriggerDma(channel, DmaEvent::HBlank);
+                }
             }
-        }
-        const auto displayStatus = Read16(displayStatusAddress);
-        const auto compareLine = static_cast<std::uint32_t>(displayStatus >> 8U);
-        if ((displayStatus & (1U << 5U)) != 0U && line == compareLine)
-        {
-            io_[interruptFlagAddress - ioBase] |= 1U << 2U;
+            if ((displayStatus & (1U << 4U)) != 0U)
+            {
+                io_[interruptFlagAddress - ioBase] |= static_cast<std::uint8_t>(hblankInterruptBit);
+            }
         }
     }
     videoCycles_ = currentCycle;
+}
+
+std::uint32_t EmulatorCore::CyclesUntilNextEvent() const
+{
+    // A halted CPU sleeps until the next HBlank or line start, or the next timer overflow.
+    const auto cycleInLine = static_cast<std::uint32_t>(videoCycles_ % cyclesPerScanline);
+    auto cycles = cycleInLine < hblankStartCycle ? hblankStartCycle - cycleInLine
+                                                 : cyclesPerScanline - cycleInLine;
+    constexpr std::array<std::uint32_t, 4U> prescalers{1U, 64U, 256U, 1024U};
+    for (std::size_t timer = 0U; timer < timerCounter_.size(); ++timer)
+    {
+        const auto controlOffset = 0x102U + static_cast<std::uint32_t>(timer) * timerRegisterStride;
+        const auto control = static_cast<std::uint16_t>(
+            io_[controlOffset] | (static_cast<std::uint16_t>(io_[controlOffset + 1U]) << 8U));
+        if ((control & timerEnableBit) == 0U || (timer != 0U && (control & timerCascadeBit) != 0U))
+        {
+            continue;
+        }
+        const auto ticksToOverflow = 0x10000U - static_cast<std::uint32_t>(timerCounter_[timer]);
+        const auto timerCycles =
+            ticksToOverflow * prescalers[control & 3U] - timerPrescalerPhase_[timer];
+        cycles = std::min(cycles, timerCycles);
+    }
+    return std::max(cycles, 1U);
 }
 
 void EmulatorCore::AdvanceTimers(std::uint32_t cycles)
@@ -2909,244 +3218,223 @@ bool EmulatorCore::InterruptPending() const
     {
         return false;
     }
-    const auto pending = Read16(interruptEnableAddress) & Read16(interruptFlagAddress);
-    const bool vblankPending = (pending & vblankInterruptBit) != 0U &&
-                               (Read16(displayStatusAddress) & vblankIrqEnableBit) != 0U;
-    const bool hblankPending =
-        (pending & hblankInterruptBit) != 0U && (Read16(displayStatusAddress) & (1U << 4U)) != 0U;
-    const bool vcountPending =
-        (pending & vcountInterruptBit) != 0U && (Read16(displayStatusAddress) & (1U << 5U)) != 0U;
-    return vblankPending || hblankPending || vcountPending ||
-           (pending & (keypadInterruptBit | timerInterruptMask | dmaInterruptMask)) != 0U;
+    return (Read16(interruptEnableAddress) & Read16(interruptFlagAddress) & interruptRequestMask) !=
+           0U;
 }
 
 void EmulatorCore::SwitchProcessorMode(std::uint32_t cpsr)
 {
-    const auto oldMode = cpsr_ & processorModeMask;
-    const auto newMode = cpsr & processorModeMask;
-    if (oldMode != newMode)
+    constexpr std::size_t fiqBank = 1U;
+    const auto oldBank = BankIndex(cpsr_);
+    const auto newBank = BankIndex(cpsr);
+    if (oldBank != newBank)
     {
-        if (oldMode == processorModeIrq)
+        bankedStackPointer_[oldBank] = registers_[13];
+        bankedLinkRegister_[oldBank] = registers_[14];
+        // FIQ mode also banks r8-r12.
+        if (oldBank == fiqBank)
         {
-            irqStackPointer_ = registers_[13];
-            irqLinkRegister_ = registers_[14];
+            for (std::size_t index = 0U; index < fiqHighRegisters_.size(); ++index)
+            {
+                fiqHighRegisters_[index] = registers_[8U + index];
+                registers_[8U + index] = userHighRegisters_[index];
+            }
         }
-        else
+        if (newBank == fiqBank)
         {
-            userStackPointer_ = registers_[13];
-            userLinkRegister_ = registers_[14];
+            for (std::size_t index = 0U; index < userHighRegisters_.size(); ++index)
+            {
+                userHighRegisters_[index] = registers_[8U + index];
+                registers_[8U + index] = fiqHighRegisters_[index];
+            }
         }
-
-        if (newMode == processorModeIrq)
-        {
-            registers_[13] = irqStackPointer_;
-            registers_[14] = irqLinkRegister_;
-        }
-        else
-        {
-            registers_[13] = userStackPointer_;
-            registers_[14] = userLinkRegister_;
-        }
+        registers_[13] = bankedStackPointer_[newBank];
+        registers_[14] = bankedLinkRegister_[newBank];
     }
     cpsr_ = cpsr;
 }
 
-void EmulatorCore::ServiceInterrupt()
+std::uint32_t EmulatorCore::SavedStatus() const
 {
-    auto pending = Read16(interruptEnableAddress) & Read16(interruptFlagAddress);
-    if ((Read16(displayStatusAddress) & vblankIrqEnableBit) == 0U)
-    {
-        pending &= static_cast<std::uint16_t>(~vblankInterruptBit);
-    }
-    if ((Read16(displayStatusAddress) & (1U << 4U)) == 0U)
-    {
-        pending &= static_cast<std::uint16_t>(~hblankInterruptBit);
-    }
-    if ((Read16(displayStatusAddress) & (1U << 5U)) == 0U)
-    {
-        pending &= static_cast<std::uint16_t>(~vcountInterruptBit);
-    }
-    pending &=
-        static_cast<std::uint16_t>(vblankInterruptBit | hblankInterruptBit | vcountInterruptBit |
-                                   keypadInterruptBit | timerInterruptMask | dmaInterruptMask);
-    if (pending == 0U)
-    {
-        return;
-    }
-    const auto interruptBit =
-        static_cast<std::uint16_t>(1U << std::countr_zero(static_cast<unsigned int>(pending)));
-    Write16(biosInterruptCheckFlagAddress,
-            static_cast<std::uint16_t>(Read16(biosInterruptCheckFlagAddress) | interruptBit));
-    const auto handler = Read32(userInterruptHandlerAddress);
-    if (handler == 0U || handler == 0xFFFFFFFFU)
-    {
-        return;
-    }
-    if (interruptBit == vblankInterruptBit)
-    {
-        const auto vblankStart = static_cast<std::uint64_t>(visibleScanlines) * cyclesPerScanline;
-        const auto framePosition = videoCycles_ % cyclesPerFrame;
-        if (framePosition < vblankStart)
-        {
-            AdvanceVideoCycles(static_cast<std::uint32_t>(vblankStart - framePosition));
-        }
-    }
-    auto interruptFlags = static_cast<std::uint16_t>(Read16(interruptFlagAddress) | interruptBit);
-    io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
-    io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
-
-    constexpr std::uint32_t interruptReturnAddress = 0xFFFF0000U;
-    constexpr std::uint32_t thumbStateMask = 1U << 5U;
-    constexpr std::uint32_t handlerInstructionLimit = 4096U;
-    std::array<std::uint32_t, 16> savedRegisters{};
-    std::copy(std::begin(registers_), std::end(registers_), savedRegisters.begin());
-    const auto savedCpsr = cpsr_;
-    const auto savedWaitingForFrame = waitingForFrame_;
-    const auto savedUserStackPointer = userStackPointer_;
-    const auto savedUserLinkRegister = userLinkRegister_;
-    const auto savedIrqStackPointer = irqStackPointer_;
-    const auto savedIrqLinkRegister = irqLinkRegister_;
-    const auto savedIrqCpsr = spsrIrq_;
-    const bool handlerIsThumb = (handler & 1U) != 0U;
-    spsrIrq_ = savedCpsr;
-    const auto irqCpsr = (savedCpsr & ~(processorModeMask | thumbStateMask)) | processorModeIrq |
-                         interruptDisableBit;
-    SwitchProcessorMode(irqCpsr);
-    if (handlerIsThumb)
-    {
-        cpsr_ |= thumbStateMask;
-    }
-    registers_[14] = handlerIsThumb ? interruptReturnAddress | 1U : interruptReturnAddress + 4U;
-    registers_[15] = handler & (handlerIsThumb ? ~1U : ~3U);
-    waitingForFrame_ = false;
-    runningInterruptHandler_ = true;
-    for (std::uint32_t instruction = 0U;
-         instruction < handlerInstructionLimit && registers_[15] != interruptReturnAddress &&
-         registers_[15] != interruptReturnAddress + 4U;
-         ++instruction)
-    {
-        if (IsThumb(cpsr_))
-        {
-            StepThumb();
-        }
-        else
-        {
-            StepArm();
-        }
-    }
-    interruptFlags = static_cast<std::uint16_t>(Read16(interruptFlagAddress) & ~interruptBit);
-    io_[interruptFlagAddress - ioBase] = static_cast<std::uint8_t>(interruptFlags);
-    io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
-    runningInterruptHandler_ = false;
-    std::copy(savedRegisters.begin(), savedRegisters.end(), std::begin(registers_));
-    cpsr_ = savedCpsr;
-    waitingForFrame_ = savedWaitingForFrame;
-    userStackPointer_ = savedUserStackPointer;
-    userLinkRegister_ = savedUserLinkRegister;
-    irqStackPointer_ = savedIrqStackPointer;
-    irqLinkRegister_ = savedIrqLinkRegister;
-    spsrIrq_ = savedIrqCpsr;
+    // User and System mode have no SPSR; reading it there is unpredictable, so return CPSR.
+    const auto bank = BankIndex(cpsr_);
+    return bank == 0U ? cpsr_ : savedStatus_[bank];
 }
 
-void EmulatorCore::Render()
+void EmulatorCore::SetSavedStatus(std::uint32_t value)
 {
+    const auto bank = BankIndex(cpsr_);
+    if (bank != 0U)
+    {
+        savedStatus_[bank] = value;
+    }
+}
+
+std::uint32_t EmulatorCore::UserRegister(std::uint32_t index) const
+{
+    const auto bank = BankIndex(cpsr_);
+    if (index >= 8U && index <= 12U && bank == BankIndex(processorModeFiq))
+    {
+        return userHighRegisters_[index - 8U];
+    }
+    if ((index == 13U || index == 14U) && bank != 0U)
+    {
+        return index == 13U ? bankedStackPointer_[0] : bankedLinkRegister_[0];
+    }
+    return registers_[index];
+}
+
+void EmulatorCore::SetUserRegister(std::uint32_t index, std::uint32_t value)
+{
+    const auto bank = BankIndex(cpsr_);
+    if (index >= 8U && index <= 12U && bank == BankIndex(processorModeFiq))
+    {
+        userHighRegisters_[index - 8U] = value;
+    }
+    else if (index == 13U && bank != 0U)
+    {
+        bankedStackPointer_[0] = value;
+    }
+    else if (index == 14U && bank != 0U)
+    {
+        bankedLinkRegister_[0] = value;
+    }
+    else
+    {
+        registers_[index] = value;
+    }
+}
+
+void EmulatorCore::EnterIrqException()
+{
+    const auto interruptedStatus = cpsr_;
+    // LR_irq is the next instruction's address plus four, so SUBS PC, LR, #4 resumes there in
+    // both ARM and Thumb state.
+    const auto returnAddress = registers_[15] + 4U;
+    SwitchProcessorMode((cpsr_ & ~(processorModeMask | thumbStateBit)) | processorModeIrq |
+                        interruptDisableBit);
+    savedStatus_[BankIndex(processorModeIrq)] = interruptedStatus;
+    registers_[14] = returnAddress;
+    registers_[15] = irqVectorAddress;
+}
+
+void EmulatorCore::ReloadAffineReference(std::size_t background, std::size_t coordinate)
+{
+    // BGxX/BGxY are signed 20.8 fixed-point values stored in the low 28 bits.
+    const auto offset = 0x28U + background * 0x10U + coordinate * 4U;
+    auto value = static_cast<std::uint32_t>(io_[offset]) |
+                 (static_cast<std::uint32_t>(io_[offset + 1U]) << 8U) |
+                 (static_cast<std::uint32_t>(io_[offset + 2U]) << 16U) |
+                 (static_cast<std::uint32_t>(io_[offset + 3U]) << 24U);
+    value &= 0x0FFFFFFFU;
+    if ((value & 0x08000000U) != 0U)
+    {
+        value |= 0xF0000000U;
+    }
+    affineReference_[background][coordinate] = std::bit_cast<std::int32_t>(value);
+}
+
+void EmulatorCore::RenderScanline(std::uint32_t line)
+{
+    auto* const row = pixels_.data() + static_cast<std::size_t>(line) * screenWidth;
     // Forced blank fills the display with white regardless of the selected video mode.
     if ((displayControl_ & (1U << 7U)) != 0U)
     {
-        std::fill(pixels_.begin(), pixels_.end(), 0xFFFFFFFFU);
+        std::fill(row, row + screenWidth, 0xFFFFFFFFU);
         return;
     }
+    const auto paletteColor = [this](std::size_t index)
+    {
+        const auto offset = index * 2U;
+        return ExpandColor(static_cast<std::uint16_t>(
+            palette_[offset] | (static_cast<std::uint16_t>(palette_[offset + 1U]) << 8U)));
+    };
     const auto mode = displayControl_ & 7U;
-    constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
-    std::array<std::uint8_t, pixelCount> backgroundPriority{};
+    const auto backdrop = paletteColor(0U);
+    std::array<std::uint8_t, screenWidth> backgroundPriority{};
     backgroundPriority.fill(4U);
     if (mode >= 3U && mode <= 5U && (displayControl_ & (1U << 10U)) == 0U)
     {
         // Bitmap modes still use BG2's display-enable bit; sprites can draw over the backdrop.
-        const auto backdrop = static_cast<std::uint16_t>(
-            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
-        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
-        RenderObjects(backgroundPriority);
+        std::fill(row, row + screenWidth, backdrop);
+        RenderObjects(line, backgroundPriority);
         return;
     }
+    const auto bitmapPriority = static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U);
+    const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
     // Mode 3 is a full-screen 240x160 bitmap of direct 15-bit colors.
     if (mode == 3U)
     {
-        backgroundPriority.fill(static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U));
-        for (std::size_t index = 0; index < pixels_.size(); ++index)
+        for (std::size_t x = 0U; x < screenWidth; ++x)
         {
-            const auto byteOffset = index * 2U;
-            const auto color = static_cast<std::uint16_t>(
-                vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
-            pixels_[index] = ExpandColor(color);
+            const auto byteOffset = (static_cast<std::size_t>(line) * screenWidth + x) * 2U;
+            row[x] = ExpandColor(static_cast<std::uint16_t>(
+                vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U)));
+            backgroundPriority[x] = bitmapPriority;
         }
     }
     // Mode 4 is an indexed 240x160 bitmap; DISPCNT selects one of two pages.
     else if (mode == 4U)
     {
-        const auto backgroundPriorityValue = static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U);
-        const auto backdrop = static_cast<std::uint16_t>(
-            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
-        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
-        const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
-        for (std::size_t index = 0; index < pixels_.size(); ++index)
+        std::fill(row, row + screenWidth, backdrop);
+        for (std::size_t x = 0U; x < screenWidth; ++x)
         {
-            const auto colorIndex = vram_[pageOffset + index];
+            const auto colorIndex =
+                vram_[pageOffset + static_cast<std::size_t>(line) * screenWidth + x];
             // Mode 4 palette index zero is transparent, so OBJ and backdrop remain visible.
             if (colorIndex == 0U)
             {
                 continue;
             }
-            const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
-            const auto color = static_cast<std::uint16_t>(
-                palette_[paletteOffset] |
-                (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
-            pixels_[index] = ExpandColor(color);
-            backgroundPriority[index] = backgroundPriorityValue;
+            row[x] = paletteColor(colorIndex);
+            backgroundPriority[x] = bitmapPriority;
         }
     }
     // Mode 5 pixels outside the 160x128 bitmap are transparent over palette entry zero.
     else if (mode == 5U)
     {
-        const auto backgroundPriorityValue = static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U);
-        const auto backdrop = static_cast<std::uint16_t>(
-            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
-        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
-        const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
-        for (std::size_t index = 0; index < pixels_.size(); ++index)
+        std::fill(row, row + screenWidth, backdrop);
+        if (line < 128U)
         {
-            const auto x = index % screenWidth;
-            const auto y = index / screenWidth;
-            if (x >= 160U || y >= 128U)
+            for (std::size_t x = 0U; x < 160U; ++x)
             {
-                continue;
+                const auto byteOffset =
+                    pageOffset + (static_cast<std::size_t>(line) * 160U + x) * 2U;
+                row[x] = ExpandColor(static_cast<std::uint16_t>(
+                    vram_[byteOffset] |
+                    (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U)));
+                backgroundPriority[x] = bitmapPriority;
             }
-            const auto byteOffset = pageOffset + (y * 160U + x) * 2U;
-            const auto color = static_cast<std::uint16_t>(
-                vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U));
-            pixels_[index] = ExpandColor(color);
-            backgroundPriority[index] = backgroundPriorityValue;
         }
     }
     // Text and affine backgrounds are layered by hardware priority.
     else if (mode <= 2U)
     {
-        std::array<std::uint8_t, pixelCount> bestBackground{};
+        std::array<std::uint8_t, screenWidth> bestBackground{};
         bestBackground.fill(4U);
-        const auto backdrop = static_cast<std::uint16_t>(
-            palette_[0] | (static_cast<std::uint16_t>(palette_[1]) << 8U));
-        std::fill(pixels_.begin(), pixels_.end(), ExpandColor(backdrop));
+        std::fill(row, row + screenWidth, backdrop);
+        const auto drawPixel = [&](std::size_t x, std::uint32_t background, std::uint8_t priority,
+                                   std::size_t colorIndex)
+        {
+            if (priority > backgroundPriority[x] ||
+                (priority == backgroundPriority[x] && background >= bestBackground[x]))
+            {
+                return;
+            }
+            row[x] = paletteColor(colorIndex);
+            backgroundPriority[x] = priority;
+            bestBackground[x] = static_cast<std::uint8_t>(background);
+        };
 
         const auto firstBackground = mode == 2U ? 2U : 0U;
-        const auto backgroundCount = mode == 0U ? 4U : mode == 1U ? 3U : 4U;
+        const auto backgroundCount = mode == 1U ? 3U : 4U;
         for (std::uint32_t background = firstBackground; background < backgroundCount; ++background)
         {
             if ((displayControl_ & (1U << (8U + background))) == 0U)
             {
                 continue;
             }
-            const auto controlAddress = ioBase + 0x08U + background * 2U;
-            const auto backgroundControl = Read16(controlAddress);
+            const auto backgroundControl = Read16(ioBase + 0x08U + background * 2U);
             const auto characterBase =
                 static_cast<std::size_t>((backgroundControl >> 2U) & 3U) * 0x4000U;
             const auto screenBase =
@@ -3159,76 +3447,42 @@ void EmulatorCore::Render()
                 const auto tilesAcross = dimension / 8U;
                 const auto matrixAddress = ioBase + 0x20U + (background - 2U) * 0x10U;
                 const auto pa = static_cast<std::int16_t>(Read16(matrixAddress));
-                const auto pb = static_cast<std::int16_t>(Read16(matrixAddress + 2U));
                 const auto pc = static_cast<std::int16_t>(Read16(matrixAddress + 4U));
-                const auto pd = static_cast<std::int16_t>(Read16(matrixAddress + 6U));
-                const auto signExtendReference = [](std::uint32_t value)
-                {
-                    value &= 0x0FFFFFFFU;
-                    if ((value & 0x08000000U) != 0U)
-                    {
-                        value |= 0xF0000000U;
-                    }
-                    return std::bit_cast<std::int32_t>(value);
-                };
-                const auto referenceX = signExtendReference(Read32(matrixAddress + 8U));
-                const auto referenceY = signExtendReference(Read32(matrixAddress + 12U));
+                // The internal reference point already includes PB/PD for every earlier line.
+                const auto referenceX = affineReference_[background - 2U][0];
+                const auto referenceY = affineReference_[background - 2U][1];
                 const bool wrap = (backgroundControl & (1U << 13U)) != 0U;
-                for (std::size_t y = 0U; y < screenHeight; ++y)
+                for (std::size_t x = 0U; x < screenWidth; ++x)
                 {
-                    for (std::size_t x = 0U; x < screenWidth; ++x)
+                    auto sourceX = (referenceX +
+                                    static_cast<std::int32_t>(pa) * static_cast<std::int32_t>(x)) >>
+                                   8;
+                    auto sourceY = (referenceY +
+                                    static_cast<std::int32_t>(pc) * static_cast<std::int32_t>(x)) >>
+                                   8;
+                    if (wrap)
                     {
-                        const auto transformedX =
-                            referenceX +
-                            static_cast<std::int32_t>(pa) * static_cast<std::int32_t>(x) +
-                            static_cast<std::int32_t>(pb) * static_cast<std::int32_t>(y);
-                        const auto transformedY =
-                            referenceY +
-                            static_cast<std::int32_t>(pc) * static_cast<std::int32_t>(x) +
-                            static_cast<std::int32_t>(pd) * static_cast<std::int32_t>(y);
-                        auto sourceX = transformedX >> 8U;
-                        auto sourceY = transformedY >> 8U;
-                        if (wrap)
-                        {
-                            sourceX = static_cast<std::int32_t>(
-                                static_cast<std::uint32_t>(sourceX) & (dimension - 1U));
-                            sourceY = static_cast<std::int32_t>(
-                                static_cast<std::uint32_t>(sourceY) & (dimension - 1U));
-                        }
-                        else if (sourceX < 0 || sourceY < 0 ||
-                                 sourceX >= static_cast<std::int32_t>(dimension) ||
-                                 sourceY >= static_cast<std::int32_t>(dimension))
-                        {
-                            continue;
-                        }
-
-                        const auto worldX = static_cast<std::uint32_t>(sourceX);
-                        const auto worldY = static_cast<std::uint32_t>(sourceY);
-                        const auto mapOffset =
-                            screenBase + (worldY / 8U) * tilesAcross + worldX / 8U;
-                        const auto tileNumber = vram_[mapOffset];
-                        const auto characterOffset = characterBase +
-                                                     static_cast<std::size_t>(tileNumber) * 64U +
-                                                     (worldY & 7U) * 8U + (worldX & 7U);
-                        const auto colorIndex = vram_[characterOffset];
-                        if (colorIndex == 0U)
-                        {
-                            continue;
-                        }
-                        const auto index = y * screenWidth + x;
-                        if (priority > backgroundPriority[index] ||
-                            (priority == backgroundPriority[index] &&
-                             background >= bestBackground[index]))
-                        {
-                            continue;
-                        }
-                        const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
-                        const auto color = static_cast<std::uint16_t>(
-                            palette_[paletteOffset] |
-                            (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
-                        pixels_[index] = ExpandColor(color);
-                        backgroundPriority[index] = priority;
-                        bestBackground[index] = static_cast<std::uint8_t>(background);
+                        sourceX = static_cast<std::int32_t>(static_cast<std::uint32_t>(sourceX) &
+                                                            (dimension - 1U));
+                        sourceY = static_cast<std::int32_t>(static_cast<std::uint32_t>(sourceY) &
+                                                            (dimension - 1U));
+                    }
+                    else if (sourceX < 0 || sourceY < 0 ||
+                             sourceX >= static_cast<std::int32_t>(dimension) ||
+                             sourceY >= static_cast<std::int32_t>(dimension))
+                    {
+                        continue;
+                    }
+                    const auto worldX = static_cast<std::uint32_t>(sourceX);
+                    const auto worldY = static_cast<std::uint32_t>(sourceY);
+                    const auto tileNumber =
+                        vram_[screenBase + (worldY / 8U) * tilesAcross + worldX / 8U];
+                    const auto colorIndex =
+                        vram_[characterBase + static_cast<std::size_t>(tileNumber) * 64U +
+                              (worldY & 7U) * 8U + (worldX & 7U)];
+                    if (colorIndex != 0U)
+                    {
+                        drawPixel(x, background, priority, colorIndex);
                     }
                 }
                 continue;
@@ -3241,76 +3495,57 @@ void EmulatorCore::Render()
             const auto verticalScroll = Read16(scrollAddress + 2U) & 0x1FFU;
             const bool eightBit = (backgroundControl & (1U << 7U)) != 0U;
             const auto blocksAcross = width / 256U;
-            for (std::size_t y = 0; y < screenHeight; ++y)
+            const auto worldY = (line + verticalScroll) % height;
+            const auto tileY = worldY / 8U;
+            for (std::size_t x = 0U; x < screenWidth; ++x)
             {
-                for (std::size_t x = 0; x < screenWidth; ++x)
+                const auto worldX = (x + horizontalScroll) % width;
+                const auto tileX = worldX / 8U;
+                const auto screenBlock = (tileY / 32U) * blocksAcross + tileX / 32U;
+                const auto mapOffset =
+                    screenBase + screenBlock * 0x800U + ((tileY & 31U) * 32U + (tileX & 31U)) * 2U;
+                const auto entry = static_cast<std::uint16_t>(
+                    vram_[mapOffset] | (static_cast<std::uint16_t>(vram_[mapOffset + 1U]) << 8U));
+                auto pixelX = worldX & 7U;
+                auto pixelY = worldY & 7U;
+                if ((entry & (1U << 10U)) != 0U)
                 {
-                    const auto worldX = (x + horizontalScroll) % width;
-                    const auto worldY = (y + verticalScroll) % height;
-                    const auto tileX = worldX / 8U;
-                    const auto tileY = worldY / 8U;
-                    const auto screenBlock = (tileY / 32U) * blocksAcross + tileX / 32U;
-                    const auto mapOffset = screenBase + screenBlock * 0x800U +
-                                           ((tileY & 31U) * 32U + (tileX & 31U)) * 2U;
-                    const auto entry = static_cast<std::uint16_t>(
-                        vram_[mapOffset] |
-                        (static_cast<std::uint16_t>(vram_[mapOffset + 1U]) << 8U));
-                    auto pixelX = worldX & 7U;
-                    auto pixelY = worldY & 7U;
-                    if ((entry & (1U << 10U)) != 0U)
-                    {
-                        pixelX = 7U - pixelX;
-                    }
-                    if ((entry & (1U << 11U)) != 0U)
-                    {
-                        pixelY = 7U - pixelY;
-                    }
-                    const auto tileNumber = static_cast<std::size_t>(entry & 0x3FFU);
-                    std::uint8_t colorIndex = 0;
-                    if (eightBit)
-                    {
-                        colorIndex = vram_[characterBase + tileNumber * 64U + pixelY * 8U + pixelX];
-                    }
-                    else
-                    {
-                        const auto packed =
-                            vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
-                        const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
-                        colorIndex =
-                            static_cast<std::uint8_t>(nibble + ((entry >> 8U) & 15U) * 16U);
-                    }
-                    // Palette index zero is transparent for a tile layer, exposing layers below.
-                    if (colorIndex == 0U)
-                    {
-                        continue;
-                    }
-                    const auto index = y * screenWidth + x;
-                    if (priority > backgroundPriority[index] ||
-                        (priority == backgroundPriority[index] &&
-                         background >= bestBackground[index]))
-                    {
-                        continue;
-                    }
-                    const auto paletteOffset = static_cast<std::size_t>(colorIndex) * 2U;
-                    const auto color = static_cast<std::uint16_t>(
-                        palette_[paletteOffset] |
-                        (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
-                    pixels_[index] = ExpandColor(color);
-                    backgroundPriority[index] = priority;
-                    bestBackground[index] = static_cast<std::uint8_t>(background);
+                    pixelX = 7U - pixelX;
+                }
+                if ((entry & (1U << 11U)) != 0U)
+                {
+                    pixelY = 7U - pixelY;
+                }
+                const auto tileNumber = static_cast<std::size_t>(entry & 0x3FFU);
+                std::size_t colorIndex = 0U;
+                if (eightBit)
+                {
+                    colorIndex = vram_[characterBase + tileNumber * 64U + pixelY * 8U + pixelX];
+                }
+                else
+                {
+                    const auto packed =
+                        vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
+                    const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
+                    colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 8U) & 15U) * 16U;
+                }
+                // Palette index zero is transparent for a tile layer, exposing layers below.
+                if (colorIndex != 0U)
+                {
+                    drawPixel(x, background, priority, colorIndex);
                 }
             }
         }
     }
     else
     {
-        std::fill(pixels_.begin(), pixels_.end(), 0xFF000000U);
+        std::fill(row, row + screenWidth, 0xFF000000U);
     }
-    RenderObjects(backgroundPriority);
+    RenderObjects(line, backgroundPriority);
 }
 
-void EmulatorCore::RenderObjects(
-    const std::array<std::uint8_t, screenWidth * screenHeight>& backgroundPriority)
+void EmulatorCore::RenderObjects(std::uint32_t line,
+                                 const std::array<std::uint8_t, screenWidth>& backgroundPriority)
 {
     constexpr std::uint32_t objectEnableBit = 1U << 12U;
     if ((displayControl_ & objectEnableBit) == 0U)
@@ -3323,9 +3558,9 @@ void EmulatorCore::RenderObjects(
         {{{16U, 8U}, {32U, 8U}, {32U, 16U}, {64U, 32U}}},
         {{{8U, 16U}, {8U, 32U}, {16U, 32U}, {32U, 64U}}},
     }};
-    constexpr auto pixelCount = static_cast<std::size_t>(screenWidth) * screenHeight;
-    std::array<std::uint8_t, pixelCount> bestPriority{};
-    std::array<std::uint8_t, pixelCount> bestObject{};
+    auto* const row = pixels_.data() + static_cast<std::size_t>(line) * screenWidth;
+    std::array<std::uint8_t, screenWidth> bestPriority{};
+    std::array<std::uint8_t, screenWidth> bestObject{};
     bestPriority.fill(4U);
     bestObject.fill(0xFFU);
     const bool oneDimensionalMapping = (displayControl_ & (1U << 6U)) != 0U;
@@ -3391,13 +3626,14 @@ void EmulatorCore::RenderObjects(
             }
         }
 
-        for (unsigned localY = 0; localY < destinationHeight; ++localY)
+        // Only the object row that intersects this scanline is drawn.
+        const auto lineOffset = static_cast<int>(line) - originY;
+        if (lineOffset < 0 || lineOffset >= static_cast<int>(destinationHeight))
         {
-            const auto screenY = originY + static_cast<int>(localY);
-            if (screenY < 0 || screenY >= static_cast<int>(screenHeight))
-            {
-                continue;
-            }
+            continue;
+        }
+        {
+            const auto localY = static_cast<unsigned>(lineOffset);
             for (unsigned localX = 0; localX < destinationWidth; ++localX)
             {
                 const auto screenX = originX + static_cast<int>(localX);
@@ -3405,8 +3641,7 @@ void EmulatorCore::RenderObjects(
                 {
                     continue;
                 }
-                const auto index = static_cast<std::size_t>(screenY) * screenWidth +
-                                   static_cast<std::size_t>(screenX);
+                const auto index = static_cast<std::size_t>(screenX);
                 if (priority > backgroundPriority[index])
                 {
                     continue;
@@ -3482,10 +3717,9 @@ void EmulatorCore::RenderObjects(
                     {
                         const auto eva = std::min<std::uint32_t>(blendAlpha & 31U, 16U);
                         const auto evb = std::min<std::uint32_t>((blendAlpha >> 8U) & 31U, 16U);
-                        const auto backgroundColor =
-                            static_cast<std::uint16_t>(((pixels_[index] >> 19U) & 31U) |
-                                                       (((pixels_[index] >> 11U) & 31U) << 5U) |
-                                                       (((pixels_[index] >> 3U) & 31U) << 10U));
+                        const auto backgroundColor = static_cast<std::uint16_t>(
+                            ((row[index] >> 19U) & 31U) | (((row[index] >> 11U) & 31U) << 5U) |
+                            (((row[index] >> 3U) & 31U) << 10U));
                         const auto blendChannel =
                             [eva, evb](std::uint32_t foreground, std::uint32_t background)
                         { return std::min((foreground * eva + background * evb) / 16U, 31U); };
@@ -3494,17 +3728,17 @@ void EmulatorCore::RenderObjects(
                             blendChannel((color >> 5U) & 31U, (backgroundColor >> 5U) & 31U);
                         const auto blue =
                             blendChannel((color >> 10U) & 31U, (backgroundColor >> 10U) & 31U);
-                        pixels_[index] = ExpandColor(
+                        row[index] = ExpandColor(
                             static_cast<std::uint16_t>(red | (green << 5U) | (blue << 10U)));
                     }
                     else
                     {
-                        pixels_[index] = ExpandColor(color);
+                        row[index] = ExpandColor(color);
                     }
                 }
                 else
                 {
-                    pixels_[index] = ExpandColor(color);
+                    row[index] = ExpandColor(color);
                 }
                 bestPriority[index] = priority;
                 bestObject[index] = static_cast<std::uint8_t>(object);
@@ -3611,9 +3845,11 @@ EmulatorCoreDiagnostics EmulatorCore::Diagnostics() const
             static_cast<std::uint16_t>(loaded_ ? Read16(interruptMasterEnableAddress) : 0U),
             static_cast<std::uint16_t>(loaded_ ? Read16(keypadAddress) : 0x03FFU),
             static_cast<std::uint16_t>(loaded_ ? Read16(keypadAddress + 2U) : 0U),
-            waitingInterruptMask_,
+            static_cast<std::uint16_t>(intrWaitActive_ ? intrWaitMask_
+                                       : halted_       ? interruptRequestMask
+                                                       : 0U),
             static_cast<std::uint16_t>(loaded_ ? Read16(biosInterruptCheckFlagAddress) : 0U),
-            waitingRequiresEnabledInterrupt_,
+            halted_ && !intrWaitActive_,
             countNonZero(vram_),
             nonZeroBitmapBytes,
             countNonZero(palette_),
@@ -3623,8 +3859,8 @@ EmulatorCoreDiagnostics EmulatorCore::Diagnostics() const
             unimplementedInstruction_,
             unsupportedSoftwareInterruptAddress_,
             unsupportedSoftwareInterruptNumber_,
-            waitingForFrame_,
-            waitingForInterrupt_,
+            halted_ && intrWaitActive_ && (intrWaitMask_ & vblankInterruptBit) != 0U,
+            halted_,
             loggedUnimplementedInstruction_,
             loggedUnsupportedSoftwareInterrupt_};
 }

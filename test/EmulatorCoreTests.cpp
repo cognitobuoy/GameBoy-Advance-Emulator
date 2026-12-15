@@ -235,6 +235,9 @@ RunRom(const ArmRomBuilder& builder, std::string_view name, std::uint32_t keys =
         throw std::runtime_error("The emulator rejected a synthetic GBA ROM");
     }
     emulator.SetKeys(keys);
+    // Each line is drawn during its own scanline, so writes made after a line was drawn appear in
+    // the next frame. Two frames show the program's final state on every line.
+    emulator.RunFrame();
     emulator.RunFrame();
     return emulator.Pixels();
 }
@@ -881,7 +884,7 @@ TEST_CASE("BIOS CpuSet copies words and reset applies forced blank")
         builder.Emit(ArmRomBuilder::Strh(3, 0));
         builder.LoadLiteral(1, videoRamAddress);
         builder.LoadLiteral(2, 0x04000001U); // One 32-bit CpuSet transfer.
-        builder.Emit(0xEF00000BU);           // SWI CpuSet.
+        builder.Emit(0xEF0B0000U);           // SWI CpuSet.
         builder.EmitSelfBranch();
         const auto pixels = RunRom(builder, "gba-emulator-cpuset.gba");
         REQUIRE(pixels.front() == ExpandedColor(31));
@@ -890,7 +893,7 @@ TEST_CASE("BIOS CpuSet copies words and reset applies forced blank")
     {
         ArmRomBuilder builder;
         builder.EmitMode(3);
-        builder.Emit(0xEF000001U); // SWI RegisterRamReset.
+        builder.Emit(0xEF010000U); // SWI RegisterRamReset.
         builder.EmitSelfBranch();
         const auto pixels = RunRom(builder, "gba-emulator-register-ram-reset.gba");
         REQUIRE(pixels.front() == 0xFFFFFFFFU);
@@ -904,7 +907,7 @@ TEST_CASE("BIOS CpuSet copies words and reset applies forced blank")
         builder.Emit(ArmRomBuilder::Strh(3, 0));
         builder.LoadLiteral(1, videoRamAddress);
         builder.LoadLiteral(2, 1U);
-        builder.Emit(0xEF00000CU); // SWI CpuFastSet; GBA rounds 1 word up to 8.
+        builder.Emit(0xEF0C0000U); // SWI CpuFastSet; GBA rounds 1 word up to 8.
         builder.EmitSelfBranch();
         const auto pixels = RunRom(builder, "gba-emulator-cpufastset.gba");
         REQUIRE(pixels.front() == ExpandedColor(31));
@@ -963,7 +966,7 @@ TEST_CASE("BIOS BitUnPack expands packed source units into destination words")
     builder.LoadLiteral(0U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
     builder.LoadLiteral(1U, videoRamAddress);
     builder.LoadLiteral(2U, 0x08000000U + static_cast<std::uint32_t>(infoOffset));
-    builder.Emit(0xEF000010U); // SWI BitUnPack.
+    builder.Emit(0xEF100000U); // SWI BitUnPack.
     builder.EmitSelfBranch();
 
     const auto pixels = RunRom(builder, "gba-emulator-bit-unpack.gba");
@@ -978,7 +981,7 @@ TEST_CASE("BIOS arithmetic services return quotient, remainder, and integer squa
         builder.EmitMode(3);
         builder.Emit(ArmRomBuilder::MovImmediate(0, 31));
         builder.Emit(ArmRomBuilder::MovImmediate(1, 5));
-        builder.Emit(0xEF000006U); // SWI Div: quotient is 6, remainder is 1.
+        builder.Emit(0xEF060000U); // SWI Div: quotient is 6, remainder is 1.
         builder.LoadLiteral(2, videoRamAddress);
         builder.Emit(ArmRomBuilder::Strh(0, 2));
         builder.EmitSelfBranch();
@@ -990,7 +993,7 @@ TEST_CASE("BIOS arithmetic services return quotient, remainder, and integer squa
         ArmRomBuilder builder;
         builder.EmitMode(3);
         builder.Emit(ArmRomBuilder::MovImmediate(0, 81));
-        builder.Emit(0xEF000008U); // SWI Sqrt returns 9 in r0.
+        builder.Emit(0xEF080000U); // SWI Sqrt returns 9 in r0.
         builder.Emit(0xE1A02000U); // MOV r2, r0.
         builder.LoadLiteral(0, videoRamAddress);
         builder.Emit(ArmRomBuilder::Strh(2, 0));
@@ -1362,6 +1365,7 @@ TEST_CASE("VBlank timed DMA copies data when the visible frame ends")
     gba::EmulatorCore emulator;
     REQUIRE(emulator.Load(rom.Path().string()));
     emulator.RunFrame();
+    emulator.RunFrame(); // The DMA runs after line 0 is drawn, so it shows in the next frame.
 
     REQUIRE(emulator.Pixels().front() == ExpandedColor(0x7FFFU));
 }
@@ -1390,6 +1394,7 @@ TEST_CASE("HBlank timed DMA copies data during scanline blanking")
     gba::EmulatorCore emulator;
     REQUIRE(emulator.Load(rom.Path().string()));
     emulator.RunFrame();
+    emulator.RunFrame(); // The DMA runs after line 0 is drawn, so it shows in the next frame.
 
     REQUIRE(emulator.Pixels().front() == ExpandedColor(0x7FFFU));
 }
@@ -1419,6 +1424,7 @@ TEST_CASE("Repeating HBlank DMA transfers on successive scanlines")
     gba::EmulatorCore emulator;
     REQUIRE(emulator.Load(rom.Path().string()));
     emulator.RunFrame();
+    emulator.RunFrame(); // The DMA runs after line 0 is drawn, so it shows in the next frame.
 
     REQUIRE(emulator.Pixels()[0] == ExpandedColor(0x7FFFU));
     REQUIRE(emulator.Pixels()[2] == ExpandedColor(0x03E0U));
@@ -1430,7 +1436,7 @@ TEST_CASE("BIOS LZ77 VRAM decompression writes decompressed halfwords")
     builder.EmitMode(3);
     builder.LoadLiteral(0, 0x08000200U);
     builder.LoadLiteral(1, videoRamAddress);
-    builder.Emit(0xEF000012U); // SWI LZ77UnCompVram.
+    builder.Emit(0xEF120000U); // SWI LZ77UnCompVram.
     builder.EmitSelfBranch();
     builder.WriteWord(0x200U, 0x00000210U); // LZ77 header: two output bytes.
     builder.WriteWord(0x204U, 0x00123400U); // One literal run: 0x34, 0x12.
@@ -1442,7 +1448,7 @@ TEST_CASE("BIOS LZ77 VRAM decompression writes decompressed halfwords")
 TEST_CASE("Diagnostics identify an unimplemented BIOS software interrupt")
 {
     ArmRomBuilder builder;
-    builder.Emit(0xEF000009U); // SWI ArcTan is not implemented yet.
+    builder.Emit(0xEF090000U); // SWI ArcTan is not implemented yet.
     builder.EmitSelfBranch();
     const TemporaryRom rom(builder, "gba-emulator-unimplemented-swi.gba");
     gba::EmulatorCore emulator;
@@ -1462,7 +1468,7 @@ TEST_CASE("BIOS run-length VRAM decompression repeats the encoded byte")
     builder.EmitMode(3);
     builder.LoadLiteral(0, 0x08000200U);
     builder.LoadLiteral(1, videoRamAddress);
-    builder.Emit(0xEF000015U); // SWI RLUnCompVram.
+    builder.Emit(0xEF150000U); // SWI RLUnCompVram.
     builder.EmitSelfBranch();
     builder.WriteWord(0x200U, 0x000230U);   // RLE header: two output bytes.
     builder.WriteWord(0x204U, 0x00001F80U); // Repeat byte 0x1F at least twice.
@@ -1488,7 +1494,7 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     builder.LoadLiteral(0, interruptHandlerPointerAddress);
     builder.LoadLiteral(1, 0x08000100U);
     builder.Emit(ArmRomBuilder::StrWord(1, 0));
-    builder.Emit(0xEF000002U); // SWI Halt waits for the next interrupt.
+    builder.Emit(0xEF020000U); // SWI Halt waits for the next interrupt.
     builder.EmitSelfBranch();
     builder.WriteWord(0x100U, 0xE3A02001U);                 // IRQ callback: MOV r2, #1.
     builder.WriteWord(0x104U, 0xE59F3004U);                 // LDR r3, [pc, #4] -> VRAM.
@@ -1503,7 +1509,6 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     emulator.RunFrame();
 
     REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
-    REQUIRE((emulator.Diagnostics().biosInterruptCheckFlags & 1U) != 0U);
 }
 
 TEST_CASE("Keypad input services the registered ARM keypad interrupt handler")
@@ -1547,11 +1552,31 @@ TEST_CASE("BIOS VBlankIntrWait resumes when the requested flag is set")
 {
     ArmRomBuilder builder;
     EmitMode3AndVRAM(builder);
-    builder.Emit(0xEF000005U); // SWI VBlankIntrWait.
+    builder.LoadLiteral(0U, 0x04000200U); // Enable the VBlank interrupt in IE.
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x04000004U); // Enable the VBlank interrupt in DISPSTAT.
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 8U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x03007FFCU);
+    builder.LoadLiteral(1U, 0x08000180U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(0xEF050000U); // SWI VBlankIntrWait.
     builder.LoadLiteral(0U, videoRamAddress);
     builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
     builder.Emit(ArmRomBuilder::Strh(1U, 0U));
     builder.EmitSelfBranch();
+
+    // As on hardware, IntrWait ends only after the IRQ handler acknowledges the interrupt in IF
+    // and records it in the BIOS check flags at 0x03007FF8.
+    builder.WriteWord(0x180U, 0xE3A01001U);                 // MOV r1, #1
+    builder.WriteWord(0x184U, 0xE59F200CU);                 // LDR r2, [pc, #12] -> IF.
+    builder.WriteWord(0x188U, ArmRomBuilder::Strh(1U, 2U)); // Acknowledge VBlank.
+    builder.WriteWord(0x18CU, 0xE59F2008U);                 // LDR r2, [pc, #8] -> BIOS flags.
+    builder.WriteWord(0x190U, ArmRomBuilder::Strh(1U, 2U)); // Report VBlank to IntrWait.
+    builder.WriteWord(0x194U, 0xE12FFF1EU);                 // BX lr
+    builder.WriteWord(0x198U, 0x04000202U);
+    builder.WriteWord(0x19CU, 0x03007FF8U);
 
     const TemporaryRom rom(builder, "gba-emulator-vblank-intr-wait.gba");
     gba::EmulatorCore emulator;
@@ -1571,7 +1596,7 @@ TEST_CASE("BIOS IntrWait accepts an existing BIOS interrupt check flag")
     builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
     builder.Emit(ArmRomBuilder::MovImmediate(0U, 0U));
     builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
-    builder.Emit(0xEF000004U); // SWI IntrWait returns immediately for the preexisting flag.
+    builder.Emit(0xEF040000U); // SWI IntrWait returns immediately for the preexisting flag.
     builder.EmitMode(3U);
     builder.LoadLiteral(0U, videoRamAddress);
     builder.Emit(ArmRomBuilder::MovImmediate(1U, 31U));
@@ -1749,6 +1774,7 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
         gba::EmulatorCore emulator;
         REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
         emulator.RunFrame();
+        emulator.RunFrame(); // The DMA transfers finish after line 0 is drawn.
         REQUIRE(emulator.Pixels()[0] == ExpandedColor(0U));
         REQUIRE(emulator.Pixels()[1] == ExpandedColor(1U));
         REQUIRE(emulator.Unload());
@@ -1920,4 +1946,164 @@ TEST_CASE("Unloading a cartridge releases its memory and stops execution")
     REQUIRE(emulator.AudioSamples().empty());
     emulator.RunInstructions(1U);
     REQUIRE(emulator.Diagnostics().instructionsExecuted == 0U);
+}
+
+TEST_CASE("IRQ exceptions run the handler in IRQ mode and resume the interrupted code")
+{
+    ArmRomBuilder builder;
+    EmitMode3AndVRAM(builder);
+    builder.LoadLiteral(0U, 0x04000200U); // Enable the VBlank interrupt in IE.
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x04000208U); // IME.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x04000004U); // Enable the VBlank interrupt in DISPSTAT.
+    builder.Emit(ArmRomBuilder::MovImmediate(1U, 8U));
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x03007FFCU);
+    builder.LoadLiteral(1U, 0x08000180U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(ArmRomBuilder::MovImmediate(0U, 0x55U)); // Values the handler must not disturb.
+    builder.Emit(ArmRomBuilder::MovImmediate(4U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(4U, 4U, 1U));  // Busy loop: r4 counts iterations.
+    builder.Emit(0xEAFFFFFDU);                              // B back to the ADD.
+    builder.WriteWord(0x180U, 0xE10F0000U);                 // MRS r0, CPSR
+    builder.WriteWord(0x184U, 0xE200001FU);                 // AND r0, r0, #0x1F
+    builder.WriteWord(0x188U, 0xE59F1010U);                 // LDR r1, [pc, #16] -> VRAM.
+    builder.WriteWord(0x18CU, ArmRomBuilder::Strh(0U, 1U)); // Draw the handler's mode.
+    builder.WriteWord(0x190U, 0xE59F100CU);                 // LDR r1, [pc, #12] -> IF.
+    builder.WriteWord(0x194U, 0xE3A02001U);                 // MOV r2, #1
+    builder.WriteWord(0x198U, ArmRomBuilder::Strh(2U, 1U)); // Acknowledge VBlank.
+    builder.WriteWord(0x19CU, 0xE12FFF1EU);                 // BX lr
+    builder.WriteWord(0x1A0U, videoRamAddress);
+    builder.WriteWord(0x1A4U, 0x04000202U);
+
+    const TemporaryRom rom(builder, "gba-emulator-irq-exception.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    emulator.RunFrame();
+    const auto firstCount = emulator.Diagnostics().generalRegisters[4];
+    emulator.RunFrame();
+
+    const auto diagnostics = emulator.Diagnostics();
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(0x12U)); // The handler ran in IRQ mode.
+    REQUIRE((diagnostics.cpsr & 0xFFU) == 0x1FU);               // Back in System mode, IRQs on.
+    REQUIRE(diagnostics.generalRegisters[0] == 0x55U);
+    REQUIRE(diagnostics.generalRegisters[4] > firstCount); // The interrupted loop kept running.
+}
+
+TEST_CASE("Processor modes bank their stack pointers and FIQ high registers")
+{
+    ArmRomBuilder builder;
+    builder.Emit(0xE321F0D3U); // MSR CPSR_c, #0xD3 enters Supervisor mode.
+    builder.Emit(0xE1A0000DU); // MOV r0, sp
+    builder.Emit(0xE321F0D1U); // MSR CPSR_c, #0xD1 enters FIQ mode.
+    builder.Emit(0xE3A08007U); // MOV r8, #7 writes the FIQ bank.
+    builder.Emit(0xE321F0DFU); // MSR CPSR_c, #0xDF returns to System mode.
+    builder.Emit(0xE1A0100DU); // MOV r1, sp
+    builder.Emit(0xE1A02008U); // MOV r2, r8 reads the unchanged System bank.
+    builder.Emit(0xE321F0D1U); // MSR CPSR_c, #0xD1
+    builder.Emit(0xE1A03008U); // MOV r3, r8 reads the FIQ bank again.
+    builder.Emit(0xE321F0DFU); // MSR CPSR_c, #0xDF
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-register-banks.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[0] == 0x03007FE0U); // BIOS-initialized Supervisor stack.
+    REQUIRE(registers[1] == 0x03007F00U); // BIOS-initialized System stack.
+    REQUIRE(registers[2] == 0U);
+    REQUIRE(registers[3] == 7U);
+}
+
+TEST_CASE("HBlank DMA changes take effect on the following scanline")
+{
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::size_t colorTableOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.EmitMode(0U); // No backgrounds, so each line shows the backdrop color.
+    builder.WriteHalfword(colorTableOffset, 0x001FU);
+    builder.WriteHalfword(colorTableOffset + 2U, 0x7C00U);
+    builder.WriteHalfword(colorTableOffset + 4U, 0x03E0U);
+    builder.LoadLiteral(0U, dma3Source);
+    builder.LoadLiteral(1U, 0x08000000U + static_cast<std::uint32_t>(colorTableOffset));
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+    builder.LoadLiteral(1U, paletteAddress);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+    // Repeating 16-bit HBlank DMA into the fixed backdrop entry, one color per line.
+    builder.LoadLiteral(1U, 0xA2400001U);
+    builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-hblank-raster.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    const auto& pixels = emulator.Pixels();
+    constexpr auto width = gba::EmulatorCore::screenWidth;
+    REQUIRE(pixels[0] == ExpandedColor(0U));
+    REQUIRE(pixels[width] == ExpandedColor(0x001FU));
+    REQUIRE(pixels[width * 2U] == ExpandedColor(0x7C00U));
+    REQUIRE(pixels[width * 3U] == ExpandedColor(0x03E0U));
+}
+
+TEST_CASE("Cartridge wait states set how many ROM instructions fit in a frame")
+{
+    const auto instructionsPerFrame = [](const ArmRomBuilder& builder, std::string_view name)
+    {
+        const TemporaryRom rom(builder, name);
+        gba::EmulatorCore emulator;
+        if (!emulator.Load(rom.Path().string()))
+        {
+            throw std::runtime_error("The emulator rejected a synthetic GBA ROM");
+        }
+        emulator.RunFrame();
+        emulator.RunFrame();
+        const auto start = emulator.Diagnostics().instructionsExecuted;
+        emulator.RunFrame();
+        return emulator.Diagnostics().instructionsExecuted - start;
+    };
+
+    ArmRomBuilder defaultWaits;
+    defaultWaits.EmitSelfBranch();
+    ArmRomBuilder fastWaits;
+    fastWaits.LoadLiteral(0U, 0x04000204U);
+    fastWaits.LoadLiteral(1U, 0x4317U); // WS0 3/1 waits with the prefetch buffer enabled.
+    fastWaits.Emit(ArmRomBuilder::Strh(1U, 0U));
+    fastWaits.EmitSelfBranch();
+
+    constexpr std::uint64_t cyclesPerFrame = 280896U;
+    const auto slow = instructionsPerFrame(defaultWaits, "gba-emulator-default-waits.gba");
+    const auto fast = instructionsPerFrame(fastWaits, "gba-emulator-fast-waits.gba");
+    // A ROM branch refills the pipeline from slow cartridge memory, far above one cycle.
+    REQUIRE(slow > 0U);
+    REQUIRE(slow < cyclesPerFrame / 8U);
+    REQUIRE(fast > slow);
+}
+
+TEST_CASE("Thumb ROR rotates by the register amount and sets carry from bit 31")
+{
+    ArmRomBuilder builder;
+    builder.LoadLiteral(7U, 0x08000201U);
+    builder.Emit(0xE12FFF17U);           // BX r7 enters Thumb code at 0x200.
+    builder.WriteThumb(0x200U, 0x2081U); // MOV r0, #0x81
+    builder.WriteThumb(0x202U, 0x2101U); // MOV r1, #1
+    builder.WriteThumb(0x204U, 0x41C8U); // ROR r0, r1
+    builder.WriteThumb(0x206U, 0xE7FEU); // B .
+
+    const TemporaryRom rom(builder, "gba-emulator-thumb-ror.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+
+    const auto diagnostics = emulator.Diagnostics();
+    REQUIRE(diagnostics.generalRegisters[0] == 0x80000040U);
+    REQUIRE((diagnostics.cpsr & (1U << 29U)) != 0U);
 }

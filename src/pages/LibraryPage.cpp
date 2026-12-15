@@ -567,11 +567,8 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
             memory::String(strings.Text(roms.size() == 1U ? "library.game" : "library.games")) +
             "  /  " + memory::String(strings.Text("library.platform"));
         const float subtitleScale = CrispScale(1.25F * textScale);
-        renderer.DrawText(
-            title.x + underlineWidth + 10.0F * scale,
-            underlineY + 2.0F * scale - 3.5F * subtitleScale, subtitleScale,
-            Ellipsize(subtitle, title.width - underlineWidth - 10.0F * scale, subtitleScale),
-            theme.mutedText);
+        renderer.DrawText(title.x, underlineY + 4.0F * scale + 6.0F * scale, subtitleScale,
+                          Ellipsize(subtitle, title.width, subtitleScale), theme.mutedText);
 
         const float fieldTop = (headerHeight - theme.controlHeight) * 0.5F;
         const auto searchEvent =

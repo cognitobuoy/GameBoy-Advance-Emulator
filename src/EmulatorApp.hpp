@@ -42,7 +42,7 @@ class EmulatorApp
     void OnText(char32_t codepoint);
     void OnScroll(double yOffset);
     void DrawFrame();
-    void DrawPlayingPage(const UITheme& theme, float scale, float contentHeight, float width);
+    void DrawPlayingPage(const UITheme& theme, float scale);
     [[nodiscard]] bool StartSelectedGame();
     void CommitPathEdit();
     // Rescans the ROM folder, keeping the selected game when it is still there, and queues

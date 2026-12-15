@@ -444,8 +444,7 @@ void EmulatorApp::Run()
     }
 }
 
-void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale, float contentHeight,
-                                  float width)
+void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale)
 {
     // Run every frame that has come due since the last draw, so a 60 Hz display does not
     // skip emulated frames (and their audio). After a long stall, such as a window drag,
@@ -472,17 +471,25 @@ void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale, float conte
     }
     ui_.Text(localization_.Text("screen.playing_footer"), theme.libraryFooterWidth * scale,
              theme.textScale * scale, theme.mutedText);
-    const float availableWidth = std::max(0.0F, width - 2.0F * theme.margin);
-    const float availableHeight =
-        std::max(0.0F, contentHeight - 2.0F * theme.margin - theme.controlHeight * scale);
+    // Fill the remaining space with the screen, keeping its aspect ratio, and center it with
+    // the controls panel beside it when the window is wide enough.
+    const float padding = theme.componentPadding;
+    const float gap = theme.componentSpacing;
+    const float availableWidth = std::max(0.0F, ui_.ContainerRect().width - 2.0F * padding);
+    const float availableHeight = std::max(0.0F, ui_.RemainingSpace() - 2.0F * padding);
+    const float panelWidth = availableWidth >= 900.0F * scale ? 300.0F * scale : 0.0F;
+    const float screenWidth =
+        std::max(0.0F, availableWidth - panelWidth - (panelWidth > 0.0F ? gap : 0.0F));
     const float displayScale =
-        std::min(theme.emulatorDisplayScale * scale,
-                 std::min(availableWidth / static_cast<float>(emulator_.Width()),
-                          availableHeight / static_cast<float>(emulator_.Height())));
+        std::max(0.0F, std::min(screenWidth / static_cast<float>(emulator_.Width()),
+                                availableHeight / static_cast<float>(emulator_.Height())));
     const float imageWidth = static_cast<float>(emulator_.Width()) * displayScale;
     const float imageHeight = static_cast<float>(emulator_.Height()) * displayScale;
-    ui_.BeginFlexContainer(FlexDirection::Row, 0.0F, imageHeight + 2.0F * theme.componentPadding,
-                           theme.componentSpacing, theme.componentPadding, {0, 0, 0, 0}, 0.0F);
+    const float rowWidth = imageWidth + (panelWidth > 0.0F ? gap + panelWidth : 0.0F);
+    ui_.Spacer(std::max(0.0F, (availableHeight - imageHeight) * 0.5F));
+    ui_.BeginFlexContainer(FlexDirection::Row, 0.0F, imageHeight + 2.0F * padding, gap, padding,
+                           {0, 0, 0, 0}, 0.0F);
+    ui_.Spacer(std::max(0.0F, (availableWidth - rowWidth) * 0.5F));
     const Rect screen = ui_.Reserve(imageWidth, imageHeight);
     renderer_.DrawShadow(screen.x, screen.y + 8.0F * scale, screen.width, screen.height,
                          theme.radius * 0.5F, 20.0F * scale, {0.0F, 0.0F, 0.0F, 0.45F});
@@ -491,9 +498,14 @@ void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale, float conte
     renderer_.DrawRoundedOutline(screen.x, screen.y, screen.width, screen.height,
                                  theme.radius * 0.5F, std::max(1.0F, theme.borderWidth),
                                  theme.border);
-    ui_.BeginFlexContainer(FlexDirection::Column, 0.0F, imageHeight, theme.componentSpacing * 0.45F,
-                           theme.componentPadding * 0.5F, theme.panel, theme.radius, 1.0F, {},
-                           theme.border, theme.borderWidth);
+    if (panelWidth <= 0.0F)
+    {
+        ui_.EndContainer();
+        return;
+    }
+    ui_.BeginFlexContainer(FlexDirection::Column, panelWidth, imageHeight,
+                           theme.componentSpacing * 0.45F, theme.componentPadding * 0.5F,
+                           theme.panel, theme.radius, 0.0F, {}, theme.border, theme.borderWidth);
     if (library_.selected < roms_.size())
     {
         const float titleScale = 1.4F * theme.textScale * scale;
@@ -641,7 +653,7 @@ void EmulatorApp::DrawFrame()
     }
     else if (page_ == Page::Playing)
     {
-        DrawPlayingPage(theme, scale, contentHeight, static_cast<float>(width));
+        DrawPlayingPage(theme, scale);
     }
     else
     {

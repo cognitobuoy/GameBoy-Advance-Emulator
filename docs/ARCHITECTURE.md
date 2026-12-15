@@ -1,0 +1,100 @@
+# Architecture
+
+[Back to README](../README.md) · [Building](BUILDING.md) · [Configuration](CONFIGURATION.md)
+
+## Source layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/PlatformEntry.cpp`, `src/Main.cpp` | Platform entry point, startup, and configuration loading. |
+| `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, and the playing screen. |
+| `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, and cartridge saves. |
+| `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
+| `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
+| `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
+| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, and `TitleBar`. |
+| `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Animation`, `TextEdit`, and `Color`. |
+| `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. |
+| `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
+| `src/Config.*`, `src/Localization.*` | Configuration and translated strings. |
+| `src/MemoryArena.*` | The project allocator used by every container and executable. |
+
+## UI toolkit
+
+`Renderer2D` queues indexed quads in batches. It flushes a batch when it reaches the batch or texture limit, when the caller explicitly marks a state boundary, and at frame end.
+
+- **Shapes:** rounded rectangles, outlines, soft shadows, gradients, and lines are drawn as signed-distance fields in the fragment shader.
+- **Text:** text comes from a bitmap glyph atlas generated from built-in 5x7 glyphs. It is sampled with nearest-neighbor filtering and drawn at whole-pixel positions so it stays sharp.
+- **Opacity:** a global opacity setting lets pages and menus fade.
+
+`UI` is an immediate-mode flex layout:
+
+- **Layout:** pages open row and column containers, place widgets at the layout cursor, and get back interaction results.
+- **Widgets:** buttons, radio buttons, dropdowns, images, text, scroll areas, and single-line text inputs.
+- **Text input:** fields are backed by the UTF-8 aware `TextEdit` model. The caller owns focus and routes key and text events to the focused field.
+- **Animation:** `AnimationStore` smooths per-widget values between frames, keyed by `UI::WidgetId`. Values not requested for a few frames are forgotten. All animation snaps to its target when animations are disabled.
+
+Add new shared visuals as focused component modules so screens share sizing and theme behavior.
+
+## Game library
+
+`ScanRomDirectory` reads each ROM's header (title, game code, maker code, revision, and checksum), its size and modification time, and whether a save exists. `MakeDisplayName` builds the name shown in the library: it removes bracketed tags from the file name, turns underscores into spaces, and falls back to the file stem.
+
+`ThumbnailLoader` captures preview images on one to three worker threads, starting with the games currently on screen. For each ROM, a worker:
+
+1. runs it headlessly for 900 frames with `SaveMode::Discard`, so no save file is created;
+2. taps Start and A from frame 240 to get past the title screens;
+3. scores sampled frames by color variety and contrast, penalizing frames that are mostly one color;
+4. writes the best frame to the cache with a write-then-rename, so a cache file is never left half-written.
+
+The app pauses the workers while a game is playing and uploads finished images as textures on the main thread.
+
+## Emulator core
+
+The in-progress native core implements:
+
+- **CPU:** ARM and Thumb instruction subsets, with every ARM7TDMI processor mode and register bank.
+- **Memory and input:** the common GBA memory regions and keypad input.
+- **Video:** bitmap modes 3–5, mode 0 text backgrounds, mode 1/2 affine backgrounds, and objects.
+- **BIOS:** selected BIOS services.
+- **DMA:** immediate, HBlank, VBlank, and Direct Sound transfers.
+- **Sound and saves:** the sound unit, plus cartridge SRAM, Flash, and EEPROM saves.
+
+### Timing and video
+
+- **Cycle costs:** execution is cycle-counted. Each instruction costs its opcode fetch, data accesses, and internal cycles, using the GBA memory wait states (including the cartridge `WAITCNT` setting).
+- **DMA:** DMA stalls the CPU.
+- **Scanlines:** a frame ends when the display enters VBlank. Each scanline is drawn at its HBlank, so register, palette, and OAM changes made by HBlank interrupts or DMA affect later lines.
+- **Pacing:** the app paces emulated frames against a 59.73 Hz deadline, independent of the display refresh rate.
+
+### Interrupts and BIOS
+
+- **IRQ handling:** hardware interrupts are taken as real IRQ exceptions. No BIOS file is needed: a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`.
+- **Halt and IntrWait:** both stop the CPU until an interrupt. IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware.
+- **BIOS calls:** these are emulated in C++ with estimated cycle costs.
+
+### Sound
+
+The sound unit follows GBATEK:
+
+- **Channels:** the two square channels (with sweep on channel 1), the banked wave channel, and the noise channel's shift register all run with length counters and envelopes from a 512 Hz frame sequencer.
+- **Direct Sound:** each FIFO plays one byte per overflow of its selected timer and requests sound DMA when half empty.
+- **Mixing:** the mix uses `SOUNDCNT_L`/`SOUNDCNT_H` volumes and `SOUNDBIAS`, producing 44.1 kHz stereo in step with emulated time.
+
+### Saves
+
+- **Detection and loading:** the emulator recognizes ROM save markers for SRAM, 64/128 KiB Flash, and EEPROM. Existing save files load at launch.
+- **When saves are written:** changed data is written once the game has stopped changing it for half a second, or after at most five seconds of continuous changes. It is also written when the emulator closes or returns to the library.
+- **Safe writes:** each write goes to a temporary file that then replaces the save.
+- **Bus details:** SRAM and Flash sit on an 8-bit bus, so 16- and 32-bit reads repeat the addressed byte. Cartridges larger than 16 MiB expose EEPROM only at `0x0DFFFF00` and above.
+
+### Known gaps
+
+- the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
+- some BIOS calls, such as HuffUnComp and BgAffineSet
+- windows and mosaic
+- color effects other than semi-transparent objects
+- affine bitmap modes
+- sound edge cases, such as CPU access to the wave channel's sample memory in 64-digit wave mode
+
+Many commercial ROMs will therefore not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).

@@ -127,8 +127,8 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         const float underlineY = title.y + 4.0F * scale + 7.0F * headingScale + 6.0F * scale;
         renderer.DrawRoundedQuad(title.x, underlineY, 40.0F * scale, 4.0F * scale, 2.0F * scale,
                                  theme.accent);
-        renderer.DrawText(title.x + 50.0F * scale, underlineY + 2.0F * scale - 3.5F * textScale,
-                          textScale, strings.Text("settings.subtitle"), theme.mutedText);
+        renderer.DrawText(title.x, underlineY + 10.0F * scale, textScale,
+                          strings.Text("settings.subtitle"), theme.mutedText);
         if (ui.FlexButton(backLabel, backWidth, theme.controlHeight, 0.0F, theme.card, theme.text,
                           {(headerHeight - theme.controlHeight) * 0.5F, 0.0F, 0.0F, 0.0F}))
         {

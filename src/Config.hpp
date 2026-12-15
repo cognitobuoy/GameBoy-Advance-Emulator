@@ -8,6 +8,8 @@
 namespace gba
 {
 [[nodiscard]] memory::String DefaultSaveDataDirectory();
+// Where library screenshots captured from ROMs are cached, beside the default save directory.
+[[nodiscard]] memory::String DefaultThumbnailCacheDirectory();
 
 struct AppConfig
 {
@@ -16,6 +18,8 @@ struct AppConfig
     memory::String romDirectory{"roms"};
     memory::String saveDataDirectory{DefaultSaveDataDirectory()};
     bool verticalSync{true};
+    // Off makes hover, focus, and page transitions instant, for people who prefer less motion.
+    bool animations{true};
 };
 
 struct LoadedConfig

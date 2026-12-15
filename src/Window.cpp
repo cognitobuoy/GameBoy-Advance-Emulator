@@ -171,6 +171,14 @@ struct Window::Impl
             return KeyCode::Backspace;
         case GLFW_KEY_R:
             return KeyCode::R;
+        case GLFW_KEY_DELETE:
+            return KeyCode::Delete;
+        case GLFW_KEY_HOME:
+            return KeyCode::Home;
+        case GLFW_KEY_END:
+            return KeyCode::End;
+        case GLFW_KEY_TAB:
+            return KeyCode::Tab;
         default:
             return KeyCode::Other;
         }
@@ -496,6 +504,18 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
             break;
         case 'R':
             key = KeyCode::R;
+            break;
+        case VK_DELETE:
+            key = KeyCode::Delete;
+            break;
+        case VK_HOME:
+            key = KeyCode::Home;
+            break;
+        case VK_END:
+            key = KeyCode::End;
+            break;
+        case VK_TAB:
+            key = KeyCode::Tab;
             break;
         default:
             break;

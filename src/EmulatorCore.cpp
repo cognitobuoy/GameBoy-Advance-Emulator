@@ -385,12 +385,13 @@ EmulatorCore::~EmulatorCore()
     [[maybe_unused]] const bool unloaded = Unload();
 }
 
-bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
+bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory, SaveMode saveMode)
 {
     if (!Unload())
     {
         return false;
     }
+    persistSave_ = saveMode == SaveMode::Persist;
     const std::string nativePath(path);
     std::ifstream file(nativePath, std::ios::binary | std::ios::ate);
     if (!file)
@@ -664,7 +665,15 @@ bool EmulatorCore::Unload()
 
 void EmulatorCore::FlushSave()
 {
-    if (!saveDirty_ || savePath_.empty())
+    if (saveDirty_ && (!persistSave_ || savePath_.empty()))
+    {
+        // Nothing can be written, so drop the pending change instead of blocking Unload forever.
+        saveDirty_ = false;
+        saveIdleFrames_ = 0U;
+        saveDirtyFrames_ = 0U;
+        return;
+    }
+    if (!saveDirty_)
     {
         return;
     }

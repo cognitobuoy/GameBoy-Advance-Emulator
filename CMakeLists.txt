@@ -163,17 +163,23 @@ else()
     list(APPEND GRAPHICS_LIBRARIES X11::X11)
   endif()
 endif()
-set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES})
+# Library thumbnails are captured on worker threads.
+find_package(Threads REQUIRED)
+set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES} Threads::Threads)
 set(UI_COMPONENT_SOURCES
   src/Components/Card.cpp
   src/Components/Dropdown.cpp
   src/Components/PrimaryButton.cpp
+  src/Components/RadioGroup.cpp
   src/Components/SectionLabel.cpp
+  src/Components/ThemePicker.cpp
   src/Components/TitleBar.cpp
   src/Components/TonalButton.cpp
 )
 set(UI_LAYER_SOURCES
+  src/UI/Animation.cpp
   src/UI/Renderer2D.cpp
+  src/UI/TextEdit.cpp
   src/UI/UI.cpp
 )
 set(APP_SOURCES
@@ -183,6 +189,8 @@ set(APP_SOURCES
   src/EmulatorCore.cpp
   src/pages/LibraryPage.cpp
   src/pages/SettingsPage.cpp
+  src/RomLibrary.cpp
+  src/RomThumbnails.cpp
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Window.cpp
@@ -194,8 +202,7 @@ set(APP_SOURCES
 set(UI_DEMO_SOURCES
   examples/UIDemo.cpp
   ${UI_COMPONENT_SOURCES}
-  src/UI/Renderer2D.cpp
-  src/UI/UI.cpp
+  ${UI_LAYER_SOURCES}
   src/Config.cpp
   src/Localization.cpp
   src/Logger.cpp

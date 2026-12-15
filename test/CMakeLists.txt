@@ -17,10 +17,16 @@ set(TEST_SOURCES
   TestMain.cpp
   EmulatorCoreTests.cpp
   EmulatorRomIntegrationTests.cpp
+  RomLibraryTests.cpp
+  UIStateTests.cpp
   ../src/Config.cpp
   ../src/EmulatorCore.cpp
   ../src/Logger.cpp
   ../src/MemoryArena.cpp
+  ../src/RomLibrary.cpp
+  ../src/RomThumbnails.cpp
+  ../src/UI/Animation.cpp
+  ../src/UI/TextEdit.cpp
 )
 
 set(TEST_ROM_DIR "${CMAKE_CURRENT_BINARY_DIR}/roms")
@@ -32,7 +38,8 @@ endforeach()
 
 add_executable(${TEST_TARGET} ${TEST_SOURCES})
 set_target_properties(${TEST_TARGET} PROPERTIES OUTPUT_NAME project-tests)
-target_link_libraries(${TEST_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET} ${GLAD_OPENGL_TARGET})
+target_link_libraries(${TEST_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET} ${GLAD_OPENGL_TARGET}
+                      Threads::Threads)
 # Catch2's headers are third-party code; keep the project's strict warning
 # policy on our test source without treating vendor headers as project code.
 target_link_libraries(${TEST_TARGET} PRIVATE Catch2::Catch2WithMain)

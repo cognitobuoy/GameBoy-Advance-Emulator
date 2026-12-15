@@ -75,6 +75,10 @@ UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
     {
         return UIColorTheme::Nightly;
     }
+    if (value == "xbox")
+    {
+        return UIColorTheme::Xbox;
+    }
     throw std::runtime_error("Unknown color theme on config line " + std::to_string(line));
 }
 
@@ -90,6 +94,8 @@ std::string_view ColorThemeName(UIColorTheme colorTheme)
         return "matrix";
     case UIColorTheme::Nightly:
         return "nightly";
+    case UIColorTheme::Xbox:
+        return "xbox";
     }
     throw std::runtime_error("Cannot save an unknown color theme");
 }
@@ -235,6 +241,19 @@ void SetColorTheme(UITheme& theme, UIColorTheme colorTheme)
         theme.accent = FromRgb(0x4F8FEAU);
         theme.accentText = FromRgb(0xFFFFFFU);
         break;
+    case UIColorTheme::Xbox:
+        // Console-dashboard look: near-black surfaces, white text, and the signature green.
+        theme.canvas = FromRgb(0x0A0A0AU);
+        theme.panel = FromRgb(0x141414U);
+        theme.card = FromRgb(0x222222U);
+        theme.cardSelected = FromRgb(0x1C3A1CU);
+        theme.border = FromRgb(0x333333U);
+        theme.borderSelected = FromRgb(0x5DC21EU);
+        theme.text = FromRgb(0xF2F2F2U);
+        theme.mutedText = FromRgb(0x9A9A9AU);
+        theme.accent = FromRgb(0x107C10U);
+        theme.accentText = FromRgb(0xFFFFFFU);
+        break;
     }
 }
 
@@ -287,6 +306,22 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
             else
             {
                 throw std::runtime_error("VSync must be 'on' or 'off' on config line " +
+                                         std::to_string(lineNumber));
+            }
+        }
+        else if (key == "animations")
+        {
+            if (value == "on")
+            {
+                config.animations = true;
+            }
+            else if (value == "off")
+            {
+                config.animations = false;
+            }
+            else
+            {
+                throw std::runtime_error("Animations must be 'on' or 'off' on config line " +
                                          std::to_string(lineNumber));
             }
         }
@@ -393,6 +428,7 @@ void SaveConfig(std::string_view path, const AppConfig& config)
          << "rom_directory = " << config.romDirectory << "\n"
          << "save_data_directory = " << config.saveDataDirectory << "\n"
          << "vsync = " << (config.verticalSync ? "on" : "off") << "\n"
+         << "animations = " << (config.animations ? "on" : "off") << "\n"
          << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n"
          << "component_scale = " << theme.componentScale << "\n"
          << "text_scale = " << theme.textScale << "\n"
@@ -478,6 +514,12 @@ memory::String DefaultSaveDataDirectory()
     }
 #endif
     return ToMemoryString(std::filesystem::temp_directory_path() / productDirectory / "saves");
+}
+
+memory::String DefaultThumbnailCacheDirectory()
+{
+    return ToMemoryString(std::filesystem::path(DefaultSaveDataDirectory()).parent_path() /
+                          "thumbnails");
 }
 
 memory::String ResolveConfigFilePath(int argc, const char* const argv[],

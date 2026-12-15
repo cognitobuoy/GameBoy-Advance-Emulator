@@ -23,6 +23,10 @@ enum class KeyCode
     Z,
     Backspace,
     R,
+    Delete,
+    Home,
+    End,
+    Tab,
     Other
 };
 enum class KeyAction

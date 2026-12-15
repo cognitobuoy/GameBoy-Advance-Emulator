@@ -17,8 +17,8 @@ bool Dropdown(UI& ui, std::span<const std::string_view> options, std::size_t& se
         selectedIndex = 0;
     }
 
-    if (ui.FlexButtonWithChevron(options[selectedIndex], 0.0F, theme.controlHeight, 0.0F, theme.card,
-                                 theme.text, expanded))
+    if (ui.FlexButtonWithChevron(options[selectedIndex], 0.0F, theme.controlHeight, 0.0F,
+                                 theme.card, theme.text, expanded))
     {
         expanded = !expanded;
     }
@@ -33,6 +33,12 @@ bool Dropdown(UI& ui, std::span<const std::string_view> options, std::size_t& se
     const float borderWidth = theme.borderWidth;
     const float menuHeight = static_cast<float>(options.size()) * (theme.controlHeight + menuGap) +
                              theme.dropdownOuterPaddingFactor * (menuPadding + borderWidth);
+    // Fade and settle the menu in when it opens.
+    auto& renderer = ui.Renderer();
+    const float previousOpacity = renderer.Opacity();
+    const float reveal =
+        ui.Animate(ui.WidgetId(options[selectedIndex]) ^ 0x6D656E75ULL, 1.0F, 0.0F);
+    renderer.SetOpacity(previousOpacity * reveal);
     ui.BeginFlexContainer(FlexDirection::Column, 0.0F, menuHeight, menuGap, menuPadding,
                           theme.panel, theme.radius, 0.0F, {}, theme.border, borderWidth);
     bool selectionChanged = false;
@@ -53,6 +59,7 @@ bool Dropdown(UI& ui, std::span<const std::string_view> options, std::size_t& se
         }
     }
     ui.EndContainer();
+    renderer.SetOpacity(previousOpacity);
     return selectionChanged;
 }
 } // namespace gba::components

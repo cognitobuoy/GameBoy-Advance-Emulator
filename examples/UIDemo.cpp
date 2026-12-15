@@ -1,6 +1,7 @@
 #include "Components/Card.hpp"
 #include "Components/Dropdown.hpp"
 #include "Components/PrimaryButton.hpp"
+#include "Components/RadioGroup.hpp"
 #include "Components/SectionLabel.hpp"
 #include "Components/TonalButton.hpp"
 #include "Config.hpp"
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <string_view>
@@ -26,9 +28,9 @@ int RunUIDemo(int argc, char** argv)
         const auto selectedLocale =
             gba::LocaleFromArgs(argc, argv).value_or(loadedConfig.settings.locale);
         auto locale = gba::LoadLocalization(selectedLocale, GBA_UI_DEMO_LOCALE_DIR);
-        constexpr std::array<gba::UIColorTheme, 4> availableThemes{
-            gba::UIColorTheme::Light, gba::UIColorTheme::CatppuccinMocha,
-            gba::UIColorTheme::Matrix, gba::UIColorTheme::Nightly};
+        constexpr std::array<gba::UIColorTheme, 5> availableThemes{
+            gba::UIColorTheme::Light, gba::UIColorTheme::CatppuccinMocha, gba::UIColorTheme::Matrix,
+            gba::UIColorTheme::Nightly, gba::UIColorTheme::Xbox};
         constexpr std::array<const char*, 2> availableLocales{"en", "es"};
         std::size_t selectedThemeOption = 0;
         for (std::size_t index = 0; index < availableThemes.size(); ++index)
@@ -52,10 +54,62 @@ int RunUIDemo(int argc, char** argv)
         bool tonalSelected = false;
         bool themeDropdownOpen = false;
         bool localeDropdownOpen = false;
+        std::size_t densityOption = 1;
+        gba::TextEdit nameEdit(64);
+        bool nameFocused = false;
+        // Measured after each frame so the scroll area always fits its content.
+        float scrollContentHeight = 0.0F;
+        auto lastFrame = std::chrono::steady_clock::now();
         const char* statusKey = "demo.ui.button_hint";
         window.SetScrollCallback(
             [&scrollOffset](double yOffset)
             { scrollOffset = std::max(0.0F, scrollOffset - static_cast<float>(yOffset) * 48.0F); });
+        window.SetTextCallback(
+            [&nameEdit, &nameFocused](char32_t codepoint)
+            {
+                if (nameFocused)
+                {
+                    [[maybe_unused]] const bool inserted = nameEdit.Insert(codepoint);
+                }
+            });
+        window.SetKeyCallback(
+            [&nameEdit, &nameFocused](gba::KeyCode key, gba::KeyAction action)
+            {
+                if (!nameFocused || action == gba::KeyAction::Release)
+                {
+                    return;
+                }
+                const auto apply = [&nameEdit](gba::TextEditKey editKey)
+                { [[maybe_unused]] const bool changed = nameEdit.Apply(editKey); };
+                if (key == gba::KeyCode::Backspace)
+                {
+                    apply(gba::TextEditKey::Backspace);
+                }
+                else if (key == gba::KeyCode::Delete)
+                {
+                    apply(gba::TextEditKey::Delete);
+                }
+                else if (key == gba::KeyCode::Left)
+                {
+                    apply(gba::TextEditKey::Left);
+                }
+                else if (key == gba::KeyCode::Right)
+                {
+                    apply(gba::TextEditKey::Right);
+                }
+                else if (key == gba::KeyCode::Home)
+                {
+                    apply(gba::TextEditKey::Home);
+                }
+                else if (key == gba::KeyCode::End)
+                {
+                    apply(gba::TextEditKey::End);
+                }
+                else if (key == gba::KeyCode::Enter || key == gba::KeyCode::Escape)
+                {
+                    nameFocused = false;
+                }
+            });
 
         while (!window.ShouldClose())
         {
@@ -113,36 +167,22 @@ int RunUIDemo(int argc, char** argv)
                 std::max(0.0F, lowerPanelHeight - 2.0F * (innerPadding + theme.borderWidth));
             const float scrollHeight = std::max(0.0F, panelInnerHeight - sectionLabelHeight -
                                                           theme.componentSpacing * 0.45F);
-            constexpr float scrollTextHeight = 42.0F + 24.0F + 20.0F + 9.0F * 38.0F;
-            const float dropdownHeight = theme.controlHeight;
-            const float dropdownGap = theme.componentSpacing * theme.dropdownGapFactor;
-            const float dropdownPadding = theme.componentPadding * theme.dropdownPaddingFactor;
-            const float dropdownBorder = theme.borderWidth;
-            const float themeMenuHeight =
-                static_cast<float>(availableThemes.size()) * (dropdownHeight + dropdownGap) +
-                activeTheme.dropdownOuterPaddingFactor * (dropdownPadding + dropdownBorder);
-            const float localeMenuHeight =
-                static_cast<float>(availableLocales.size()) * (dropdownHeight + dropdownGap) +
-                activeTheme.dropdownOuterPaddingFactor * (dropdownPadding + dropdownBorder);
-            const float themeDropdownChildren = 1.0F + (themeDropdownOpen ? 1.0F : 0.0F);
-            const float localeDropdownChildren = 1.0F + (localeDropdownOpen ? 1.0F : 0.0F);
-            const float scrollChildCount = 12.0F + themeDropdownChildren + localeDropdownChildren;
-            const float dropdownContentHeight = 2.0F * dropdownHeight +
-                                                (themeDropdownOpen ? themeMenuHeight : 0.0F) +
-                                                (localeDropdownOpen ? localeMenuHeight : 0.0F);
-            const float scaledScrollContentHeight =
-                scrollTextHeight * scale + dropdownContentHeight +
-                scrollChildCount * theme.componentSpacing * 0.45F;
-            scrollOffset = std::clamp(scrollOffset, 0.0F,
-                                      std::max(0.0F, scaledScrollContentHeight - scrollHeight));
+            scrollOffset =
+                std::clamp(scrollOffset, 0.0F, std::max(0.0F, scrollContentHeight - scrollHeight));
 
             renderer.BeginFrame(width, height, activeTheme.canvas);
+            const auto now = std::chrono::steady_clock::now();
+            const float deltaSeconds = std::chrono::duration<float>(now - lastFrame).count();
+            lastFrame = now;
             ui.BeginFrame(static_cast<float>(mouseX), static_cast<float>(mouseY), mousePressed,
-                          static_cast<float>(width), static_cast<float>(height));
+                          static_cast<float>(width), static_cast<float>(height), deltaSeconds);
             const std::array<std::string_view, availableThemes.size()> themeLabels{
-                locale.Text("demo.ui.dropdown_light"),
-                locale.Text("demo.ui.dropdown_catppuccin"), locale.Text("demo.ui.dropdown_matrix"),
-                locale.Text("demo.ui.dropdown_nightly")};
+                locale.Text("demo.ui.dropdown_light"), locale.Text("demo.ui.dropdown_catppuccin"),
+                locale.Text("demo.ui.dropdown_matrix"), locale.Text("demo.ui.dropdown_nightly"),
+                locale.Text("demo.ui.dropdown_xbox")};
+            const std::array<std::string_view, 3> densityLabels{
+                locale.Text("demo.ui.density_compact"), locale.Text("demo.ui.density_comfortable"),
+                locale.Text("demo.ui.density_spacious")};
             const std::array<std::string_view, availableLocales.size()> localeLabels{
                 locale.Text("demo.ui.locale_en"), locale.Text("demo.ui.locale_es")};
             ui.BeginRoot(gba::FlexDirection::Column, theme.componentPadding, rootGap,
@@ -194,7 +234,7 @@ int RunUIDemo(int argc, char** argv)
             gba::components::SectionLabel(ui, locale.Text("demo.ui.scroll_section"), 0.9F * scale,
                                           theme);
             [[maybe_unused]] const float scrollAreaY =
-                ui.BeginScrollArea(scrollHeight, scaledScrollContentHeight, scrollOffset);
+                ui.BeginScrollArea(scrollHeight, scrollContentHeight, scrollOffset);
             ui.Text(locale.Text("demo.ui.scroll_intro"), 42.0F * scale, 0.95F * theme.textScale,
                     theme.text);
             ui.Text(locale.Text("demo.ui.theme_dropdown_intro"), 24.0F * scale,
@@ -222,6 +262,34 @@ int RunUIDemo(int argc, char** argv)
             {
                 themeDropdownOpen = false;
             }
+            ui.Text(locale.Text("demo.ui.radio_intro"), 20.0F * scale, 0.9F * theme.textScale,
+                    theme.mutedText);
+            if (gba::components::RadioGroup(ui, densityLabels, densityOption, theme))
+            {
+                statusKey = "demo.ui.radio_changed";
+            }
+            // An animated bar eases to the chosen density.
+            const auto bar = ui.Reserve(ui.ContainerRect().width, 8.0F * scale);
+            const float fill = ui.Animate(gba::animation::Hash("demo-density-bar"),
+                                          (static_cast<float>(densityOption) + 1.0F) / 3.0F, 0.0F);
+            renderer.DrawRoundedQuad(bar.x, bar.y, bar.width, bar.height, bar.height * 0.5F,
+                                     theme.cardSelected);
+            renderer.DrawRoundedQuad(bar.x, bar.y, bar.width * fill, bar.height, bar.height * 0.5F,
+                                     theme.accent);
+            ui.Text(locale.Text("demo.ui.text_input_intro"), 20.0F * scale, 0.9F * theme.textScale,
+                    theme.mutedText);
+            const auto nameEvent =
+                ui.TextInput("demo-name", nameEdit, locale.Text("demo.ui.text_input_placeholder"),
+                             nameFocused, 0.0F, theme.controlHeight);
+            if (nameEvent == gba::TextInputEvent::Focus)
+            {
+                nameFocused = true;
+                statusKey = "demo.ui.text_input_focused";
+            }
+            else if (nameEvent == gba::TextInputEvent::Blur)
+            {
+                nameFocused = false;
+            }
             ui.Text(locale.Text("demo.ui.scroll_fixed"), 38.0F * scale, 0.9F * theme.textScale,
                     theme.mutedText);
             ui.Text(locale.Text("demo.ui.scroll_flex"), 38.0F * scale, 0.9F * theme.textScale,
@@ -241,6 +309,7 @@ int RunUIDemo(int argc, char** argv)
             ui.Text(locale.Text("demo.ui.scroll_margins"), 38.0F * scale, 0.9F * theme.textScale,
                     theme.mutedText);
             ui.EndContainer();
+            scrollContentHeight = ui.LastScrollContentHeight();
             ui.EndContainer();
 
             ui.BeginFlexContainer(gba::FlexDirection::Column, 0.0F, 0.0F,

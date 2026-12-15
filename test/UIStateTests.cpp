@@ -1,0 +1,248 @@
+#include "Config.hpp"
+#include "UI/Animation.hpp"
+#include "UI/TextEdit.hpp"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+TEST_CASE("Approach eases toward a target independent of frame rate")
+{
+    using gba::animation::Approach;
+    REQUIRE(Approach(0.0F, 1.0F, 10.0F, 0.0F) == 0.0F);
+    REQUIRE(Approach(0.0F, 1.0F, 0.0F, 0.016F) == 1.0F);
+
+    const float oneStep = Approach(0.0F, 1.0F, 10.0F, 0.1F);
+    const float twoHalfSteps = Approach(Approach(0.0F, 1.0F, 10.0F, 0.05F), 1.0F, 10.0F, 0.05F);
+    REQUIRE(oneStep == Catch::Approx(twoHalfSteps).margin(1e-5F));
+    REQUIRE(oneStep > 0.6F);
+    REQUIRE(oneStep < 0.7F);
+
+    float value = 0.0F;
+    for (int frame = 0; frame < 120; ++frame)
+    {
+        value = Approach(value, 1.0F, 14.0F, 1.0F / 60.0F);
+    }
+    // Close values snap, so animations settle exactly on their target.
+    REQUIRE(value == 1.0F);
+}
+
+TEST_CASE("Easing curves start at zero, end at one, and stay in shape")
+{
+    using namespace gba::animation;
+    REQUIRE(EaseOutCubic(0.0F) == 0.0F);
+    REQUIRE(EaseOutCubic(1.0F) == 1.0F);
+    REQUIRE(EaseOutCubic(0.5F) > 0.5F);
+    REQUIRE(EaseOutCubic(2.0F) == 1.0F);
+    REQUIRE(EaseInOutCubic(0.0F) == 0.0F);
+    REQUIRE(EaseInOutCubic(0.5F) == Catch::Approx(0.5F));
+    REQUIRE(EaseInOutCubic(1.0F) == Catch::Approx(1.0F));
+    REQUIRE(EaseOutBack(0.0F) == Catch::Approx(0.0F).margin(1e-6F));
+    REQUIRE(EaseOutBack(1.0F) == Catch::Approx(1.0F));
+    REQUIRE(EaseOutBack(0.7F) > 1.0F);
+    for (int step = 0; step <= 40; ++step)
+    {
+        const float pulse = Pulse(static_cast<double>(step) * 0.05, 0.6F);
+        REQUIRE(pulse >= 0.0F);
+        REQUIRE(pulse <= 1.0F);
+    }
+    REQUIRE(Pulse(0.0, 1.0F) == Catch::Approx(0.0F).margin(1e-6F));
+    REQUIRE(Pulse(0.5, 1.0F) == Catch::Approx(1.0F));
+}
+
+TEST_CASE("Color helpers blend, fade, and brighten")
+{
+    using namespace gba::animation;
+    const gba::Color black{0.0F, 0.0F, 0.0F, 1.0F};
+    const gba::Color white{1.0F, 1.0F, 1.0F, 0.5F};
+    const auto middle = Lerp(black, white, 0.5F);
+    REQUIRE(middle.r == Catch::Approx(0.5F));
+    REQUIRE(middle.a == Catch::Approx(0.75F));
+    REQUIRE(WithOpacity(black, 0.25F).a == Catch::Approx(0.25F));
+    REQUIRE(WithOpacity(black, 2.0F).a == Catch::Approx(1.0F));
+    const gba::Color grey{0.5F, 0.5F, 0.5F, 1.0F};
+    REQUIRE(Brighten(grey, 0.5F).g == Catch::Approx(0.75F));
+    REQUIRE(Brighten(grey, -0.5F).g == Catch::Approx(0.25F));
+    REQUIRE(Brighten(grey, 0.5F).a == Catch::Approx(1.0F));
+}
+
+TEST_CASE("Widget hashes are stable and distinguish labels")
+{
+    using gba::animation::Hash;
+    REQUIRE(Hash("PLAY") == Hash("PLAY"));
+    REQUIRE(Hash("PLAY") != Hash("PLAY "));
+    REQUIRE(Hash("PLAY", 1U) != Hash("PLAY", 2U));
+}
+
+TEST_CASE("Animation store remembers, resets, and forgets values")
+{
+    gba::AnimationStore store;
+    store.BeginFrame(1.0F / 60.0F, true);
+    const float first = store.Animate(1U, 1.0F, 10.0F, 0.0F);
+    REQUIRE(first > 0.0F);
+    REQUIRE(first < 1.0F);
+    REQUIRE(store.Animate(2U, 5.0F, 10.0F) == 5.0F);
+
+    store.BeginFrame(1.0F / 60.0F, true);
+    REQUIRE(store.Active());
+    const float second = store.Animate(1U, 1.0F, 10.0F, 0.0F);
+    REQUIRE(second > first);
+
+    store.Reset(1U, 0.25F);
+    store.BeginFrame(0.0F, true);
+    REQUIRE(store.Animate(1U, 1.0F, 10.0F, 0.0F) == Catch::Approx(0.25F));
+
+    // Disabled animations jump straight to their targets.
+    store.BeginFrame(1.0F / 60.0F, false);
+    REQUIRE_FALSE(store.Enabled());
+    REQUIRE(store.Animate(1U, 0.0F, 10.0F, 1.0F) == 0.0F);
+    REQUIRE(store.Animate(3U, 0.75F, 10.0F, 0.0F) == 0.75F);
+
+    // Values that stop being requested are dropped and restart from their initial value.
+    for (int frame = 0; frame < 120; ++frame)
+    {
+        store.BeginFrame(1.0F / 60.0F, true);
+        [[maybe_unused]] const float kept = store.Animate(3U, 0.75F, 10.0F, 0.0F);
+    }
+    REQUIRE(store.Size() == 1U);
+    store.BeginFrame(1.0F / 60.0F, true);
+    REQUIRE_FALSE(store.Active());
+    REQUIRE(store.Animate(1U, 1.0F, 10.0F, 0.0F) < 0.5F);
+}
+
+TEST_CASE("Text edits insert and delete at the cursor")
+{
+    gba::TextEdit edit;
+    REQUIRE(edit.Empty());
+    REQUIRE(edit.Insert(U'a'));
+    REQUIRE(edit.Insert(U'c'));
+    REQUIRE(edit.Apply(gba::TextEditKey::Left));
+    REQUIRE(edit.Insert(U'b'));
+    REQUIRE(edit.Text() == "abc");
+    REQUIRE(edit.Cursor() == 2U);
+
+    REQUIRE(edit.Apply(gba::TextEditKey::Home));
+    REQUIRE_FALSE(edit.Apply(gba::TextEditKey::Home));
+    REQUIRE_FALSE(edit.Apply(gba::TextEditKey::Backspace));
+    REQUIRE(edit.Apply(gba::TextEditKey::Delete));
+    REQUIRE(edit.Text() == "bc");
+    REQUIRE(edit.Apply(gba::TextEditKey::End));
+    REQUIRE_FALSE(edit.Apply(gba::TextEditKey::Delete));
+    REQUIRE_FALSE(edit.Apply(gba::TextEditKey::Right));
+    REQUIRE(edit.Apply(gba::TextEditKey::Backspace));
+    REQUIRE(edit.Text() == "b");
+
+    // Control characters, surrogates, and out-of-range code points are rejected.
+    REQUIRE_FALSE(edit.Insert(U'\n'));
+    REQUIRE_FALSE(edit.Insert(U'\t'));
+    REQUIRE_FALSE(edit.Insert(0x7FU));
+    REQUIRE_FALSE(edit.Insert(0xD800U));
+    REQUIRE_FALSE(edit.Insert(0x110000U));
+    REQUIRE(edit.Text() == "b");
+
+    edit.Clear();
+    REQUIRE(edit.Empty());
+    REQUIRE(edit.Cursor() == 0U);
+}
+
+TEST_CASE("Text edits treat multi-byte characters as one column")
+{
+    gba::TextEdit edit;
+    REQUIRE(edit.Insert(U'n'));
+    REQUIRE(edit.Insert(char32_t{0xF1U}));    // two bytes
+    REQUIRE(edit.Insert(char32_t{0x20ACU}));  // three bytes
+    REQUIRE(edit.Insert(char32_t{0x1F3AEU})); // four bytes
+    REQUIRE(edit.Text().size() == 10U);
+    REQUIRE(edit.Columns() == 4U);
+    REQUIRE(edit.CursorColumn() == 4U);
+
+    REQUIRE(edit.Apply(gba::TextEditKey::Left));
+    REQUIRE(edit.Cursor() == 6U);
+    REQUIRE(edit.CursorColumn() == 3U);
+    REQUIRE(edit.Apply(gba::TextEditKey::Backspace));
+    REQUIRE(edit.Text() == "n\xC3\xB1\xF0\x9F\x8E\xAE");
+    REQUIRE(edit.CursorColumn() == 2U);
+    REQUIRE(edit.Apply(gba::TextEditKey::Delete));
+    REQUIRE(edit.Text() == "n\xC3\xB1");
+
+    edit.SetCursorColumn(1U);
+    REQUIRE(edit.Cursor() == 1U);
+    edit.SetCursorColumn(99U);
+    REQUIRE(edit.Cursor() == edit.Text().size());
+}
+
+TEST_CASE("Text edits respect their size limit")
+{
+    gba::TextEdit edit(4U);
+    REQUIRE(edit.Insert(U'a'));
+    REQUIRE(edit.Insert(U'b'));
+    REQUIRE(edit.Insert(U'c'));
+    REQUIRE_FALSE(edit.Insert(char32_t{0xF1U}));
+    REQUIRE(edit.Insert(U'd'));
+    REQUIRE_FALSE(edit.Insert(U'e'));
+    REQUIRE(edit.Text() == "abcd");
+
+    // SetText trims to the limit without splitting a character.
+    edit.SetText("ab\xC3\xB1x");
+    REQUIRE(edit.Text() == "ab\xC3\xB1");
+    edit.SetText("abc\xC3\xB1");
+    REQUIRE(edit.Text() == "abc");
+    REQUIRE(edit.Cursor() == 3U);
+}
+
+TEST_CASE("Xbox theme config selects the green dashboard palette")
+{
+    std::istringstream config("color_theme = xbox\n");
+    const auto settings = gba::ParseConfig(config);
+    REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Xbox);
+    REQUIRE(settings.uiTheme.accent.r == Catch::Approx(0x10 / 255.0F));
+    REQUIRE(settings.uiTheme.accent.g == Catch::Approx(0x7C / 255.0F));
+    REQUIRE(settings.uiTheme.accent.b == Catch::Approx(0x10 / 255.0F));
+    REQUIRE(settings.uiTheme.canvas.r == Catch::Approx(0x0A / 255.0F));
+    REQUIRE(settings.uiTheme.text.r == Catch::Approx(0xF2 / 255.0F));
+}
+
+TEST_CASE("Bundled Xbox theme config loads its palette and sizing")
+{
+    const auto settings =
+        gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/xbox.conf");
+    REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Xbox);
+    REQUIRE(settings.animations);
+    REQUIRE(settings.uiTheme.radius == Catch::Approx(6.0F));
+    REQUIRE(settings.uiTheme.buttonRadius == Catch::Approx(4.0F));
+    REQUIRE(settings.uiTheme.borderSelected.g == Catch::Approx(0xC2 / 255.0F));
+}
+
+TEST_CASE("Animation preference parses, validates, and saves")
+{
+    std::istringstream off("animations = off\n");
+    REQUIRE_FALSE(gba::ParseConfig(off).animations);
+    std::istringstream on("animations = on\n");
+    REQUIRE(gba::ParseConfig(on).animations);
+    std::istringstream invalid("animations = sometimes\n");
+    REQUIRE_THROWS_AS(gba::ParseConfig(invalid), std::runtime_error);
+
+    const auto path =
+        std::filesystem::temp_directory_path() / "gameboy-advance-emulator-animation-config.conf";
+    gba::AppConfig config;
+    config.animations = false;
+    gba::SetColorTheme(config.uiTheme, gba::UIColorTheme::Xbox);
+    gba::SaveConfig(path.string(), config);
+    const auto loaded = gba::LoadConfig(path.string());
+    REQUIRE_FALSE(loaded.animations);
+    REQUIRE(loaded.uiTheme.colorTheme == gba::UIColorTheme::Xbox);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("Thumbnail cache directory sits beside the default save directory")
+{
+    const std::filesystem::path saves(gba::DefaultSaveDataDirectory());
+    const std::filesystem::path thumbnails(gba::DefaultThumbnailCacheDirectory());
+    REQUIRE(thumbnails.parent_path() == saves.parent_path());
+    REQUIRE(thumbnails.filename() == "thumbnails");
+}

@@ -10,6 +10,14 @@
 
 namespace gba
 {
+// Whether cartridge save writes reach the disk. Discard runs a game without creating or changing
+// its save file, for previews such as library thumbnails.
+enum class SaveMode : std::uint8_t
+{
+    Persist,
+    Discard
+};
+
 struct EmulatorCoreDiagnostics
 {
     std::uint32_t programCounter{0};
@@ -51,7 +59,8 @@ class EmulatorCore
     EmulatorCore(const EmulatorCore&) = delete;
     EmulatorCore& operator=(const EmulatorCore&) = delete;
 
-    [[nodiscard]] bool Load(std::string_view path, std::string_view saveDirectory = {});
+    [[nodiscard]] bool Load(std::string_view path, std::string_view saveDirectory = {},
+                            SaveMode saveMode = SaveMode::Persist);
     [[nodiscard]] bool Unload();
     void FlushSave();
     void RunFrame();
@@ -212,5 +221,6 @@ class EmulatorCore
     bool loggedUnimplementedInstruction_{false};
     bool loggedUnsupportedSoftwareInterrupt_{false};
     bool loaded_{false};
+    bool persistSave_{true};
 };
 } // namespace gba

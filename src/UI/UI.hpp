@@ -2,7 +2,10 @@
 
 #include "MemoryArena.hpp"
 #include "Renderer2D.hpp"
+#include "UI/Animation.hpp"
+#include "UI/TextEdit.hpp"
 
+#include <cstdint>
 #include <string_view>
 #include <vector>
 
@@ -18,7 +21,30 @@ enum class UIColorTheme
     Light,
     CatppuccinMocha,
     Matrix,
-    Nightly
+    Nightly,
+    Xbox
+};
+
+struct Rect
+{
+    float x{0.0F};
+    float y{0.0F};
+    float width{0.0F};
+    float height{0.0F};
+
+    [[nodiscard]] bool Contains(float pointX, float pointY) const
+    {
+        return pointX >= x && pointX <= x + width && pointY >= y && pointY <= y + height;
+    }
+};
+
+enum class TextInputEvent
+{
+    None,
+    // The field was clicked while unfocused.
+    Focus,
+    // The pointer was pressed outside the focused field.
+    Blur
 };
 
 struct Insets
@@ -103,6 +129,10 @@ struct UITheme
     float titleBarMaximizeOffset{2.0F};
     float minimumDrawLineWidth{1.0F};
     float emulatorDisplayScale{2.0F};
+    // How quickly hover, focus, and selection transitions settle; larger is faster.
+    float animationRate{14.0F};
+    float radioSize{18.0F};
+    float caretBlinkPeriod{1.06F};
 };
 
 inline constexpr UITheme defaultUITheme{};
@@ -126,8 +156,67 @@ class UI
     {
         theme_ = theme;
     }
+    // deltaSeconds advances animations; animationsEnabled false makes every transition instant.
     void BeginFrame(float mouseX, float mouseY, bool mousePressed, float viewportWidth = 0.0F,
-                    float viewportHeight = 0.0F);
+                    float viewportHeight = 0.0F, float deltaSeconds = 1.0F / 60.0F,
+                    bool animationsEnabled = true);
+    [[nodiscard]] Renderer2D& Renderer()
+    {
+        return renderer_;
+    }
+    // Seconds since the UI was created, advanced by each BeginFrame.
+    [[nodiscard]] double Time() const
+    {
+        return time_;
+    }
+    [[nodiscard]] float DeltaSeconds() const
+    {
+        return deltaSeconds_;
+    }
+    [[nodiscard]] AnimationStore& Animations()
+    {
+        return animations_;
+    }
+    // True when an animation is still moving, so the caller can keep drawing frames.
+    [[nodiscard]] bool Animating() const
+    {
+        return animations_.Active();
+    }
+    // A stable identifier for a widget labelled value: repeated labels in one frame get
+    // distinct identifiers in call order.
+    [[nodiscard]] std::uint64_t WidgetId(std::string_view value);
+    // Steps the value for id toward target at the theme's animation rate.
+    [[nodiscard]] float Animate(std::uint64_t id, float target, float initial);
+    [[nodiscard]] float Animate(std::uint64_t id, float target);
+    // The rectangle given to the most recently placed widget or container.
+    [[nodiscard]] Rect LastRect() const
+    {
+        return lastRect_;
+    }
+    // The content rectangle of the innermost open container.
+    [[nodiscard]] Rect ContainerRect() const;
+    // True when the pointer is over rect and inside every enclosing scroll viewport.
+    [[nodiscard]] bool Hovered(const Rect& rect) const;
+    [[nodiscard]] bool Clicked(const Rect& rect) const;
+    [[nodiscard]] bool MousePressed() const
+    {
+        return mousePressed_;
+    }
+    [[nodiscard]] bool MouseClicked() const
+    {
+        return mouseClicked_;
+    }
+    // Content height measured for the most recently closed scroll area.
+    [[nodiscard]] float LastScrollContentHeight() const
+    {
+        return lastScrollContentHeight_;
+    }
+    // Advances the layout cursor without drawing.
+    void Spacer(float size);
+    // Places an empty widget of the given size and returns its rectangle for custom drawing.
+    [[nodiscard]] Rect Reserve(float width, float height, Insets margin = {});
+    // Space left along the innermost container's main axis.
+    [[nodiscard]] float RemainingSpace() const;
     void BeginRoot(FlexDirection direction, float padding, float gap, Color background,
                    float margin = 0.0F, float radius = 0.0F);
     void BeginContainer(float x, float y, float width, float height, FlexDirection direction,
@@ -152,6 +241,14 @@ class UI
                                              float flexGrow, Color color, Color textColor,
                                              bool chevronUp, Insets margin = {});
     void Image(GLuint texture, float width, float height, Insets margin = {});
+    // A radio button with its label. Returns true when clicked; the caller owns the selection.
+    [[nodiscard]] bool RadioButton(std::string_view label, bool selected, float basis, float height,
+                                   float flexGrow = 0.0F, Insets margin = {});
+    // A single-line text field editing edit. The caller decides focus from the returned event
+    // and feeds keyboard input into edit while the field is focused.
+    [[nodiscard]] TextInputEvent TextInput(std::string_view id, TextEdit& edit,
+                                           std::string_view placeholder, bool focused, float basis,
+                                           float height, float flexGrow = 0.0F, Insets margin = {});
 
   private:
     struct Container
@@ -164,6 +261,7 @@ class UI
         float contentHeight{0.0F};
         float scrollOffset{0.0F};
         float scrollViewportWidth{0.0F};
+        float contentStartY{0.0F};
     };
     struct ScrollBarGeometry
     {
@@ -187,8 +285,19 @@ class UI
     [[nodiscard]] bool FlexButtonImpl(std::string_view value, float basis, float height,
                                       float flexGrow, Color color, Color textColor, Insets margin,
                                       bool showChevron, bool chevronUp);
+    [[nodiscard]] Color AnimatedFill(std::uint64_t id, Color color, bool hovered);
+    [[nodiscard]] bool PointerInClip() const;
+
     Renderer2D& renderer_;
     UITheme theme_;
+    AnimationStore animations_;
+    memory::UnorderedMap<std::uint64_t, std::uint32_t> widgetCounts_;
+    // First visible column of each text field, so the view scrolls only when the caret leaves it.
+    memory::UnorderedMap<std::uint64_t, std::size_t> textScrollColumns_;
+    Rect lastRect_;
+    double time_{0.0};
+    float deltaSeconds_{0.0F};
+    float lastScrollContentHeight_{0.0F};
     memory::Vector<Container> stack_;
     memory::Vector<std::string_view> textLines_;
     float mouseX_{0.0F};

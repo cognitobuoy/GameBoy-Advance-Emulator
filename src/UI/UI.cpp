@@ -1,12 +1,17 @@
 #include "UI.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace gba
 {
 void UI::BeginFrame(float mouseX, float mouseY, bool mousePressed, float viewportWidth,
-                    float viewportHeight)
+                    float viewportHeight, float deltaSeconds, bool animationsEnabled)
 {
+    deltaSeconds_ = std::clamp(deltaSeconds, 0.0F, 0.25F);
+    time_ += static_cast<double>(deltaSeconds_);
+    animations_.BeginFrame(deltaSeconds_, animationsEnabled);
+    widgetCounts_.clear();
     mouseX_ = mouseX;
     mouseY_ = mouseY;
     mousePressed_ = mousePressed;
@@ -52,6 +57,7 @@ void UI::BeginContainer(float x, float y, float width, float height, FlexDirecti
                                   std::max(0.0F, boxHeight - 2.0F * borderWidth),
                                   std::max(0.0F, radius - borderWidth), background);
     }
+    lastRect_ = {boxX, boxY, boxWidth, boxHeight};
     const float contentX = boxX + borderWidth + padding;
     const float contentY = boxY + borderWidth + padding;
     stack_.push_back({contentX, contentY, std::max(0.0F, boxWidth - 2.0F * (padding + borderWidth)),
@@ -67,6 +73,8 @@ void UI::EndContainer()
         stack_.pop_back();
         if (container.scrollArea)
         {
+            lastScrollContentHeight_ =
+                std::max(0.0F, container.cursorY - container.contentStartY - container.gap);
             const auto scrollBar = CalculateScrollBar(
                 container.x, container.scrollViewportY, container.scrollViewportWidth,
                 container.scrollViewportHeight, container.contentHeight, container.scrollOffset);
@@ -145,7 +153,8 @@ float UI::BeginScrollArea(float height, float contentHeight, float& scrollOffset
     const float contentWidth = std::max(0.0F, viewportWidth - scrollBar.contentGutter);
     stack_.push_back({x, contentY, contentWidth, contentHeight, x, contentY, parent.gap, 0.0F,
                       FlexDirection::Column, true, y, height, contentHeight, boundedScrollOffset,
-                      viewportWidth});
+                      viewportWidth, contentY});
+    lastRect_ = {x, y, viewportWidth, height};
     return contentWidth;
 }
 
@@ -221,6 +230,7 @@ bool UI::NextFlexRect(float width, float height, float grow, Insets margin, floa
     }
     x = parent.cursorX + margin.left;
     y = parent.cursorY + margin.top;
+    lastRect_ = {x, y, resolvedWidth, resolvedHeight};
     if (column)
     {
         parent.cursorY += margin.top + resolvedHeight + margin.bottom + parent.gap;
@@ -252,6 +262,7 @@ void UI::BeginFlexContainer(FlexDirection direction, float width, float height, 
                                   std::max(0.0F, resolvedHeight - 2.0F * borderWidth),
                                   std::max(0.0F, radius - borderWidth), background);
     }
+    lastRect_ = {x, y, resolvedWidth, resolvedHeight};
     const float contentX = x + borderWidth + padding;
     const float contentY = y + borderWidth + padding;
     stack_.push_back({contentX, contentY,
@@ -278,6 +289,7 @@ bool UI::NextRect(float width, float height, Insets margin, float& x, float& y)
     auto& parent = stack_.back();
     x = parent.cursorX + margin.left;
     y = parent.cursorY + margin.top;
+    lastRect_ = {x, y, width, height};
     if (parent.direction == FlexDirection::Column)
     {
         parent.cursorY += margin.top + height + margin.bottom + parent.gap;
@@ -392,14 +404,9 @@ bool UI::Button(std::string_view value, float width, float height, Color color, 
     {
         return false;
     }
-    const bool hovered =
-        mouseX_ >= x && mouseX_ <= x + width && mouseY_ >= y && mouseY_ <= y + height;
+    const bool hovered = Hovered({x, y, width, height});
     renderer_.DrawRoundedQuad(x, y, width, height, theme_.buttonRadius * theme_.componentScale,
-                              hovered
-                                  ? Color{std::min(1.0F, color.r + theme_.hoverBrightness),
-                                          std::min(1.0F, color.g + theme_.hoverBrightness),
-                                          std::min(1.0F, color.b + theme_.hoverBrightness), color.a}
-                                  : color);
+                              AnimatedFill(WidgetId(value), color, hovered));
     const float textWidth = static_cast<float>(value.size()) * 6.0F * 1.4F * theme_.textScale;
     renderer_.DrawText(x + std::max(7.0F * theme_.componentScale, (width - textWidth) * 0.5F),
                        y + (height - 10.0F * theme_.textScale) * 0.5F, 1.4F * theme_.textScale,
@@ -429,14 +436,10 @@ bool UI::FlexButtonImpl(std::string_view value, float basis, float height, float
     {
         return false;
     }
-    const bool hovered =
-        mouseX_ >= x && mouseX_ <= x + width && mouseY_ >= y && mouseY_ <= y + resolvedHeight;
-    renderer_.DrawRoundedQuad(
-        x, y, width, resolvedHeight, theme_.buttonRadius * theme_.componentScale,
-        hovered ? Color{std::min(1.0F, color.r + theme_.hoverBrightness),
-                        std::min(1.0F, color.g + theme_.hoverBrightness),
-                        std::min(1.0F, color.b + theme_.hoverBrightness), color.a}
-                : color);
+    const bool hovered = Hovered({x, y, width, resolvedHeight});
+    renderer_.DrawRoundedQuad(x, y, width, resolvedHeight,
+                              theme_.buttonRadius * theme_.componentScale,
+                              AnimatedFill(WidgetId(value), color, hovered));
     const float textWidth = static_cast<float>(value.size()) * 6.0F * 1.4F * theme_.textScale;
     const float chevronSize =
         showChevron ? std::min(resolvedHeight * 0.48F, 16.0F * theme_.componentScale) : 0.0F;
@@ -453,5 +456,256 @@ bool UI::FlexButtonImpl(std::string_view value, float basis, float height, float
                                  iconY, chevronSize, textColor);
     }
     return hovered && mouseClicked_;
+}
+
+std::uint64_t UI::WidgetId(std::string_view value)
+{
+    const std::uint64_t base = animation::Hash(value);
+    const std::uint32_t occurrence = widgetCounts_[base]++;
+    return base ^ (static_cast<std::uint64_t>(occurrence) * 0x9E3779B97F4A7C15ULL);
+}
+
+float UI::Animate(std::uint64_t id, float target, float initial)
+{
+    return animations_.Animate(id, target, theme_.animationRate, initial);
+}
+
+float UI::Animate(std::uint64_t id, float target)
+{
+    return animations_.Animate(id, target, theme_.animationRate);
+}
+
+Rect UI::ContainerRect() const
+{
+    if (stack_.empty())
+    {
+        return {0.0F, 0.0F, viewportWidth_, viewportHeight_};
+    }
+    const auto& container = stack_.back();
+    return {container.x, container.y, container.width, container.height};
+}
+
+bool UI::PointerInClip() const
+{
+    for (const auto& container : stack_)
+    {
+        if (container.scrollArea &&
+            !Rect{container.x, container.scrollViewportY, container.scrollViewportWidth,
+                  container.scrollViewportHeight}
+                 .Contains(mouseX_, mouseY_))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool UI::Hovered(const Rect& rect) const
+{
+    return !scrollBarDragging_ && rect.Contains(mouseX_, mouseY_) && PointerInClip();
+}
+
+bool UI::Clicked(const Rect& rect) const
+{
+    return mouseClicked_ && Hovered(rect);
+}
+
+void UI::Spacer(float size)
+{
+    if (stack_.empty())
+    {
+        return;
+    }
+    auto& parent = stack_.back();
+    if (parent.direction == FlexDirection::Column)
+    {
+        parent.cursorY += size;
+    }
+    else
+    {
+        parent.cursorX += size;
+    }
+}
+
+Rect UI::Reserve(float width, float height, Insets margin)
+{
+    float x = 0.0F, y = 0.0F;
+    if (!NextRect(width, height, margin, x, y))
+    {
+        return {};
+    }
+    return {x, y, width, height};
+}
+
+float UI::RemainingSpace() const
+{
+    if (stack_.empty())
+    {
+        return 0.0F;
+    }
+    const auto& parent = stack_.back();
+    return std::max(0.0F, parent.direction == FlexDirection::Column
+                              ? parent.y + parent.height - parent.cursorY
+                              : parent.x + parent.width - parent.cursorX);
+}
+
+Color UI::AnimatedFill(std::uint64_t id, Color color, bool hovered)
+{
+    const float hover = Animate(id, hovered ? 1.0F : 0.0F, 0.0F);
+    const float press = Animate(id ^ 0x5bd1e995ULL, hovered && mousePressed_ ? 1.0F : 0.0F, 0.0F);
+    const Color hoverColor{std::min(1.0F, color.r + theme_.hoverBrightness),
+                           std::min(1.0F, color.g + theme_.hoverBrightness),
+                           std::min(1.0F, color.b + theme_.hoverBrightness), color.a};
+    return animation::Brighten(animation::Lerp(color, hoverColor, hover), -0.12F * press);
+}
+
+bool UI::RadioButton(std::string_view label, bool selected, float basis, float height,
+                     float flexGrow, Insets margin)
+{
+    float x = 0.0F, y = 0.0F, width = basis, resolvedHeight = height;
+    if (!NextFlexRect(basis, height, flexGrow, margin, x, y, width, resolvedHeight))
+    {
+        return false;
+    }
+    const Rect rect{x, y, width, resolvedHeight};
+    const bool hovered = Hovered(rect);
+    const std::uint64_t id = WidgetId(label);
+    const float hover = Animate(id, hovered ? 1.0F : 0.0F, 0.0F);
+    const float selection =
+        Animate(id ^ 0x2545F4914F6CDD1DULL, selected ? 1.0F : 0.0F, selected ? 1.0F : 0.0F);
+    const float scale = theme_.componentScale;
+    const float radius = theme_.buttonRadius * scale;
+    if (hover > 0.0F)
+    {
+        renderer_.DrawRoundedQuad(x, y, width, resolvedHeight, radius,
+                                  animation::WithOpacity(theme_.cardSelected, hover));
+    }
+    const float size = std::min(theme_.radioSize * scale, resolvedHeight * 0.8F);
+    const float padding = 10.0F * scale;
+    const float circleX = x + padding;
+    const float circleY = y + (resolvedHeight - size) * 0.5F;
+    const Color ringColor =
+        animation::Lerp(animation::Lerp(theme_.border, theme_.borderSelected, hover * 0.5F),
+                        theme_.accent, selection);
+    renderer_.DrawRoundedQuad(circleX, circleY, size, size, size * 0.5F, theme_.card);
+    renderer_.DrawRoundedOutline(circleX, circleY, size, size, size * 0.5F,
+                                 std::max(1.5F, 2.0F * scale), ringColor);
+    const float dot = size * 0.5F * animation::EaseOutBack(selection);
+    if (dot > 0.0F)
+    {
+        renderer_.DrawRoundedQuad(circleX + (size - dot) * 0.5F, circleY + (size - dot) * 0.5F, dot,
+                                  dot, dot * 0.5F, theme_.accent);
+    }
+    const float textScale = 1.4F * theme_.textScale;
+    const float textX = circleX + size + padding;
+    const float maxCharacters = std::max(0.0F, (x + width - padding - textX) / (6.0F * textScale));
+    const auto visible = label.substr(0, static_cast<std::size_t>(maxCharacters));
+    renderer_.DrawText(textX, y + (resolvedHeight - 7.0F * textScale) * 0.5F, textScale, visible,
+                       animation::Lerp(theme_.mutedText, theme_.text, std::max(selection, hover)));
+    return hovered && mouseClicked_;
+}
+
+TextInputEvent UI::TextInput(std::string_view idLabel, TextEdit& edit, std::string_view placeholder,
+                             bool focused, float basis, float height, float flexGrow, Insets margin)
+{
+    float x = 0.0F, y = 0.0F, width = basis, resolvedHeight = height;
+    if (!NextFlexRect(basis, height, flexGrow, margin, x, y, width, resolvedHeight))
+    {
+        return TextInputEvent::None;
+    }
+    const Rect rect{x, y, width, resolvedHeight};
+    const bool hovered = Hovered(rect);
+    const std::uint64_t id = WidgetId(idLabel);
+    const float hover = Animate(id, hovered ? 1.0F : 0.0F, 0.0F);
+    const float focus = Animate(id ^ 0x2545F4914F6CDD1DULL, focused ? 1.0F : 0.0F, 0.0F);
+    const float scale = theme_.componentScale;
+    const float radius = std::min(theme_.buttonRadius * scale, resolvedHeight * 0.5F);
+    const float borderWidth = std::max(1.0F, theme_.borderWidth) + focus * scale;
+    if (focus > 0.0F)
+    {
+        renderer_.DrawShadow(x, y, width, resolvedHeight, radius, 8.0F * scale,
+                             animation::WithOpacity(theme_.accent, 0.35F * focus));
+    }
+    renderer_.DrawRoundedQuad(x, y, width, resolvedHeight, radius, theme_.card);
+    renderer_.DrawRoundedOutline(
+        x, y, width, resolvedHeight, radius, borderWidth,
+        animation::Lerp(theme_.border, theme_.borderSelected, std::max(hover * 0.5F, focus)));
+
+    // The bitmap font is ASCII only, so show other code points as '?' with one column each.
+    memory::String display;
+    display.reserve(edit.Text().size());
+    for (const char character : edit.Text())
+    {
+        const auto byte = static_cast<unsigned char>(character);
+        if ((byte & 0xC0U) == 0x80U)
+        {
+            continue;
+        }
+        display.push_back(byte < 0x80U ? character : '?');
+    }
+    const float textScale = 1.4F * theme_.textScale;
+    const float advance = 6.0F * textScale;
+    const float padding = 12.0F * scale;
+    const float textY = y + (resolvedHeight - 7.0F * textScale) * 0.5F;
+    const float textWidth = std::max(0.0F, width - 2.0F * padding);
+    const auto visibleColumns = static_cast<std::size_t>(std::max(1.0F, textWidth / advance));
+    const std::size_t cursorColumn = edit.CursorColumn();
+    auto& firstColumn = textScrollColumns_[id];
+    if (cursorColumn < firstColumn)
+    {
+        firstColumn = cursorColumn;
+    }
+    else if (cursorColumn >= firstColumn + visibleColumns)
+    {
+        firstColumn = cursorColumn - visibleColumns + 1U;
+    }
+    if (display.size() < firstColumn + visibleColumns)
+    {
+        firstColumn = display.size() >= visibleColumns ? display.size() - visibleColumns + 1U : 0U;
+        firstColumn = std::min(firstColumn, cursorColumn);
+    }
+    if (display.empty())
+    {
+        const auto shownPlaceholder = placeholder.substr(0, visibleColumns);
+        renderer_.DrawText(x + padding, textY, textScale, shownPlaceholder,
+                           animation::WithOpacity(theme_.mutedText, 1.0F - 0.35F * focus));
+    }
+    else
+    {
+        renderer_.DrawText(x + padding, textY, textScale,
+                           std::string_view(display).substr(firstColumn, visibleColumns),
+                           theme_.text);
+    }
+    if (focused)
+    {
+        // Solid for the first half of each blink period, then a quick fade.
+        const float period = std::max(0.1F, theme_.caretBlinkPeriod);
+        const float phase =
+            static_cast<float>(std::fmod(time_, static_cast<double>(period))) / period;
+        const float caretOpacity =
+            phase < 0.5F ? 1.0F : std::max(0.0F, 1.0F - (phase - 0.5F) * 6.0F);
+        const float caretX =
+            x + padding + static_cast<float>(cursorColumn - firstColumn) * advance - textScale;
+        const float caretHeight = 11.0F * textScale;
+        renderer_.DrawQuad(caretX, y + (resolvedHeight - caretHeight) * 0.5F,
+                           std::max(1.0F, 1.5F * scale), caretHeight,
+                           animation::WithOpacity(theme_.accent, caretOpacity * focus));
+    }
+
+    if (mouseClicked_ && hovered)
+    {
+        if (!focused)
+        {
+            return TextInputEvent::Focus;
+        }
+        const float column = std::max(0.0F, (mouseX_ - x - padding) / advance + 0.5F);
+        edit.SetCursorColumn(firstColumn + static_cast<std::size_t>(column));
+        return TextInputEvent::None;
+    }
+    if (mouseClicked_ && focused)
+    {
+        return TextInputEvent::Blur;
+    }
+    return TextInputEvent::None;
 }
 } // namespace gba

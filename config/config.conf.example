@@ -4,6 +4,7 @@ locale = en
 rom_directory = roms
 save_data_directory = saves
 vsync = on
+animations = on
 color_theme = light
 
 component_scale = 1.0

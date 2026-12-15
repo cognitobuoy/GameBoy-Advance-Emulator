@@ -2224,6 +2224,105 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
     std::filesystem::remove_all(saveDirectory);
 }
 
+TEST_CASE("EEPROM requests with a set stop bit still write and read an 8 KiB save")
+{
+    // Nintendo's EEPROM library leaves the stop-bit halfword of its request buffer unset, so it
+    // often sends a 1 there. The chip ignores it; rejecting those requests made games such as
+    // The Minish Cap fail their write-verify step and mark save slots as corrupt.
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::uint32_t eepromAddress = 0x0D000000U;
+    constexpr std::size_t writeCommandOffset = 0x400U;
+    constexpr std::size_t readCommandOffset = 0x600U;
+    constexpr std::uint32_t block = 0x123U; // Beyond the 64 blocks of a 512-byte chip.
+    ArmRomBuilder builder;
+    builder.WriteText(0x700U, "EEPROM_V124");
+    std::array<std::uint16_t, 81U> writeBits{};
+    writeBits[0] = 1U; // The two-bit write request is binary 10.
+    for (std::size_t bit = 0U; bit < 14U; ++bit)
+    {
+        writeBits[2U + bit] = static_cast<std::uint16_t>((block >> (13U - bit)) & 1U);
+    }
+    writeBits[16U + 1U] = 1U; // Store 0x40 as the first data byte, MSB first.
+    writeBits[16U + 7U] = 1U; // ...plus 0x01, making it 0x41.
+    writeBits[80U] = 0xABCDU; // An unset stop bit holding leftover stack data.
+    for (std::size_t index = 0U; index < writeBits.size(); ++index)
+    {
+        builder.WriteHalfword(writeCommandOffset + index * 2U, writeBits[index]);
+    }
+    std::array<std::uint16_t, 17U> readBits{};
+    readBits[0] = 1U; // The two-bit read request is binary 11.
+    readBits[1] = 1U;
+    for (std::size_t bit = 0U; bit < 14U; ++bit)
+    {
+        readBits[2U + bit] = static_cast<std::uint16_t>((block >> (13U - bit)) & 1U);
+    }
+    readBits[16U] = 0xFFFFU;
+    for (std::size_t index = 0U; index < readBits.size(); ++index)
+    {
+        builder.WriteHalfword(readCommandOffset + index * 2U, readBits[index]);
+    }
+
+    const auto emitDma3 =
+        [&builder](std::uint32_t source, std::uint32_t destination, std::uint32_t count)
+    {
+        builder.LoadLiteral(0U, dma3Source);
+        builder.LoadLiteral(1U, source);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+        builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+        builder.LoadLiteral(1U, destination);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+        builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 4U));
+        builder.LoadLiteral(1U, 0x80000000U | count);
+        builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    };
+    const auto romAddress = [](std::size_t offset)
+    { return 0x08000000U + static_cast<std::uint32_t>(offset); };
+    emitDma3(romAddress(writeCommandOffset), eepromAddress, 81U);
+    // A transfer of another length must not change the detected 14-bit address width.
+    emitDma3(romAddress(readCommandOffset), eepromAddress, 3U);
+    emitDma3(romAddress(readCommandOffset), eepromAddress, 17U);
+    emitDma3(eepromAddress, workRamAddress, 68U);
+    builder.EmitMode(3U);
+    builder.LoadLiteral(0U, workRamAddress + 8U); // Skip the EEPROM's four dummy read bits.
+    builder.LoadLiteral(1U, videoRamAddress);
+    for (std::uint32_t bit = 0U; bit < 8U; ++bit)
+    {
+        builder.Emit(ArmRomBuilder::Ldrh(2U, 0U));
+        builder.Emit(ArmRomBuilder::Strh(2U, 1U));
+        builder.Emit(ArmRomBuilder::AddImmediate(0U, 0U, 2U));
+        builder.Emit(ArmRomBuilder::AddImmediate(1U, 1U, 2U));
+    }
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-eeprom-stop-bit.gba");
+    const auto saveDirectory =
+        std::filesystem::temp_directory_path() / "gba-emulator-eeprom-stop-bit-saves";
+    std::filesystem::remove_all(saveDirectory);
+    {
+        gba::EmulatorCore emulator;
+        REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
+        emulator.RunFrame();
+        emulator.RunFrame(); // The DMA transfers finish after line 0 is drawn.
+        constexpr std::array<std::uint16_t, 8U> expectedBits{0U, 1U, 0U, 0U, 0U, 0U, 0U, 1U};
+        for (std::size_t bit = 0U; bit < expectedBits.size(); ++bit)
+        {
+            CHECK(emulator.Pixels()[bit] == ExpandedColor(expectedBits[bit]));
+        }
+        REQUIRE(emulator.Unload());
+    }
+    const auto savePath = saveDirectory / "gba-emulator-eeprom-stop-bit.sav";
+    REQUIRE(std::filesystem::exists(savePath));
+    REQUIRE(FileSize(savePath) == std::streamoff{8 * 1024});
+    std::array<std::uint8_t, 8U * 1024U> savedData{};
+    std::ifstream saveFile(savePath, std::ios::binary);
+    REQUIRE(saveFile.read(reinterpret_cast<char*>(savedData.data()),
+                          static_cast<std::streamsize>(savedData.size())));
+    saveFile.close();
+    CHECK(savedData[block * 8U] == 0x41U);
+    CHECK(savedData[block * 8U + 1U] == 0x00U);
+    std::filesystem::remove_all(saveDirectory);
+}
+
 TEST_CASE("Square wave channel produces routed stereo audio samples")
 {
     constexpr std::uint32_t soundControl = 0x04000080U;

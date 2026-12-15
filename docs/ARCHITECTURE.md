@@ -104,6 +104,7 @@ The sound unit follows GBATEK:
 - **When saves are written:** changed data is written once the game has stopped changing it for half a second, or after at most five seconds of continuous changes. It is also written when the emulator closes or returns to the library.
 - **Safe writes:** each write goes to a temporary file that then replaces the save.
 - **Bus details:** SRAM and Flash sit on an 8-bit bus, so 16- and 32-bit reads repeat the addressed byte. Cartridges larger than 16 MiB expose EEPROM only at `0x0DFFFF00` and above.
+- **EEPROM requests:** the chip's size (512 bytes or 8 KiB) comes from the length of the game's DMA requests, and requests of other lengths leave it unchanged. The final stop bit's value is ignored, as on hardware: Nintendo's EEPROM library often leaves it set, and rejecting those requests made games fail their write checks and mark save slots as corrupt.
 
 ### Known gaps
 

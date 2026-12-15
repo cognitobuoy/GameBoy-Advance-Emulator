@@ -1375,16 +1375,13 @@ void EmulatorCore::WriteEepromBit(std::uint16_t value)
         return;
     }
     // The EEPROM request is two command bits, then address bits, data (for writes), and a stop bit.
+    // The chip ignores the stop bit's value: Nintendo's EEPROM library leaves the last halfword of
+    // its request buffer unset, so it holds whatever was on the stack and is often 1.
     const auto addressLength = 2U + eepromAddressBits_;
     const bool writeCommand = eepromCommand_[1] == 0U;
     const auto expectedLength = addressLength + (writeCommand ? 64U : 0U) + 1U;
     if (eepromCommand_.size() < expectedLength)
     {
-        return;
-    }
-    if (eepromCommand_[expectedLength - 1U] != 0U)
-    {
-        eepromCommand_.clear();
         return;
     }
 
@@ -2916,8 +2913,16 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
     }
     if (saveType_ == saveTypeEeprom && eepromDestination)
     {
-        eepromAddressBits_ =
-            count == 17U || count == 18U || count == 81U || count == 82U ? 14U : 6U;
+        // Request lengths give the chip's address width. Keep the current width for any other
+        // length, so an unusual transfer cannot shrink an 8 KiB save to 512 bytes.
+        if (count == 17U || count == 18U || count == 81U || count == 82U)
+        {
+            eepromAddressBits_ = 14U;
+        }
+        else if (count == 9U || count == 10U || count == 73U || count == 74U)
+        {
+            eepromAddressBits_ = 6U;
+        }
         eepromCommand_.clear();
     }
     if (saveType_ == saveTypeEeprom && (eepromDestination || eepromSource))

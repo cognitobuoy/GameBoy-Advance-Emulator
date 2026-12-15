@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <stdexcept>
 #include <string_view>
 
@@ -1078,6 +1079,110 @@ TEST_CASE("BIOS arithmetic services return quotient, remainder, and integer squa
         const auto pixels = RunRom(builder, "gba-emulator-bios-sqrt.gba");
         REQUIRE(pixels.front() == ExpandedColor(9));
     }
+}
+
+// Mode 3 shows each VRAM halfword as one pixel, so the first scanline exposes BIOS output.
+void RequireLeadingHalfwords(const gba::memory::Vector<std::uint32_t>& pixels,
+                             std::initializer_list<std::uint16_t> expected)
+{
+    std::size_t index = 0U;
+    for (const auto value : expected)
+    {
+        INFO("halfword " << index);
+        REQUIRE(pixels[index] == ExpandedColor(value));
+        ++index;
+    }
+}
+
+TEST_CASE("BIOS BgAffineSet builds background rotation and reference-point parameters")
+{
+    constexpr std::size_t sourceOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    // Entry 0: no rotation at 1x scale. Texture center (64, 32) sits at screen (120, 80).
+    builder.WriteWord(sourceOffset, 0x00004000U);
+    builder.WriteWord(sourceOffset + 4U, 0x00002000U);
+    builder.WriteHalfword(sourceOffset + 8U, 120U);
+    builder.WriteHalfword(sourceOffset + 10U, 80U);
+    builder.WriteHalfword(sourceOffset + 12U, 0x0100U);
+    builder.WriteHalfword(sourceOffset + 14U, 0x0100U);
+    builder.WriteHalfword(sourceOffset + 16U, 0x0000U);
+    // Entry 1: a quarter turn with 2x X scale and 0.5x Y scale, centered at screen (8, 4).
+    builder.WriteWord(sourceOffset + 20U, 0x00001000U);
+    builder.WriteWord(sourceOffset + 24U, 0x00000800U);
+    builder.WriteHalfword(sourceOffset + 28U, 8U);
+    builder.WriteHalfword(sourceOffset + 30U, 4U);
+    builder.WriteHalfword(sourceOffset + 32U, 0x0200U);
+    builder.WriteHalfword(sourceOffset + 34U, 0x0080U);
+    builder.WriteHalfword(sourceOffset + 36U, 0x4000U);
+    builder.LoadLiteral(0U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(2U, 2U));
+    builder.Emit(0xEF0E0000U); // SWI BgAffineSet.
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-bg-affine-set.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    emulator.RunFrame();
+
+    REQUIRE(!emulator.Diagnostics().hasUnsupportedSoftwareInterrupt);
+    RequireLeadingHalfwords(
+        emulator.Pixels(),
+        {
+            // Entry 0: identity matrix; reference = (64 - 120, 32 - 80).
+            0x0100U,
+            0x0000U,
+            0x0000U,
+            0x0100U, // PA, PB, PC, PD
+            0xC800U,
+            0xFFFFU,
+            0xD000U,
+            0xFFFFU, // X = -56.0, Y = -48.0
+                     // Entry 1: PB = -2.0 and PC = 0.5; reference = (16 + 8, 8 - 4).
+            0x0000U,
+            0xFE00U,
+            0x0080U,
+            0x0000U, // PA, PB, PC, PD
+            0x1800U,
+            0x0000U,
+            0x0400U,
+            0x0000U, // X = 24.0, Y = 4.0
+        });
+}
+
+TEST_CASE("BIOS ObjAffineSet writes object matrices with the requested stride")
+{
+    constexpr std::size_t sourceOffset = 0x200U;
+    ArmRomBuilder builder;
+    builder.EmitMode(3U);
+    builder.WriteHalfword(sourceOffset, 0x0100U);      // 1x X scale.
+    builder.WriteHalfword(sourceOffset + 2U, 0x0100U); // 1x Y scale.
+    builder.WriteHalfword(sourceOffset + 4U, 0x4000U); // Quarter turn.
+    builder.LoadLiteral(0U, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    builder.LoadLiteral(1U, videoRamAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(2U, 1U));
+    builder.Emit(ArmRomBuilder::MovImmediate(3U, 8U)); // OAM layout: parameters 8 bytes apart.
+    builder.Emit(0xEF0F0000U);                         // SWI ObjAffineSet.
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-obj-affine-set.gba");
+    RequireLeadingHalfwords(pixels, {
+                                        0x0000U,
+                                        0x0000U,
+                                        0x0000U,
+                                        0x0000U, // PA = 0
+                                        0xFF00U,
+                                        0x0000U,
+                                        0x0000U,
+                                        0x0000U, // PB = -1.0
+                                        0x0100U,
+                                        0x0000U,
+                                        0x0000U,
+                                        0x0000U, // PC = 1.0
+                                        0x0000U, // PD = 0
+                                    });
 }
 
 TEST_CASE("Thumb arithmetic, multiply, conditional branch, and ARM interworking execute")

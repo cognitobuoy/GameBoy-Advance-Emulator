@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 #include <string>
 
 namespace gba
@@ -159,6 +160,10 @@ constexpr std::uint32_t softwareInterruptIntrWait = 0x04U;
 constexpr std::uint32_t softwareInterruptVBlankIntrWait = 0x05U;
 constexpr std::uint32_t softwareInterruptCpuSet = 0x0BU;
 constexpr std::uint32_t softwareInterruptCpuFastSet = 0x0CU;
+constexpr std::uint32_t softwareInterruptBgAffineSet = 0x0EU;
+constexpr std::uint32_t softwareInterruptObjAffineSet = 0x0FU;
+// Affine-set calls are bounded so a corrupt count cannot stall the emulator.
+constexpr std::uint32_t maximumAffineSetEntries = 0x10000U;
 
 // ARM data-processing opcode numbers from the ARM instruction encoding.
 enum ArmDataOpcode : std::uint32_t
@@ -368,6 +373,50 @@ void WriteBiosWord(memory::Vector<std::uint8_t>& bios, std::size_t offset, std::
     WriteBiosWord(bios, 0x144U, 0xE25EF004U); // SUBS PC, LR, #4 restores the interrupted CPSR.
     WriteBiosWord(bios, 0x200U, cartridgeBase);
     return bios;
+}
+
+// The BIOS affine services rotate by the angle's upper eight bits (256 steps per turn) and look
+// the sine up in a table of signed 1.14 fixed-point values, as described in GBATEK.
+[[nodiscard]] std::int32_t BiosSine(std::uint32_t angle)
+{
+    static const auto table = []
+    {
+        std::array<std::int16_t, 256U> values{};
+        for (std::size_t index = 0U; index < values.size(); ++index)
+        {
+            const auto radians = static_cast<double>(index) * 2.0 * std::numbers::pi /
+                                 static_cast<double>(values.size());
+            values[index] = static_cast<std::int16_t>(std::lround(std::sin(radians) * 16384.0));
+        }
+        return values;
+    }();
+    return table[(angle >> 8U) & 0xFFU];
+}
+
+[[nodiscard]] std::int32_t BiosCosine(std::uint32_t angle)
+{
+    return BiosSine(angle + 0x4000U);
+}
+
+struct AffineParameters
+{
+    std::int32_t pa = 0;
+    std::int32_t pb = 0;
+    std::int32_t pc = 0;
+    std::int32_t pd = 0;
+};
+
+// Builds the 8.8 fixed-point rotation/scaling matrix shared by BgAffineSet and ObjAffineSet:
+// PA = Sx*cos, PB = -Sx*sin, PC = Sy*sin, PD = Sy*cos.
+[[nodiscard]] AffineParameters BiosAffineMatrix(std::int32_t scaleX, std::int32_t scaleY,
+                                                std::uint32_t angle)
+{
+    const auto sine = BiosSine(angle);
+    const auto cosine = BiosCosine(angle);
+    return AffineParameters{.pa = (scaleX * cosine) >> 14,
+                            .pb = (-scaleX * sine) >> 14,
+                            .pc = (scaleY * sine) >> 14,
+                            .pd = (scaleY * cosine) >> 14};
 }
 
 [[nodiscard]] std::uint32_t ExpandColor(std::uint16_t color)
@@ -2601,6 +2650,64 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
                     source += 2U;
                 }
             }
+        }
+    }
+    else if (number == softwareInterruptBgAffineSet)
+    {
+        // BgAffineSet reads 20-byte entries: 19.8 texture center X/Y (s32), screen center X/Y
+        // (s16), 8.8 scale X/Y (s16), angle (u16), and padding. It writes 16-byte BG2/BG3
+        // parameter blocks: PA, PB, PC, PD (s16) and the 19.8 reference point X/Y (s32).
+        auto source = registers_[0];
+        auto destination = registers_[1];
+        const auto count = std::min(registers_[2], maximumAffineSetEntries);
+        pendingCycles_ += count * 80U;
+        for (std::uint32_t entry = 0U; entry < count; ++entry)
+        {
+            const auto textureX = static_cast<std::int32_t>(Read32(source));
+            const auto textureY = static_cast<std::int32_t>(Read32(source + 4U));
+            const auto screenX =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 8U)));
+            const auto screenY =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 10U)));
+            const auto scaleX =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 12U)));
+            const auto scaleY =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 14U)));
+            const auto matrix = BiosAffineMatrix(scaleX, scaleY, Read16(source + 16U));
+            const auto referenceX = textureX - (matrix.pa * screenX + matrix.pb * screenY);
+            const auto referenceY = textureY - (matrix.pc * screenX + matrix.pd * screenY);
+            Write16(destination, static_cast<std::uint16_t>(matrix.pa));
+            Write16(destination + 2U, static_cast<std::uint16_t>(matrix.pb));
+            Write16(destination + 4U, static_cast<std::uint16_t>(matrix.pc));
+            Write16(destination + 6U, static_cast<std::uint16_t>(matrix.pd));
+            Write32(destination + 8U, static_cast<std::uint32_t>(referenceX));
+            Write32(destination + 12U, static_cast<std::uint32_t>(referenceY));
+            source += 20U;
+            destination += 16U;
+        }
+    }
+    else if (number == softwareInterruptObjAffineSet)
+    {
+        // ObjAffineSet reads 8-byte entries: 8.8 scale X/Y (s16), angle (u16), and padding. It
+        // writes PA, PB, PC, and PD r3 bytes apart: 2 for a packed table, 8 for OAM.
+        auto source = registers_[0];
+        auto destination = registers_[1];
+        const auto count = std::min(registers_[2], maximumAffineSetEntries);
+        const auto stride = registers_[3];
+        pendingCycles_ += count * 60U;
+        for (std::uint32_t entry = 0U; entry < count; ++entry)
+        {
+            const auto scaleX =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source)));
+            const auto scaleY =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 2U)));
+            const auto matrix = BiosAffineMatrix(scaleX, scaleY, Read16(source + 4U));
+            Write16(destination, static_cast<std::uint16_t>(matrix.pa));
+            Write16(destination + stride, static_cast<std::uint16_t>(matrix.pb));
+            Write16(destination + stride * 2U, static_cast<std::uint16_t>(matrix.pc));
+            Write16(destination + stride * 3U, static_cast<std::uint16_t>(matrix.pd));
+            source += 8U;
+            destination += stride * 4U;
         }
     }
     else if (number == softwareInterruptRegisterRamReset)

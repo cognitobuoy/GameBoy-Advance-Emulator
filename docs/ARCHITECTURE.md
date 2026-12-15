@@ -87,7 +87,7 @@ The in-progress native core implements:
 
 - **IRQ handling:** hardware interrupts are taken as real IRQ exceptions. No BIOS file is needed: a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`.
 - **Halt and IntrWait:** both stop the CPU until an interrupt. IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware.
-- **BIOS calls:** these are emulated in C++ with estimated cycle costs.
+- **BIOS calls:** these are emulated in C++ with estimated cycle costs. BgAffineSet and ObjAffineSet use a 256-step sine table in 1.14 fixed point, as the BIOS does.
 
 ### Sound
 
@@ -107,7 +107,7 @@ The sound unit follows GBATEK:
 ### Known gaps
 
 - the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
-- some BIOS calls, such as HuffUnComp and BgAffineSet
+- some BIOS calls, such as HuffUnComp and ArcTan
 - windows and mosaic
 - color effects other than semi-transparent objects
 - affine bitmap modes

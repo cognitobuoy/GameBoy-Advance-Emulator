@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <utility>
 
-int RunEmulatorApp(int argc, char** argv)
+[[nodiscard]] int RunEmulatorApp(int argc, char** argv)
 {
     try
     {

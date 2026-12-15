@@ -17,7 +17,7 @@ enum class TitleBarButton : int
     Close
 };
 
-ResizeEdge GetResizeEdge(float x, float y, float width, float height)
+[[nodiscard]] ResizeEdge GetResizeEdge(float x, float y, float width, float height)
 {
     const float border = static_cast<float>(Window::resizeBorderWidth);
     const bool left = x < border;
@@ -59,12 +59,12 @@ ResizeEdge GetResizeEdge(float x, float y, float width, float height)
     return ResizeEdge::NoEdge;
 }
 
-float ControlRight(float width, float scaleX, bool isWindows)
+[[nodiscard]] float ControlRight(float width, float scaleX, bool isWindows)
 {
     return isWindows ? width : width - static_cast<float>(Window::resizeBorderWidth) * scaleX;
 }
 
-int ButtonAt(float x, float y, float width, float height, float scaleX, bool isWindows)
+[[nodiscard]] int ButtonAt(float x, float y, float width, float height, float scaleX, bool isWindows)
 {
     if (y < 0.0F || y >= height)
     {

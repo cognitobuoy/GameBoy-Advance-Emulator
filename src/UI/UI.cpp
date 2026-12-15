@@ -308,7 +308,7 @@ bool UI::NextRect(float width, float height, Insets margin, float& x, float& y)
     return true;
 }
 
-void UI::WrapText(std::string_view value, std::size_t columns)
+void UI::WrapText(std::string_view value, std::size_t columns) const
 {
     columns = std::max<std::size_t>(1U, columns);
     textLines_.clear();
@@ -376,7 +376,7 @@ void UI::WrapText(std::string_view value, std::size_t columns)
     }
 }
 
-float UI::TextBlockHeight(std::string_view value, TextRole role, float width)
+float UI::TextBlockHeight(std::string_view value, TextRole role, float width) const
 {
     const Typography type = Type();
     WrapText(value, type.Columns(width, role));

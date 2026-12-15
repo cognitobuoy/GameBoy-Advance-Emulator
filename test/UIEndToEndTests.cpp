@@ -544,21 +544,21 @@ TEST_CASE("Dropdowns open, pick an item, and close", "[ui-e2e]")
     harness->Click(Center(item(2)), draw);
     CHECK(selected == 2U);
     CHECK(changes == 1);
-    CHECK_FALSE(expanded);
+    CHECK(!expanded);
     CHECK(last.y == Approx(header.y));
 
     // Picking the current item closes the menu without a change.
     harness->Click(Center(header), draw);
     REQUIRE(expanded);
     harness->Click(Center(item(2)), draw);
-    CHECK_FALSE(expanded);
+    CHECK(!expanded);
     CHECK(changes == 1);
 
     // Clicking the header again closes an open menu.
     harness->Click(Center(header), draw);
     REQUIRE(expanded);
     harness->Click(Center(header), draw);
-    CHECK_FALSE(expanded);
+    CHECK(!expanded);
     CHECK(selected == 2U);
 }
 
@@ -633,7 +633,7 @@ TEST_CASE("Text inputs focus, show typed text inside the field, and blur", "[ui-
     // Pressing anywhere else blurs it.
     harness->Click({field.x + field.width + 100.0F, field.y + 200.0F, 0, 0}, draw);
     CHECK(blurEvents == 1);
-    CHECK_FALSE(focused);
+    CHECK(!focused);
 }
 
 TEST_CASE("Scroll areas clip their content, scroll, and drag with the scroll bar", "[ui-e2e]")
@@ -966,7 +966,7 @@ TEST_CASE("Animations ease hover feedback over frames and then settle", "[ui-e2e
     const Pixel firstFrame = harness->At(sample);
     // One frame in, the fill is partway between idle and hovered.
     CHECK(Brightness(firstFrame) > Brightness(idle));
-    CHECK_FALSE(Near(firstFrame, hoverColor, 2));
+    CHECK(!Near(firstFrame, hoverColor, 2));
     // Animating reports whether the previous frame still had values moving.
     harness->Frame(draw);
     CHECK(harness->UI().Animating());
@@ -976,7 +976,7 @@ TEST_CASE("Animations ease hover feedback over frames and then settle", "[ui-e2e
         harness->Frame(draw);
     }
     CHECK(Near(harness->At(sample), hoverColor));
-    CHECK_FALSE(harness->UI().Animating());
+    CHECK(!harness->UI().Animating());
 }
 
 TEST_CASE("Drawing the same screen for many frames does not grow memory", "[ui-e2e]")

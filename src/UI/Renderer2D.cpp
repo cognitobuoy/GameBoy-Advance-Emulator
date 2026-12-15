@@ -13,7 +13,7 @@ namespace gba
 {
 namespace
 {
-GLuint MakeShader(GLenum type, const char* source)
+[[nodiscard]] GLuint MakeShader(GLenum type, const char* source)
 {
     const GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, nullptr);
@@ -31,7 +31,7 @@ GLuint MakeShader(GLenum type, const char* source)
     return shader;
 }
 
-std::array<std::uint8_t, 7> Glyph(char ch)
+[[nodiscard]] std::array<std::uint8_t, 7> Glyph(char ch)
 {
     using Rows = std::array<std::uint8_t, 7>;
     switch (ch)
@@ -177,7 +177,7 @@ std::array<std::uint8_t, 7> Glyph(char ch)
     }
 }
 
-std::array<std::uint8_t, 64> MakeChevronGlyph(bool pointsUp)
+[[nodiscard]] std::array<std::uint8_t, 64> MakeChevronGlyph(bool pointsUp)
 {
     constexpr int glyphSize = 8;
     constexpr int samplesPerAxis = 4;
@@ -234,7 +234,7 @@ std::array<std::uint8_t, 64> MakeChevronGlyph(bool pointsUp)
     return pixels;
 }
 
-GLuint MakeProgram(const char* vertexSource, const char* fragmentSource)
+[[nodiscard]] GLuint MakeProgram(const char* vertexSource, const char* fragmentSource)
 {
     const GLuint vertex = MakeShader(GL_VERTEX_SHADER, vertexSource);
     const GLuint fragment = MakeShader(GL_FRAGMENT_SHADER, fragmentSource);
@@ -262,7 +262,7 @@ void SetTextureParameters()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-memory::Vector<std::uint8_t> MakeFontAtlas()
+[[nodiscard]] memory::Vector<std::uint8_t> MakeFontAtlas()
 {
     constexpr int columns = 16;
     constexpr int cellWidth = 8;

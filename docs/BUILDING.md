@@ -177,7 +177,7 @@ Two optional arguments set the number of startup frames and the frames each butt
 
 ## Continuous integration
 
-The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on the project's C++ sources.
+The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on the project's C++ sources. Run the same checks locally with `run-clang-tidy -p build/dev-clang-sanitizers -checks='clang-analyzer-*' -quiet '^(?!.*_deps).*[/\\](src|test|examples)[/\\].*\.cpp$'` after configuring the sanitizer preset.
 
 ## Editor setup and logging
 

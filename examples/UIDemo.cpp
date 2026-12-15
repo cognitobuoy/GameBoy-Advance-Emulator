@@ -19,7 +19,7 @@
 #include <string_view>
 #include <utility>
 
-int RunUIDemo(int argc, char** argv)
+[[nodiscard]] int RunUIDemo(int argc, char** argv)
 {
     try
     {

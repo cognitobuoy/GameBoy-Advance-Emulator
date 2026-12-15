@@ -47,7 +47,7 @@ struct AllocationHeader
     std::uint64_t marker{};
 };
 
-std::size_t AlignUp(std::size_t value, std::size_t alignment)
+[[nodiscard]] std::size_t AlignUp(std::size_t value, std::size_t alignment)
 {
     if (value > std::numeric_limits<std::size_t>::max() - (alignment - 1U))
     {
@@ -56,7 +56,7 @@ std::size_t AlignUp(std::size_t value, std::size_t alignment)
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
-std::uintptr_t AlignAddress(std::uintptr_t value, std::size_t alignment)
+[[nodiscard]] std::uintptr_t AlignAddress(std::uintptr_t value, std::size_t alignment)
 {
     const auto remainder = value % alignment;
     return remainder == 0U ? value : value + (alignment - remainder);
@@ -98,7 +98,7 @@ class Arena
         freeHead_ = firstBlock;
     }
 
-    void* Allocate(std::size_t requestedSize, std::size_t requestedAlignment)
+    [[nodiscard]] void* Allocate(std::size_t requestedSize, std::size_t requestedAlignment)
     {
         const std::size_t size = std::max<std::size_t>(requestedSize, 1U);
         const std::size_t alignment = std::max(requestedAlignment, alignof(std::max_align_t));
@@ -239,7 +239,7 @@ class Arena
         DecommitFreeTail(block);
     }
 
-    Usage GetUsage() noexcept
+    [[nodiscard]] Usage GetUsage() noexcept
     {
         std::lock_guard lock(mutex_);
         return {arenaCapacity,   committedBytes_,  inUseBytes_,
@@ -247,7 +247,7 @@ class Arena
     }
 
   private:
-    bool Commit(std::size_t endOffset) noexcept
+    [[nodiscard]] bool Commit(std::size_t endOffset) noexcept
     {
         const std::size_t required = std::min(AlignUp(endOffset, pageSize_), arenaCapacity);
         if (required <= committedBytes_)
@@ -380,7 +380,7 @@ class Arena
     std::mutex mutex_;
 };
 
-Arena& GetArena()
+[[nodiscard]] Arena& GetArena()
 {
     // Keep the arena alive through static destruction, when other objects may still be freed.
     alignas(Arena) static std::byte storage[sizeof(Arena)];

@@ -212,7 +212,7 @@ class UI
     // Wrapped text in the given role; the widget is as tall as its lines.
     void Text(std::string_view value, TextRole role, Color color, Insets margin = {});
     // The height Text would use for value at width.
-    [[nodiscard]] float TextBlockHeight(std::string_view value, TextRole role, float width);
+    [[nodiscard]] float TextBlockHeight(std::string_view value, TextRole role, float width) const;
     [[nodiscard]] bool Button(std::string_view value, float width, float height, Color color,
                               Color textColor = {0.94F, 0.97F, 1.0F, 1.0F}, Insets margin = {});
     [[nodiscard]] bool FlexButton(std::string_view value, float basis, float height, float flexGrow,
@@ -268,7 +268,7 @@ class UI
                                       bool showChevron, bool chevronUp);
     [[nodiscard]] Color AnimatedFill(std::uint64_t id, Color color, bool hovered);
     // Splits value into lines of at most columns characters, breaking at spaces, into textLines_.
-    void WrapText(std::string_view value, std::size_t columns);
+    void WrapText(std::string_view value, std::size_t columns) const;
     [[nodiscard]] bool PointerInClip() const;
 
     Renderer2D& renderer_;
@@ -282,7 +282,8 @@ class UI
     float deltaSeconds_{0.0F};
     float lastScrollContentHeight_{0.0F};
     memory::Vector<Container> stack_;
-    memory::Vector<std::string_view> textLines_;
+    // Scratch space reused by WrapText; holds no state between calls.
+    mutable memory::Vector<std::string_view> textLines_;
     float mouseX_{0.0F};
     float mouseY_{0.0F};
     bool mousePressed_{false};

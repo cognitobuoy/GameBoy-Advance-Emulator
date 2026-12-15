@@ -39,7 +39,7 @@ struct KeyBindings
     {
         return keys[static_cast<std::size_t>(button)];
     }
-    bool operator==(const KeyBindings&) const = default;
+    [[nodiscard]] bool operator==(const KeyBindings&) const = default;
 };
 
 // The KEYINPUT bit for button.

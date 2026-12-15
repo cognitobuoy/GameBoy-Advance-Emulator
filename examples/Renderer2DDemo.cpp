@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 
-int RunRenderer2DDemo(int, char**)
+[[nodiscard]] int RunRenderer2DDemo(int, char**)
 {
     try
     {

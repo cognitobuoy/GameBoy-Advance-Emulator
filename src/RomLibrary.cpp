@@ -3,12 +3,15 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <system_error>
 #include <utility>
+
+#include <sys/stat.h>
+#include <sys/types.h>
 
 namespace gba
 {
@@ -81,6 +84,34 @@ namespace
 {
     const auto nativePath = path.string();
     return {nativePath.begin(), nativePath.end()};
+}
+
+struct FileStats
+{
+    std::uintmax_t size{0};
+    std::int64_t modifiedTime{0};
+};
+
+// Reads size and modification time (seconds since the Unix epoch) with the C runtime's stat.
+// std::filesystem's size and time queries are avoided because clang-tidy's analyzer misreports
+// MSVC's implementation of them (EnumCastOutOfRange on its internal stat flags).
+[[nodiscard]] std::optional<FileStats> ReadFileStats(const std::filesystem::path& path)
+{
+#if defined(_WIN32)
+    struct _stat64 info{};
+    if (_wstat64(path.c_str(), &info) != 0)
+    {
+        return std::nullopt;
+    }
+#else
+    struct stat info{};
+    if (stat(path.c_str(), &info) != 0)
+    {
+        return std::nullopt;
+    }
+#endif
+    return FileStats{static_cast<std::uintmax_t>(std::max<decltype(info.st_size)>(0, info.st_size)),
+                     static_cast<std::int64_t>(info.st_mtime)};
 }
 } // namespace
 
@@ -307,13 +338,11 @@ memory::Vector<RomEntry> ScanRomDirectory(std::string_view directory,
         rom.header = ParseRomHeader(std::span(headerBytes.data(), bytesRead));
         rom.displayName = MakeDisplayName(entry.path().stem().string());
         rom.path = ToMemoryString(entry.path());
-        rom.fileSize = entry.file_size(entryError);
-        const auto writeTime = entry.last_write_time(entryError);
-        rom.modifiedTime =
-            entryError
-                ? 0
-                : std::chrono::duration_cast<std::chrono::seconds>(writeTime.time_since_epoch())
-                      .count();
+        if (const auto stats = ReadFileStats(entry.path()))
+        {
+            rom.fileSize = stats->size;
+            rom.modifiedTime = stats->modifiedTime;
+        }
         rom.hasSave = RomHasSave(rom.path, saveDirectory);
         roms.push_back(std::move(rom));
     }

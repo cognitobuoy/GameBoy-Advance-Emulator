@@ -113,7 +113,7 @@ struct Window::Impl
     HICON largeIcon{nullptr};
     HICON smallIcon{nullptr};
 
-    static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
+    [[nodiscard]] static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
                                             LPARAM lParam);
 
     void Destroy()
@@ -152,7 +152,7 @@ struct Window::Impl
     std::array<GLFWcursor*, 4> resizeCursors{};
 #endif
 
-    static KeyCode TranslateKey(int key)
+    [[nodiscard]] static KeyCode TranslateKey(int key)
     {
         if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z)
         {
@@ -404,13 +404,13 @@ using SwapInterval = BOOL(WINAPI*)(int);
     }
 }
 
-bool IsValidWglProcedure(PROC procedure)
+[[nodiscard]] bool IsValidWglProcedure(PROC procedure)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(procedure);
     return procedure != nullptr && address > 3U && address != static_cast<std::uintptr_t>(-1);
 }
 
-memory::WString ToWideString(std::string_view text)
+[[nodiscard]] memory::WString ToWideString(std::string_view text)
 {
     const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
                                            static_cast<int>(text.size()), nullptr, 0);
@@ -428,7 +428,7 @@ memory::WString ToWideString(std::string_view text)
     return result;
 }
 
-GLADapiproc LoadOpenGLFunction(const char* name)
+[[nodiscard]] GLADapiproc LoadOpenGLFunction(const char* name)
 {
     const PROC address = wglGetProcAddress(name);
     if (IsValidWglProcedure(address))

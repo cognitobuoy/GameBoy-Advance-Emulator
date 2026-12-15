@@ -17,7 +17,7 @@ namespace
 {
 constexpr char userConfigDirectoryName[] = "GameBoy Advance Emulator";
 
-std::string_view Trim(std::string_view value)
+[[nodiscard]] std::string_view Trim(std::string_view value)
 {
     while (!value.empty() &&
            (value.front() == ' ' || value.front() == '\t' || value.front() == '\r'))
@@ -31,7 +31,7 @@ std::string_view Trim(std::string_view value)
     return value;
 }
 
-bool IsValidLocale(std::string_view locale)
+[[nodiscard]] bool IsValidLocale(std::string_view locale)
 {
     return !locale.empty() &&
            locale.find_first_not_of(
@@ -46,7 +46,7 @@ constexpr std::array<std::string_view, 10> retiredLayoutKeys{
     "margin",          "radius",          "border_width",      "button_height",
     "button_radius",   "hover_brightness"};
 
-UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
+[[nodiscard]] UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
 {
     if (value == "light" || value == "material")
     {
@@ -71,7 +71,7 @@ UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
     throw std::runtime_error("Unknown color theme on config line " + std::to_string(line));
 }
 
-std::string_view ColorThemeName(UIColorTheme colorTheme)
+[[nodiscard]] std::string_view ColorThemeName(UIColorTheme colorTheme)
 {
     switch (colorTheme)
     {
@@ -89,13 +89,13 @@ std::string_view ColorThemeName(UIColorTheme colorTheme)
     throw std::runtime_error("Cannot save an unknown color theme");
 }
 
-memory::String ToMemoryString(const std::filesystem::path& path)
+[[nodiscard]] memory::String ToMemoryString(const std::filesystem::path& path)
 {
     const auto nativePath = path.string();
     return {nativePath.begin(), nativePath.end()};
 }
 
-constexpr Color FromRgb(unsigned int rgb)
+[[nodiscard]] constexpr Color FromRgb(unsigned int rgb)
 {
     constexpr float channelScale = 1.0F / 255.0F;
     return {static_cast<float>((rgb >> 16U) & 0xffU) * channelScale,
@@ -122,7 +122,7 @@ void ValidateConfig(const AppConfig& config)
     }
 }
 
-std::optional<memory::String> ExplicitConfigPath(int argc, const char* const argv[])
+[[nodiscard]] std::optional<memory::String> ExplicitConfigPath(int argc, const char* const argv[])
 {
     std::optional<memory::String> path;
     for (int index = 1; index < argc; ++index)

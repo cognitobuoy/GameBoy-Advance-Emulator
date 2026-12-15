@@ -85,6 +85,8 @@ struct UITheme
     float maximumViewportScale{1.35F};
     float minimumComponentScale{0.5F};
     float scrollWheelStep{48.0F};
+    // Space between scrolled content and the scroll bar, at a component scale of 1.
+    float scrollBarGap{10.0F};
     float cardGapFactor{0.5F};
     float cardPaddingFactor{0.5F};
     float dropdownPaddingFactor{0.25F};
@@ -180,6 +182,8 @@ class UI
     {
         return mouseClicked_;
     }
+    // Width a scroll area keeps free on its right for the scroll bar and the gap before it.
+    [[nodiscard]] float ScrollBarGutter() const;
     // Content height measured for the most recently closed scroll area.
     [[nodiscard]] float LastScrollContentHeight() const
     {

@@ -1,5 +1,6 @@
 #include "LibraryPage.hpp"
 
+#include "Components/AppIconCache.hpp"
 #include "Components/RadioGroup.hpp"
 
 #include <algorithm>
@@ -319,7 +320,7 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
         return;
     }
 
-    const float gutter = 14.0F * scale;
+    const float gutter = ui.ScrollBarGutter();
     const float topPadding = 10.0F * scale;
     const float bottomPadding = 16.0F * scale;
     const float usableWidth = std::max(0.0F, area.width - gutter);
@@ -411,8 +412,8 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
 }
 
 [[nodiscard]] PageAction DrawEmptyLibrary(UI& ui, const Localization& strings, const UITheme& theme,
-                                          float scale, GLuint badge, std::string_view romDirectory,
-                                          LibraryState& state)
+                                          float scale, components::AppIconCache& appIcons,
+                                          std::string_view romDirectory, LibraryState& state)
 {
     auto& renderer = ui.Renderer();
     const Rect area = ui.ContainerRect();
@@ -425,12 +426,11 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
                            std::max(0.0F, (area.width - cardWidth) * 0.5F)},
                           theme.border, theme.borderWidth);
     const float bob = 4.0F * scale * (animation::Pulse(ui.Time(), 3.0F) - 0.5F);
-    const Rect icon = ui.Reserve(56.0F * scale, 56.0F * scale);
-    if (badge != 0)
-    {
-        renderer.DrawImage(badge, icon.x, icon.y + bob, icon.width, icon.height,
-                           {1.0F, 1.0F, 1.0F, 1.0F}, theme.radius * 0.5F);
-    }
+    // The icon is made at its drawn size and placed on whole pixels so it stays crisp.
+    const float iconSize = std::round(56.0F * scale);
+    const Rect icon = ui.Reserve(iconSize, iconSize);
+    renderer.DrawImage(appIcons.Texture(static_cast<int>(iconSize)), std::round(icon.x),
+                       std::round(icon.y + bob), iconSize, iconSize);
     ui.Text(strings.Text("library.empty_heading"), TextRole::Heading2, theme.text);
     ui.Text(strings.Text("library.empty_body"), TextRole::Body, theme.mutedText);
     const Rect folder = ui.Reserve(ui.ContainerRect().width, ChipHeight(type, TextRole::Caption));
@@ -488,7 +488,7 @@ void MoveSelection(LibraryState& state, int step)
 }
 
 PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& theme, float scale,
-                           GLuint badge, std::span<const RomEntry> roms,
+                           components::AppIconCache& appIcons, std::span<const RomEntry> roms,
                            std::span<const RomArtwork> artwork, LibraryState& state,
                            std::string_view appVersion, std::string_view romDirectory)
 {
@@ -622,7 +622,7 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     if (roms.empty())
     {
         const auto emptyAction =
-            DrawEmptyLibrary(ui, strings, theme, scale, badge, romDirectory, state);
+            DrawEmptyLibrary(ui, strings, theme, scale, appIcons, romDirectory, state);
         if (emptyAction != PageAction::None)
         {
             action = emptyAction;

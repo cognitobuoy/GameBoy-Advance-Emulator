@@ -87,7 +87,7 @@ Each platform's icon support is enabled only when its icon file exists:
 - On other platforms, GLFW windows use `assets/app_icon.ppm`.
 - On Linux, `cmake --install build/dev-clang --prefix "$HOME/.local"` installs the application and a desktop launcher, plus `assets/app_icon.png` as its icon when that file exists.
 
-The app finds its badge and other art in the source tree's `assets/` directory, whose path is fixed when CMake configures the build. Keep that directory available when running the executable.
+These files are the icon outside the running app. While it runs, the app draws the icon itself in the current theme's colors and replaces the window's title bar and taskbar icon whenever the theme changes. The app needs no files from `assets/` at runtime; only `Renderer2DDemo` reads `assets/app_icon.ppm`.
 
 ## Testing
 
@@ -113,7 +113,7 @@ There are two test executables.
   - save media
   - scanline effects, text backgrounds, bitmap modes, and basic objects
 - **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
-- **UI state:** animation helpers, text editing, text roles, theme shapes, key names, and key binding.
+- **UI state:** animation helpers, text editing, text roles, theme shapes, key names, key binding, and the app icon's colors and drawing.
 - **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
 - **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
 
@@ -124,8 +124,8 @@ There are two test executables.
 - **Text:** body text wraps to its column. Each text role has its own size and opacity, and section labels draw their accent bar.
 - **Choices:** radio groups, dropdowns (open, pick, close), and the theme picker (palette previews and selection).
 - **Text input:** a field takes focus when clicked and draws typed text inside its edges, even past its width. Clicking elsewhere removes focus.
-- **Scroll areas:** they hide and ignore content outside their visible region, keep the offset in range, and scroll by clicking or dragging the scroll bar.
-- **Other drawing:** key caps blend toward the accent color when highlighted, images draw their pixels, and the title bar reports its buttons, window moves, and resize edges.
+- **Scroll areas:** they hide and ignore content outside their visible region, leave a gap before the scroll bar, keep the offset in range, and scroll by clicking or dragging the scroll bar.
+- **Other drawing:** key caps blend toward the accent color when highlighted, and images draw their pixels. The app icon is drawn in the theme's colors and rebuilt when the theme changes. The title bar reports its buttons, window moves, and resize edges.
 - **Animation:** hover feedback eases in over several frames and then settles.
 - **Memory:** drawing the same screen for 3,000 frames does not grow live or committed memory.
 

@@ -158,6 +158,13 @@ float UI::BeginScrollArea(float height, float contentHeight, float& scrollOffset
     return contentWidth;
 }
 
+float UI::ScrollBarGutter() const
+{
+    // The track, its inset from the right edge, and the gap between it and the content.
+    const float scale = std::max(0.5F, theme_.componentScale);
+    return (8.0F + 4.0F + theme_.scrollBarGap) * scale;
+}
+
 UI::ScrollBarGeometry UI::CalculateScrollBar(float x, float y, float width, float viewportHeight,
                                              float contentHeight, float scrollOffset) const
 {
@@ -170,7 +177,7 @@ UI::ScrollBarGeometry UI::CalculateScrollBar(float x, float y, float width, floa
     const float scale = std::max(0.5F, theme_.componentScale);
     geometry.trackWidth = std::min(width, 8.0F * scale);
     const float trackInset = 4.0F * scale;
-    geometry.contentGutter = geometry.trackWidth + trackInset;
+    geometry.contentGutter = std::min(width, ScrollBarGutter());
     geometry.trackX = std::max(x, x + width - geometry.trackWidth - trackInset);
     geometry.trackY = y;
     geometry.trackHeight = viewportHeight;

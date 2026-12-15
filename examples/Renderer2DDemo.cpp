@@ -24,7 +24,7 @@ int RunRenderer2DDemo(int, char**)
         gba::Window window(1000, 700, "Renderer2D Feature Demo");
         gba::Renderer2D renderer;
         const auto nativeBadgePath =
-            (std::filesystem::path(GBA_EMULATOR_ASSET_DIR) / "gba_badge.ppm").string();
+            (std::filesystem::path(GBA_EMULATOR_ASSET_DIR) / "app_icon.ppm").string();
         const gba::memory::String badgePath(nativeBadgePath.begin(), nativeBadgePath.end());
         const auto badge = renderer.LoadImage(badgePath);
         std::array<GLuint, 17> slotProbeImages{};

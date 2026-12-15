@@ -2,6 +2,7 @@
 #include "KeyBindings.hpp"
 #include "KeyCode.hpp"
 #include "UI/Animation.hpp"
+#include "UI/AppIcon.hpp"
 #include "UI/TextEdit.hpp"
 #include "UI/Typography.hpp"
 #include "UI/UI.hpp"
@@ -343,4 +344,49 @@ TEST_CASE("Each theme brings its own shape")
     gba::SetColorTheme(theme, gba::UIColorTheme::Light);
     REQUIRE(theme.radius == Catch::Approx(gba::defaultUITheme.radius));
     REQUIRE(theme.controlHeight == Catch::Approx(gba::defaultUITheme.controlHeight));
+}
+
+TEST_CASE("The app icon is drawn in the theme's colors")
+{
+    gba::UITheme light;
+    gba::SetColorTheme(light, gba::UIColorTheme::Light);
+    gba::UITheme xbox;
+    gba::SetColorTheme(xbox, gba::UIColorTheme::Xbox);
+    const auto colors = gba::AppIconColorsFor(light);
+    REQUIRE(colors.tile == light.canvas);
+    REQUIRE(colors.nearHill == light.accent);
+    REQUIRE(colors.buttonB == light.borderSelected);
+    REQUIRE_FALSE(gba::AppIconColorsFor(xbox) == colors);
+
+    constexpr int size = 64;
+    const auto rgba = gba::RenderAppIcon(size, colors);
+    REQUIRE(rgba.size() == static_cast<std::size_t>(size * size * 4));
+    const auto channel = [](const auto& image, int imageSize, int x, int y, int index)
+    { return static_cast<int>(image[static_cast<std::size_t>((y * imageSize + x) * 4 + index)]); };
+    const auto matches = [&](const auto& image, int imageSize, int x, int y, gba::Color color)
+    {
+        const auto near = [](int byte, float value)
+        { return std::abs(byte - static_cast<int>(std::lround(value * 255.0F))) <= 1; };
+        return near(channel(image, imageSize, x, y, 0), color.r) &&
+               near(channel(image, imageSize, x, y, 1), color.g) &&
+               near(channel(image, imageSize, x, y, 2), color.b) &&
+               channel(image, imageSize, x, y, 3) == 255;
+    };
+    // The rounded tile leaves the corners transparent.
+    REQUIRE(channel(rgba, size, 0, 0, 3) == 0);
+    REQUIRE(channel(rgba, size, size - 1, size - 1, 3) == 0);
+    // The console body, the near hill on its screen, and the speaker grille.
+    REQUIRE(matches(rgba, size, 14, 40, colors.body));
+    REQUIRE(matches(rgba, size, 37, 30, colors.nearHill));
+    REQUIRE(matches(rgba, size, 31, 9, colors.detail));
+
+    // Blue-green-red order swaps the outer channels.
+    const auto bgra = gba::RenderAppIcon(size, colors, gba::PixelOrder::Bgra);
+    REQUIRE(channel(bgra, size, 14, 40, 0) == channel(rgba, size, 14, 40, 2));
+    REQUIRE(channel(bgra, size, 14, 40, 2) == channel(rgba, size, 14, 40, 0));
+
+    // Small icons leave out the grille, which would only blur.
+    constexpr int smallSize = 16;
+    const auto small = gba::RenderAppIcon(smallSize, colors);
+    REQUIRE(matches(small, smallSize, 7, 2, colors.body));
 }

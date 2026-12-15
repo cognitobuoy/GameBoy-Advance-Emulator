@@ -13,8 +13,8 @@
 | `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
 | `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
 | `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
-| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, and `TitleBar`. |
-| `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `Animation`, `TextEdit`, and `Color`. |
+| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `AppIconCache`, and `TitleBar`. |
+| `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `AppIcon`, `Animation`, `TextEdit`, and `Color`. |
 | `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. |
 | `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
 | `src/Config.*`, `src/Localization.*` | Configuration and translated strings. |
@@ -39,6 +39,12 @@
 Add new shared visuals as focused component modules so screens share sizing and theme behavior.
 
 Layout comes from the theme rather than from the config file. `SetColorTheme` resets spacing, padding, radius, outline width, and hover brightness, then applies the theme's own values. The app scales the result with the window size each frame.
+
+Scroll areas reserve a gutter on the right: the scroll bar track, its inset from the edge, and `UITheme::scrollBarGap` of space between it and the content. `UI::ScrollBarGutter()` reports that width, for pages such as the library grid that size their content before opening the scroll area.
+
+### App icon
+
+`AppIcon` draws the handheld-console icon into RGBA pixels with 4 x 4 supersampling. `AppIconColorsFor` takes its colors from the theme: the body uses the text color, and the screen, hills, and buttons use the accent colors. Below 28 pixels the fine details (speaker grille, power light, sun, Start and Select) are left out. Because the renderer samples images without smoothing, `components::AppIconCache` makes a texture at each exact size drawn, for the title bar badge and the empty library, and rebuilds them when the theme's colors change. `EmulatorApp` also passes several sizes to `Window::SetIcon` on each theme change; Win32 builds alpha icons for `WM_SETICON`, and GLFW calls `glfwSetWindowIcon`. The `assets/app_icon.*` files hold the same design in fixed colors, for the executable file and the desktop launcher, which cannot change at runtime.
 
 ## Input and the playing screen
 

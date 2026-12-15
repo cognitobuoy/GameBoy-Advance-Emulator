@@ -1,3 +1,4 @@
+#include "Components/AppIconCache.hpp"
 #include "Components/Card.hpp"
 #include "Components/Dropdown.hpp"
 #include "Components/PrimaryButton.hpp"
@@ -13,8 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
-#include <filesystem>
 #include <string_view>
 #include <utility>
 
@@ -45,10 +46,8 @@ int RunUIDemo(int argc, char** argv)
         std::size_t selectedLocaleOption = locale.Language() == "es" ? 1 : 0;
         gba::Window window(1000, 720, locale.Text("demo.ui.window_title"));
         gba::Renderer2D renderer;
-        const auto nativeBadgePath =
-            (std::filesystem::path(GBA_EMULATOR_ASSET_DIR) / "gba_badge.ppm").string();
-        const gba::memory::String badgePath(nativeBadgePath.begin(), nativeBadgePath.end());
-        const auto badge = renderer.LoadImage(badgePath);
+        // The app icon, redrawn in the colors of whichever theme the demo shows.
+        gba::components::AppIconCache appIcons(renderer);
         gba::UI ui(renderer, baseTheme);
 
         float scrollOffset = 0.0F;
@@ -153,6 +152,7 @@ int RunUIDemo(int argc, char** argv)
             theme.buttonRadius = baseTheme.buttonRadius * scale;
             ui.SetTheme(theme);
             const auto& activeTheme = ui.Theme();
+            appIcons.SetColors(gba::AppIconColorsFor(activeTheme));
 
             constexpr float topPanelHeight = 216.0F;
             const float topPanelSize = topPanelHeight * scale;
@@ -221,7 +221,9 @@ int RunUIDemo(int argc, char** argv)
             ui.EndContainer();
 
             gba::components::BeginCard(ui, 0.0F, topPanelSize, theme, true);
-            ui.Image(badge, 116.0F * scale, 116.0F * scale, {0, 8.0F * scale, 0, 0});
+            const float iconSize = std::round(116.0F * scale);
+            ui.Image(appIcons.Texture(static_cast<int>(iconSize)), iconSize, iconSize,
+                     {0, 8.0F * scale, 0, 0});
             ui.BeginFlexContainer(gba::FlexDirection::Column, 0.0F, 0.0F,
                                   theme.componentSpacing * 0.45F, 0.0F, {0, 0, 0, 0}, 0.0F, 1.0F);
             gba::components::SectionLabel(ui, locale.Text("demo.ui.image_section"), theme);

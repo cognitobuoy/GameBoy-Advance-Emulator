@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AudioOutput.hpp"
+#include "Components/AppIconCache.hpp"
 #include "Config.hpp"
 #include "EmulatorCore.hpp"
 #include "Localization.hpp"
@@ -14,6 +15,7 @@
 #include "pages/SettingsPage.hpp"
 
 #include <chrono>
+#include <optional>
 #include <string>
 
 namespace gba
@@ -22,7 +24,7 @@ class EmulatorApp
 {
   public:
     EmulatorApp(AppConfig config, memory::String configPath, Localization localization,
-                memory::String badgePath, memory::String localeDirectory);
+                memory::String localeDirectory);
     EmulatorApp() = delete;
     EmulatorApp(const EmulatorApp&) = delete;
     EmulatorApp& operator=(const EmulatorApp&) = delete;
@@ -42,6 +44,8 @@ class EmulatorApp
     void OnText(char32_t codepoint);
     void OnScroll(double yOffset);
     void DrawFrame();
+    // Matches the title bar, library, and window icons to the current theme.
+    void UpdateAppIcon();
     void DrawPlayingPage(const UITheme& theme, float scale);
     // Runs the emulated frames that are due and uploads the latest picture.
     void RunDueFrames();
@@ -80,6 +84,8 @@ class EmulatorApp
     pages::SettingsState settings_;
     Window window_;
     Renderer2D renderer_;
+    // The app icon in the current theme's colors, for the title bar and the empty library.
+    components::AppIconCache appIcons_;
     AppConfig config_;
     UI ui_;
     Localization localization_;
@@ -88,7 +94,8 @@ class EmulatorApp
     memory::String configPath_;
     memory::String localeDirectory_;
     memory::String thumbnailCacheDirectory_;
-    GLuint badge_{0};
+    // The colors of the icon last given to the window, so it is only rebuilt on theme changes.
+    std::optional<AppIconColors> windowIconColors_;
     GLuint gameFrameTexture_{0};
     std::uint32_t gameKeys_{0};
     bool paused_{false};

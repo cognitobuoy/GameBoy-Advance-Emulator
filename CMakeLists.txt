@@ -168,6 +168,7 @@ endif()
 find_package(Threads REQUIRED)
 set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES} Threads::Threads)
 set(UI_COMPONENT_SOURCES
+  src/Components/AppIconCache.cpp
   src/Components/Card.cpp
   src/Components/Dropdown.cpp
   src/Components/KeyCap.cpp
@@ -180,6 +181,7 @@ set(UI_COMPONENT_SOURCES
 )
 set(UI_LAYER_SOURCES
   src/UI/Animation.cpp
+  src/UI/AppIcon.cpp
   src/UI/Renderer2D.cpp
   src/UI/TextEdit.cpp
   src/UI/Typography.cpp
@@ -249,7 +251,6 @@ elseif(ALSA_FOUND)
   target_link_libraries(${APP_TARGET} PRIVATE ALSA::ALSA)
   target_compile_definitions(${APP_TARGET} PRIVATE GBA_AUDIO_ALSA=1)
 endif()
-target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_LOCALE_DIR="${APP_LOCALE_DIR}")
 if(GBA_EMULATOR_DEVELOPMENT)
   target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_DEVELOPMENT=1)
@@ -263,10 +264,11 @@ if(GBA_EMULATOR_BUILD_EXAMPLES)
   foreach(DEMO_TARGET ${RENDERER_DEMO_TARGET} ${UI_DEMO_TARGET})
     target_include_directories(${DEMO_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
     target_link_libraries(${DEMO_TARGET} PRIVATE ${PROJECT_LIBRARIES})
-    target_compile_definitions(${DEMO_TARGET} PRIVATE
-      GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
-    )
   endforeach()
+  # The renderer demo draws the bundled icon image to show image loading.
+  target_compile_definitions(${RENDERER_DEMO_TARGET} PRIVATE
+    GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+  )
   target_compile_definitions(${UI_DEMO_TARGET} PRIVATE
     GBA_UI_DEMO_LOCALE_DIR="${UI_DEMO_LOCALE_DIR}"
   )

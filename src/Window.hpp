@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string_view>
 
 namespace gba
@@ -27,6 +28,15 @@ enum class ResizeEdge
     Left,
     TopLeft
 };
+// One size of a window icon: width x height pixels of red, green, blue, and alpha bytes, with
+// straight alpha and the top row first.
+struct WindowIconImage
+{
+    int width;
+    int height;
+    const std::uint8_t* rgba;
+};
+
 enum class WindowDecoration
 {
     Native,
@@ -58,6 +68,9 @@ class Window
     void SetTextCallback(TextCallback callback);
     void SetScrollCallback(ScrollCallback callback);
     void SetTitle(std::string_view title);
+    // Replaces the icon shown in the title bar, taskbar, and window switcher. Pass several sizes;
+    // each platform uses the ones closest to the sizes it displays.
+    void SetIcon(std::span<const WindowIconImage> images);
     void SetVerticalSync(bool enabled);
     [[nodiscard]] bool ShouldClose() const;
     [[nodiscard]] bool LeftMousePressed() const;

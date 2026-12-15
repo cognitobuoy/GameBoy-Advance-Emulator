@@ -109,6 +109,9 @@ struct Window::Impl
     HGLRC glContext{nullptr};
     PROC swapIntervalProcedure{nullptr};
     wchar_t pendingHighSurrogate{L'\0'};
+    // Icons set by SetIcon; the window keeps using them until they are replaced.
+    HICON largeIcon{nullptr};
+    HICON smallIcon{nullptr};
 
     static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
                                             LPARAM lParam);
@@ -133,6 +136,14 @@ struct Window::Impl
         {
             DestroyWindow(handle);
             handle = nullptr;
+        }
+        for (HICON* icon : {&largeIcon, &smallIcon})
+        {
+            if (*icon != nullptr)
+            {
+                DestroyIcon(*icon);
+                *icon = nullptr;
+            }
         }
     }
 #else
@@ -854,6 +865,116 @@ void Window::SetTitle(std::string_view title)
 #else
     const memory::String windowTitle(title);
     glfwSetWindowTitle(impl_->handle, windowTitle.c_str());
+#endif
+}
+
+#if defined(_WIN32)
+namespace
+{
+// The smallest image at least size pixels wide, or the largest image when none is.
+[[nodiscard]] const WindowIconImage* ClosestIcon(std::span<const WindowIconImage> images, int size)
+{
+    const WindowIconImage* best = nullptr;
+    for (const auto& image : images)
+    {
+        const bool bigEnough = image.width >= size;
+        const bool bestBigEnough = best != nullptr && best->width >= size;
+        if (best == nullptr || (bigEnough && (!bestBigEnough || image.width < best->width)) ||
+            (!bigEnough && !bestBigEnough && image.width > best->width))
+        {
+            best = &image;
+        }
+    }
+    return best;
+}
+
+// A Win32 icon with per-pixel alpha made from an RGBA image, or nullptr on failure.
+[[nodiscard]] HICON CreateIconFromImage(const WindowIconImage& image)
+{
+    BITMAPV5HEADER header{};
+    header.bV5Size = sizeof(header);
+    header.bV5Width = image.width;
+    // A negative height stores the top row first, as the image does.
+    header.bV5Height = -image.height;
+    header.bV5Planes = 1;
+    header.bV5BitCount = 32;
+    header.bV5Compression = BI_BITFIELDS;
+    header.bV5RedMask = 0x00FF0000U;
+    header.bV5GreenMask = 0x0000FF00U;
+    header.bV5BlueMask = 0x000000FFU;
+    header.bV5AlphaMask = 0xFF000000U;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HBITMAP color = CreateDIBSection(screen, reinterpret_cast<const BITMAPINFO*>(&header),
+                                     DIB_RGB_COLORS, &bits, nullptr, 0);
+    ReleaseDC(nullptr, screen);
+    if (color == nullptr || bits == nullptr)
+    {
+        return nullptr;
+    }
+    const auto pixelCount =
+        static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height);
+    auto* destination = static_cast<std::uint8_t*>(bits);
+    for (std::size_t index = 0; index < pixelCount * 4U; index += 4U)
+    {
+        destination[index] = image.rgba[index + 2U];
+        destination[index + 1U] = image.rgba[index + 1U];
+        destination[index + 2U] = image.rgba[index];
+        destination[index + 3U] = image.rgba[index + 3U];
+    }
+    // The alpha channel decides transparency; the mask only has to exist.
+    const memory::Vector<std::uint8_t> maskBits(
+        static_cast<std::size_t>((image.width + 15) / 16 * 2) *
+            static_cast<std::size_t>(image.height),
+        0U);
+    HBITMAP mask = CreateBitmap(image.width, image.height, 1, 1, maskBits.data());
+    ICONINFO info{TRUE, 0, 0, mask, color};
+    HICON icon = mask != nullptr ? CreateIconIndirect(&info) : nullptr;
+    DeleteObject(color);
+    if (mask != nullptr)
+    {
+        DeleteObject(mask);
+    }
+    return icon;
+}
+} // namespace
+#endif
+
+void Window::SetIcon(std::span<const WindowIconImage> images)
+{
+    if (images.empty())
+    {
+        return;
+    }
+#if defined(_WIN32)
+    const auto replace =
+        [this](HICON& current, int size, WPARAM kind, std::span<const WindowIconImage> choices)
+    {
+        const WindowIconImage* image = ClosestIcon(choices, size);
+        HICON icon = image != nullptr ? CreateIconFromImage(*image) : nullptr;
+        if (icon == nullptr)
+        {
+            GBA_LOG_WARNING("Could not create a %d pixel window icon", size);
+            return;
+        }
+        SendMessageW(impl_->handle, WM_SETICON, kind, reinterpret_cast<LPARAM>(icon));
+        if (current != nullptr)
+        {
+            DestroyIcon(current);
+        }
+        current = icon;
+    };
+    replace(impl_->largeIcon, GetSystemMetrics(SM_CXICON), ICON_BIG, images);
+    replace(impl_->smallIcon, GetSystemMetrics(SM_CXSMICON), ICON_SMALL, images);
+#else
+    memory::Vector<GLFWimage> glfwImages;
+    glfwImages.reserve(images.size());
+    for (const auto& image : images)
+    {
+        // GLFW copies the pixels and does not write to them.
+        glfwImages.push_back({image.width, image.height, const_cast<unsigned char*>(image.rgba)});
+    }
+    glfwSetWindowIcon(impl_->handle, static_cast<int>(glfwImages.size()), glfwImages.data());
 #endif
 }
 

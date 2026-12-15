@@ -3,6 +3,7 @@
 // report and the pixels they draw. Frames render into an offscreen framebuffer, so the results
 // do not depend on the window being visible. Without an OpenGL 4.6 driver the tests are skipped.
 
+#include "Components/AppIconCache.hpp"
 #include "Components/Card.hpp"
 #include "Components/Dropdown.hpp"
 #include "Components/KeyCap.hpp"
@@ -672,6 +673,11 @@ TEST_CASE("Scroll areas clip their content, scroll, and drag with the scroll bar
     CHECK(harness->UI().LastScrollContentHeight() == Approx(contentHeight));
     // Room is kept for the scroll bar.
     CHECK(contentWidth < area.width);
+    CHECK(area.width - contentWidth == Approx(harness->UI().ScrollBarGutter()));
+    // Rows stop short of the scroll bar, leaving the theme's gap between them.
+    const float trackLeft = area.x + area.width - 8.0F - 4.0F;
+    CHECK(trackLeft - (area.x + contentWidth) == Approx(theme.scrollBarGap));
+    CHECK(Near(harness->At(trackLeft - theme.scrollBarGap * 0.5F, area.y + 30.0F), theme.canvas));
 
     // Rows past the viewport are neither drawn nor clickable.
     const gba::Rect belowArea{area.x + 20.0F, area.y + area.height + 6.0F, 0, 0};
@@ -1025,4 +1031,46 @@ TEST_CASE("Drawing the same screen for many frames does not grow memory", "[ui-e
     CHECK(after.liveAllocations == settled.liveAllocations);
     CHECK(after.inUseBytes == settled.inUseBytes);
     CHECK(after.committedBytes <= settled.committedBytes + 64U * 1024U);
+}
+
+TEST_CASE("The app icon is drawn in the current theme and rebuilt when it changes", "[ui-e2e]")
+{
+    gba::memory::String error;
+    const auto harness = CreateHarness(error);
+    if (!harness)
+    {
+        SKIP("Needs an OpenGL 4.6 window: " << error);
+    }
+    gba::components::AppIconCache icons(harness->Renderer());
+    CHECK(icons.Texture(32) == 0U);
+
+    const gba::UITheme xbox = ThemeFor(gba::UIColorTheme::Xbox);
+    const gba::UITheme light = ThemeFor(gba::UIColorTheme::Light);
+    icons.SetColors(gba::AppIconColorsFor(xbox));
+    const GLuint xboxTexture = icons.Texture(32);
+    REQUIRE(xboxTexture != 0U);
+    CHECK(icons.Texture(32) == xboxTexture);
+    CHECK(icons.Texture(48) != xboxTexture);
+
+    gba::Rect image;
+    GLuint texture = xboxTexture;
+    const auto draw = [&](gba::UI& ui)
+    {
+        ui.Image(texture, 32.0F, 32.0F);
+        image = ui.LastRect();
+    };
+    // A point on the console body, which takes the theme's text color.
+    const auto body = [&] { return harness->At(image.x + 7.5F, image.y + 20.5F); };
+    harness->Frame(draw);
+    CHECK(Near(body(), gba::AppIconColorsFor(xbox).body));
+    CHECK(Near(harness->At(image.x + 0.5F, image.y + 0.5F), harness->Theme().canvas));
+
+    // Changing colors replaces the textures; the same colors keep them.
+    icons.SetColors(gba::AppIconColorsFor(light));
+    texture = icons.Texture(32);
+    REQUIRE(texture != 0U);
+    harness->Frame(draw);
+    CHECK(Near(body(), gba::AppIconColorsFor(light).body));
+    icons.SetColors(gba::AppIconColorsFor(light));
+    CHECK(icons.Texture(32) == texture);
 }

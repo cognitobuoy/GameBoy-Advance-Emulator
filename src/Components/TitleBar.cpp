@@ -4,6 +4,7 @@
 #include "UI/UI.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace gba::components
 {
@@ -80,6 +81,11 @@ int ButtonAt(float x, float y, float width, float height, float scaleX, bool isW
 }
 } // namespace
 
+float BadgeSize(const UITheme& theme, const TitleBarInput& input)
+{
+    return std::round(theme.titleBarBadgeSize * std::min(input.scaleX, input.scaleY));
+}
+
 TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme, std::string_view title,
                             GLuint badge, const TitleBarInput& input)
 {
@@ -103,9 +109,10 @@ TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme, std::str
     renderer.DrawQuad(0.0F, result.height - lineWidth, input.width, lineWidth, theme.border);
     if (badge != 0)
     {
-        const float badgeSize = theme.titleBarBadgeSize * iconScale;
-        renderer.DrawImage(badge, theme.titleBarBadgeLeftInset * input.scaleX,
-                           centerY - badgeSize * 0.5F, badgeSize, badgeSize);
+        // Whole-pixel size and position keep the unsmoothed icon texture crisp.
+        const float badgeSize = BadgeSize(theme, input);
+        renderer.DrawImage(badge, std::round(theme.titleBarBadgeLeftInset * input.scaleX),
+                           std::round(centerY - badgeSize * 0.5F), badgeSize, badgeSize);
     }
     const float textWidth = std::max(0.0F, controlRight - buttonCount * buttonWidth -
                                                theme.titleBarTextRightReserve * input.scaleX);

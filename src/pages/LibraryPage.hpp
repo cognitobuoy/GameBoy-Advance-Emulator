@@ -12,6 +12,11 @@
 #include <span>
 #include <string_view>
 
+namespace gba::components
+{
+class AppIconCache;
+} // namespace gba::components
+
 namespace gba::pages
 {
 // The screenshot shown for a ROM; zero until its thumbnail has been captured or loaded.
@@ -47,7 +52,8 @@ void RefreshVisibleGames(LibraryState& state, std::span<const RomEntry> roms);
 void MoveSelection(LibraryState& state, int step);
 
 [[nodiscard]] PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& theme,
-                                         float scale, GLuint badge, std::span<const RomEntry> roms,
+                                         float scale, components::AppIconCache& appIcons,
+                                         std::span<const RomEntry> roms,
                                          std::span<const RomArtwork> artwork, LibraryState& state,
                                          std::string_view appVersion,
                                          std::string_view romDirectory);

@@ -56,15 +56,15 @@ constexpr int pauseItemCount = 3;
 } // namespace
 
 EmulatorApp::EmulatorApp(AppConfig config, memory::String configPath, Localization localization,
-                         memory::String badgePath, memory::String localeDirectory)
+                         memory::String localeDirectory)
     : window_(static_cast<int>(config.uiTheme.baseWindowWidth),
               static_cast<int>(config.uiTheme.baseWindowHeight), localization.Text("window.title"),
               WindowDecoration::Themed),
-      renderer_(), config_(std::move(config)), ui_(renderer_, config_.uiTheme),
-      localization_(std::move(localization)), emulator_(), configPath_(std::move(configPath)),
-      localeDirectory_(std::move(localeDirectory)),
+      renderer_(), appIcons_(renderer_), config_(std::move(config)),
+      ui_(renderer_, config_.uiTheme), localization_(std::move(localization)), emulator_(),
+      configPath_(std::move(configPath)), localeDirectory_(std::move(localeDirectory)),
       thumbnailCacheDirectory_(DefaultThumbnailCacheDirectory()),
-      badge_(renderer_.LoadImage(badgePath)), thumbnails_(ThumbnailWorkerCount())
+      thumbnails_(ThumbnailWorkerCount())
 {
     if (!config_.verticalSync)
     {
@@ -845,6 +845,27 @@ void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale)
     ApplyPlayingAction(action);
 }
 
+void EmulatorApp::UpdateAppIcon()
+{
+    const AppIconColors colors = AppIconColorsFor(config_.uiTheme);
+    appIcons_.SetColors(colors);
+    if (windowIconColors_ == colors)
+    {
+        return;
+    }
+    windowIconColors_ = colors;
+    // Sizes for the title bar, taskbar, and window switcher at common display scales.
+    constexpr std::array<int, 7> sizes{16, 20, 24, 32, 40, 48, 64};
+    std::array<memory::Vector<std::uint8_t>, sizes.size()> pixels;
+    std::array<WindowIconImage, sizes.size()> images{};
+    for (std::size_t index = 0; index < sizes.size(); ++index)
+    {
+        pixels[index] = RenderAppIcon(sizes[index], colors);
+        images[index] = {sizes[index], sizes[index], pixels[index].data()};
+    }
+    window_.SetIcon(images);
+}
+
 void EmulatorApp::DrawFrame()
 {
     const auto frameStart = std::chrono::steady_clock::now();
@@ -876,6 +897,7 @@ void EmulatorApp::DrawFrame()
     const bool mouseClicked = mousePressed && !previousMousePressed_;
     previousMousePressed_ = mousePressed;
 
+    UpdateAppIcon();
     renderer_.BeginFrame(width, height, config_.uiTheme.canvas);
     ui_.BeginFrame(static_cast<float>(mouseX), static_cast<float>(mouseY), mousePressed,
                    static_cast<float>(width), static_cast<float>(height), deltaSeconds,
@@ -910,8 +932,10 @@ void EmulatorApp::DrawFrame()
             window_.IsMaximized(),
             window_.IsWindows(),
         };
+        const GLuint badge =
+            appIcons_.Texture(static_cast<int>(components::BadgeSize(theme, titleBarInput)));
         titleBar = components::DrawTitleBar(renderer_, theme, localization_.Text("window.title"),
-                                            badge_, titleBarInput);
+                                            badge, titleBarInput);
         window_.SetResizeCursor(titleBar.resizeEdge);
         switch (titleBar.action)
         {
@@ -973,8 +997,9 @@ void EmulatorApp::DrawFrame()
     else
     {
         library_.thumbnailsPending = thumbnails_.Pending();
-        action = pages::DrawLibraryPage(ui_, localization_, theme, scale, badge_, roms_, artwork_,
-                                        library_, applicationVersion, config_.romDirectory);
+        action =
+            pages::DrawLibraryPage(ui_, localization_, theme, scale, appIcons_, roms_, artwork_,
+                                   library_, applicationVersion, config_.romDirectory);
         if (library_.rescanRequested)
         {
             library_.rescanRequested = false;

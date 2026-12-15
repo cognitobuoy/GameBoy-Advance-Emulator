@@ -1,5 +1,8 @@
-# Copy to the user config directory as config.conf or pass --config /path/to/config.conf
+# Copy to the user config directory as config.conf or pass --config /path/to/config.conf.
+# The application creates the per-user save directory by default; replace this path as needed.
 locale = en
+rom_directory = roms
+save_data_directory = saves
 vsync = on
 color_theme = light
 

@@ -6,7 +6,10 @@
 #include "Config.hpp"
 #include "Logger.hpp"
 
+#include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <exception>
 #include <string_view>
 #include <utility>
@@ -17,11 +20,57 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                             const memory::String& configPath, const memory::String& localeDirectory,
                             std::string_view appVersion, float scale, const UITheme& theme,
                             bool& themeDropdownOpen, bool& localeDropdownOpen,
-                            bool& verticalSyncDropdownOpen)
+                            bool& verticalSyncDropdownOpen, SettingsPathField& editingPathField,
+                            memory::String& pathEditBuffer, float& settingsScrollOffset)
 {
     const float textScale = scale * theme.textScale;
     ui.Text(strings.Text("settings.heading"), theme.settingsHeadingWidth * scale,
             theme.settingsHeadingTextScale * textScale, theme.text);
+
+    const float scrollHeight = std::max(220.0F, (theme.baseWindowHeight - 340.0F) * scale);
+    [[maybe_unused]] const float settingsContentStartY =
+        ui.BeginScrollArea(scrollHeight, 1300.0F * scale, settingsScrollOffset);
+    const auto pathLabel = [&pathEditBuffer](bool editing, const memory::String& value)
+    {
+        constexpr std::size_t visiblePathCharacters = 56U;
+        memory::String label = editing ? "> " : "";
+        if (value.size() > visiblePathCharacters)
+        {
+            label += "...";
+            label += value.substr(value.size() - visiblePathCharacters);
+        }
+        else
+        {
+            label += value;
+        }
+        if (editing)
+        {
+            label = "> " + pathEditBuffer;
+            if (label.size() > visiblePathCharacters)
+            {
+                label = "> ..." + pathEditBuffer.substr(pathEditBuffer.size() - 52U);
+            }
+        }
+        return label;
+    };
+    components::SectionLabel(ui, strings.Text("settings.rom_directory"), scale, theme);
+    const auto romDirectoryLabel =
+        pathLabel(editingPathField == SettingsPathField::RomDirectory, config.romDirectory);
+    if (ui.FlexButton(romDirectoryLabel, 0.0F, theme.controlHeight, 0.0F, theme.card, theme.text))
+    {
+        editingPathField = SettingsPathField::RomDirectory;
+        pathEditBuffer = config.romDirectory;
+    }
+    components::SectionLabel(ui, strings.Text("settings.save_directory"), scale, theme);
+    const auto saveDirectoryLabel = pathLabel(
+        editingPathField == SettingsPathField::SaveDataDirectory, config.saveDataDirectory);
+    if (ui.FlexButton(saveDirectoryLabel, 0.0F, theme.controlHeight, 0.0F, theme.card, theme.text))
+    {
+        editingPathField = SettingsPathField::SaveDataDirectory;
+        pathEditBuffer = config.saveDataDirectory;
+    }
+    ui.Text(strings.Text("settings.path_hint"), theme.settingsNoteWidth * scale, textScale,
+            theme.mutedText);
     components::SectionLabel(ui, strings.Text("settings.theme"), scale, theme);
 
     struct ThemeOption
@@ -112,8 +161,8 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         verticalSyncLabels[index] = strings.Text(verticalSyncOptions[index].first);
     }
     const bool verticalSyncWasOpen = verticalSyncDropdownOpen;
-    if (components::Dropdown(ui, verticalSyncLabels, selectedVerticalSync,
-                             verticalSyncDropdownOpen, theme))
+    if (components::Dropdown(ui, verticalSyncLabels, selectedVerticalSync, verticalSyncDropdownOpen,
+                             theme))
     {
         const auto& option = verticalSyncOptions[selectedVerticalSync];
         try
@@ -134,6 +183,70 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         themeDropdownOpen = false;
         localeDropdownOpen = false;
     }
+
+    components::SectionLabel(ui, strings.Text("settings.layout"), scale, theme);
+    struct LayoutOption
+    {
+        const char* label;
+        float UITheme::* value;
+        float step;
+        float maximum;
+    };
+    constexpr std::array<LayoutOption, 10U> layoutOptions{{
+        {"settings.component_scale", &UITheme::componentScale, 0.1F, 3.0F},
+        {"settings.text_scale", &UITheme::textScale, 0.1F, 3.0F},
+        {"settings.component_spacing", &UITheme::componentSpacing, 1.0F, 64.0F},
+        {"settings.component_padding", &UITheme::componentPadding, 1.0F, 64.0F},
+        {"settings.margin", &UITheme::margin, 1.0F, 64.0F},
+        {"settings.radius", &UITheme::radius, 1.0F, 64.0F},
+        {"settings.border_width", &UITheme::borderWidth, 0.25F, 8.0F},
+        {"settings.button_height", &UITheme::controlHeight, 1.0F, 120.0F},
+        {"settings.button_radius", &UITheme::buttonRadius, 1.0F, 64.0F},
+        {"settings.hover_brightness", &UITheme::hoverBrightness, 0.01F, 1.0F},
+    }};
+    for (const auto& option : layoutOptions)
+    {
+        auto& value = config.uiTheme.*(option.value);
+        std::array<char, 32U> formattedValue{};
+        const auto formatted =
+            std::to_chars(formattedValue.data(), formattedValue.data() + formattedValue.size(),
+                          value, std::chars_format::fixed, 2);
+        const auto label = memory::String(strings.Text(option.label)) + " " +
+                           memory::String(formattedValue.data(), formatted.ptr);
+        ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight,
+                              theme.componentSpacing * 0.25F, 0.0F, {0, 0, 0, 0}, 0.0F);
+        [[maybe_unused]] const bool labelClicked =
+            ui.FlexButton(label, 0.0F, theme.controlHeight, 1.0F, theme.card, theme.text);
+        const bool decrease = ui.FlexButton("-", theme.controlHeight, theme.controlHeight, 0.0F,
+                                            theme.card, theme.text);
+        const bool increase = ui.FlexButton("+", theme.controlHeight, theme.controlHeight, 0.0F,
+                                            theme.card, theme.text);
+        ui.EndContainer();
+        if (decrease || increase)
+        {
+            const float delta = decrease ? -option.step : option.step;
+            auto updatedConfig = config;
+            auto& updatedValue = updatedConfig.uiTheme.*(option.value);
+            updatedValue = std::clamp(value + delta, 0.0F, option.maximum);
+            try
+            {
+                SaveConfig(configPath, updatedConfig);
+                config = std::move(updatedConfig);
+            }
+            catch (const std::exception& error)
+            {
+                GBA_LOG_ERROR("Could not save UI setting %s: %s", option.label, error.what());
+            }
+        }
+    }
+    if ((editingPathField != SettingsPathField::None) &&
+        (themeDropdownOpen || localeDropdownOpen || verticalSyncDropdownOpen))
+    {
+        themeDropdownOpen = false;
+        localeDropdownOpen = false;
+        verticalSyncDropdownOpen = false;
+    }
+    ui.EndContainer();
     ui.Text(strings.Text("settings.session_note"), theme.settingsNoteWidth * scale, textScale,
             theme.mutedText);
     const memory::String versionLabel =

@@ -2,8 +2,8 @@
 
 #include "Environment.hpp"
 
-#include <cmath>
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -17,6 +17,8 @@ namespace gba
 {
 namespace
 {
+constexpr char userConfigDirectoryName[] = "GameBoy Advance Emulator";
+
 std::string_view Trim(std::string_view value)
 {
     while (!value.empty() &&
@@ -121,9 +123,13 @@ void ValidateConfig(const AppConfig& config)
     {
         throw std::runtime_error(("Cannot save an invalid locale: " + config.locale).c_str());
     }
+    if (config.romDirectory.empty() || config.saveDataDirectory.empty())
+    {
+        throw std::runtime_error("Cannot save empty ROM or save-data directories");
+    }
     const auto& theme = config.uiTheme;
-    const float values[]{theme.componentScale,   theme.textScale,    theme.componentSpacing,
-                         theme.componentPadding, theme.margin,       theme.radius,
+    const float values[]{theme.componentScale,   theme.textScale,     theme.componentSpacing,
+                         theme.componentPadding, theme.margin,        theme.radius,
                          theme.borderWidth,      theme.controlHeight, theme.buttonRadius,
                          theme.hoverBrightness};
     for (const float value : values)
@@ -162,7 +168,8 @@ std::optional<memory::String> ExplicitConfigPath(int argc, const char* const arg
         {
             if (index + 1 >= argc || argv[index + 1][0] == '\0')
             {
-                throw std::runtime_error((memory::String(argument) + " requires a file path").c_str());
+                throw std::runtime_error(
+                    (memory::String(argument) + " requires a file path").c_str());
             }
             if (path.has_value())
             {
@@ -283,6 +290,14 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
                                          std::to_string(lineNumber));
             }
         }
+        else if (key == "rom_directory")
+        {
+            config.romDirectory = value;
+        }
+        else if (key == "save_data_directory")
+        {
+            config.saveDataDirectory = value;
+        }
         else if (key == "color_theme")
         {
             SetColorTheme(theme, ParseColorTheme(value, lineNumber));
@@ -375,6 +390,8 @@ void SaveConfig(std::string_view path, const AppConfig& config)
     file << "# Game Boy Advance Emulator configuration\n"
          << std::setprecision(std::numeric_limits<float>::max_digits10)
          << "locale = " << config.locale << "\n"
+         << "rom_directory = " << config.romDirectory << "\n"
+         << "save_data_directory = " << config.saveDataDirectory << "\n"
          << "vsync = " << (config.verticalSync ? "on" : "off") << "\n"
          << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n"
          << "component_scale = " << theme.componentScale << "\n"
@@ -401,28 +418,66 @@ memory::String UserConfigDirectory()
     const auto appData = detail::ReadEnvironmentVariable("APPDATA");
     if (appData.has_value() && !appData->empty())
     {
-        return ToMemoryString(std::filesystem::path(*appData) / "gameboy-advance-emulator");
+        return ToMemoryString(std::filesystem::path(*appData) / userConfigDirectoryName);
     }
     const auto userProfile = detail::ReadEnvironmentVariable("USERPROFILE");
     if (userProfile.has_value() && !userProfile->empty())
     {
         return ToMemoryString(std::filesystem::path(*userProfile) / "AppData" / "Roaming" /
-                              "gameboy-advance-emulator");
+                              userConfigDirectoryName);
     }
 #else
     const auto xdgConfigHome = detail::ReadEnvironmentVariable("XDG_CONFIG_HOME");
     if (xdgConfigHome.has_value() && !xdgConfigHome->empty())
     {
-        return ToMemoryString(std::filesystem::path(*xdgConfigHome) / "gameboy-advance-emulator");
+        return ToMemoryString(std::filesystem::path(*xdgConfigHome) / userConfigDirectoryName);
     }
     const auto home = detail::ReadEnvironmentVariable("HOME");
     if (home.has_value() && !home->empty())
     {
-        return ToMemoryString(std::filesystem::path(*home) / ".config" /
-                              "gameboy-advance-emulator");
+        return ToMemoryString(std::filesystem::path(*home) / ".config" / userConfigDirectoryName);
     }
 #endif
     throw std::runtime_error("Could not determine the user configuration directory");
+}
+
+memory::String DefaultSaveDataDirectory()
+{
+    const std::filesystem::path productDirectory(userConfigDirectoryName);
+#if defined(_WIN32)
+    const auto localAppData = detail::ReadEnvironmentVariable("LOCALAPPDATA");
+    if (localAppData.has_value() && !localAppData->empty())
+    {
+        return ToMemoryString(std::filesystem::path(*localAppData) / productDirectory / "saves");
+    }
+    const auto userProfile = detail::ReadEnvironmentVariable("USERPROFILE");
+    if (userProfile.has_value() && !userProfile->empty())
+    {
+        return ToMemoryString(std::filesystem::path(*userProfile) / "AppData" / "Local" /
+                              productDirectory / "saves");
+    }
+#elif defined(__APPLE__)
+    const auto home = detail::ReadEnvironmentVariable("HOME");
+    if (home.has_value() && !home->empty())
+    {
+        return ToMemoryString(std::filesystem::path(*home) / "Library" / "Application Support" /
+                              productDirectory / "saves");
+    }
+#else
+    const auto xdgDataHome = detail::ReadEnvironmentVariable("XDG_DATA_HOME");
+    if (xdgDataHome.has_value() && !xdgDataHome->empty())
+    {
+        return ToMemoryString(std::filesystem::path(*xdgDataHome) / "gameboy-advance-emulator" /
+                              "saves");
+    }
+    const auto home = detail::ReadEnvironmentVariable("HOME");
+    if (home.has_value() && !home->empty())
+    {
+        return ToMemoryString(std::filesystem::path(*home) / ".local" / "share" /
+                              "gameboy-advance-emulator" / "saves");
+    }
+#endif
+    return ToMemoryString(std::filesystem::temp_directory_path() / productDirectory / "saves");
 }
 
 memory::String ResolveConfigFilePath(int argc, const char* const argv[],

@@ -118,6 +118,9 @@ find_package(OpenGL REQUIRED)
 if(NOT WIN32)
   find_package(glfw3 3.4 QUIET)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(ALSA QUIET)
+endif()
 
 include(FetchContent)
 FetchContent_Declare(
@@ -175,7 +178,9 @@ set(UI_LAYER_SOURCES
 )
 set(APP_SOURCES
   src/Main.cpp
+  src/AudioOutput.cpp
   src/EmulatorApp.cpp
+  src/EmulatorCore.cpp
   src/pages/LibraryPage.cpp
   src/pages/SettingsPage.cpp
   ${UI_COMPONENT_SOURCES}
@@ -224,6 +229,12 @@ add_application_executable(${APP_TARGET} RunEmulatorApp ${APP_SOURCES})
 target_include_directories(${APP_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_include_directories(${APP_TARGET} PRIVATE ${GENERATED_INCLUDE_DIR})
 target_link_libraries(${APP_TARGET} PRIVATE ${PROJECT_LIBRARIES})
+if(WIN32)
+  target_link_libraries(${APP_TARGET} PRIVATE winmm)
+elseif(ALSA_FOUND)
+  target_link_libraries(${APP_TARGET} PRIVATE ALSA::ALSA)
+  target_compile_definitions(${APP_TARGET} PRIVATE GBA_AUDIO_ALSA=1)
+endif()
 target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_compile_definitions(${APP_TARGET} PRIVATE GBA_EMULATOR_LOCALE_DIR="${APP_LOCALE_DIR}")
 if(GBA_EMULATOR_DEVELOPMENT)
@@ -245,6 +256,24 @@ if(GBA_EMULATOR_BUILD_EXAMPLES)
   target_compile_definitions(${UI_DEMO_TARGET} PRIVATE
     GBA_UI_DEMO_LOCALE_DIR="${UI_DEMO_LOCALE_DIR}"
   )
+
+  add_executable(EmulatorRomDemo
+    examples/EmulatorRomDemo.cpp
+    src/EmulatorCore.cpp
+    src/Logger.cpp
+    src/MemoryArena.cpp
+  )
+  target_include_directories(EmulatorRomDemo PRIVATE ${PROJECT_INCLUDE_DIR})
+  target_link_libraries(EmulatorRomDemo PRIVATE ${PROJECT_OPTIONS_TARGET})
+
+  add_executable(EmulatorRomTester
+    examples/EmulatorRomTester.cpp
+    src/EmulatorCore.cpp
+    src/Logger.cpp
+    src/MemoryArena.cpp
+  )
+  target_include_directories(EmulatorRomTester PRIVATE ${PROJECT_INCLUDE_DIR})
+  target_link_libraries(EmulatorRomTester PRIVATE ${PROJECT_OPTIONS_TARGET})
 endif()
 
 if(LINUX_APP_ICON_PNG_PATH)

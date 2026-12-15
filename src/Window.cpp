@@ -97,6 +97,7 @@ std::optional<ApplicationIcon> LoadApplicationIcon()
 struct Window::Impl
 {
     KeyCallback keyCallback;
+    TextCallback textCallback;
     ScrollCallback scrollCallback;
     bool shouldClose{false};
     bool leftMousePressed{false};
@@ -107,6 +108,7 @@ struct Window::Impl
     HDC deviceContext{nullptr};
     HGLRC glContext{nullptr};
     PROC swapIntervalProcedure{nullptr};
+    wchar_t pendingHighSurrogate{L'\0'};
 
     static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
                                             LPARAM lParam);
@@ -159,6 +161,16 @@ struct Window::Impl
             return KeyCode::Left;
         case GLFW_KEY_ENTER:
             return KeyCode::Enter;
+        case GLFW_KEY_A:
+            return KeyCode::A;
+        case GLFW_KEY_X:
+            return KeyCode::X;
+        case GLFW_KEY_Z:
+            return KeyCode::Z;
+        case GLFW_KEY_BACKSPACE:
+            return KeyCode::Backspace;
+        case GLFW_KEY_R:
+            return KeyCode::R;
         default:
             return KeyCode::Other;
         }
@@ -173,6 +185,15 @@ struct Window::Impl
                                           : action == GLFW_REPEAT ? KeyAction::Repeat
                                                                   : KeyAction::Release;
             self->keyCallback(TranslateKey(key), translatedAction);
+        }
+    }
+
+    static void CharacterEvent(GLFWwindow* window, unsigned int codepoint)
+    {
+        auto* self = static_cast<Impl*>(glfwGetWindowUserPointer(window));
+        if (self != nullptr && self->textCallback)
+        {
+            self->textCallback(static_cast<char32_t>(codepoint));
         }
     }
 
@@ -292,6 +313,32 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
 
     switch (message)
     {
+    case WM_CHAR:
+        if (self->textCallback)
+        {
+            const auto character = static_cast<wchar_t>(wParam);
+            if (character >= 0xD800 && character <= 0xDBFF)
+            {
+                self->pendingHighSurrogate = character;
+                return 0;
+            }
+            if (character >= 0xDC00 && character <= 0xDFFF)
+            {
+                if (self->pendingHighSurrogate != L'\0')
+                {
+                    const auto codepoint =
+                        0x10000U +
+                        ((static_cast<char32_t>(self->pendingHighSurrogate) - 0xD800U) << 10U) +
+                        (static_cast<char32_t>(character) - 0xDC00U);
+                    self->pendingHighSurrogate = L'\0';
+                    self->textCallback(codepoint);
+                }
+                return 0;
+            }
+            self->pendingHighSurrogate = L'\0';
+            self->textCallback(static_cast<char32_t>(character));
+        }
+        return 0;
     case WM_NCCALCSIZE:
         if (self->themedTitleBar && wParam != FALSE)
         {
@@ -359,7 +406,8 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
         {
             RECT client{};
             if (GetClientRect(handle, &client) != 0 &&
-                position.x < client.right - Window::titleBarButtonCount * Window::titleBarButtonWidth)
+                position.x <
+                    client.right - Window::titleBarButtonCount * Window::titleBarButtonWidth)
             {
                 return HTCAPTION;
             }
@@ -433,6 +481,21 @@ LRESULT CALLBACK Window::Impl::WindowProcedure(HWND handle, UINT message, WPARAM
             break;
         case VK_RETURN:
             key = KeyCode::Enter;
+            break;
+        case 'A':
+            key = KeyCode::A;
+            break;
+        case 'X':
+            key = KeyCode::X;
+            break;
+        case 'Z':
+            key = KeyCode::Z;
+            break;
+        case VK_BACK:
+            key = KeyCode::Backspace;
+            break;
+        case 'R':
+            key = KeyCode::R;
             break;
         default:
             break;
@@ -552,8 +615,7 @@ Window::Window(int width, int height, std::string_view title, WindowDecoration d
         impl_->swapIntervalProcedure = wglGetProcAddress("wglSwapIntervalEXT");
         if (IsValidWglProcedure(impl_->swapIntervalProcedure))
         {
-            const auto swapInterval =
-                reinterpret_cast<SwapInterval>(impl_->swapIntervalProcedure);
+            const auto swapInterval = reinterpret_cast<SwapInterval>(impl_->swapIntervalProcedure);
             swapInterval(1);
         }
         if (gladLoadGL(LoadOpenGLFunction) == 0)
@@ -618,6 +680,7 @@ Window::Window(int width, int height, std::string_view title, WindowDecoration d
 #endif
     glfwSetWindowUserPointer(impl_->handle, impl_.get());
     glfwSetKeyCallback(impl_->handle, Impl::KeyEvent);
+    glfwSetCharCallback(impl_->handle, Impl::CharacterEvent);
     glfwSetScrollCallback(impl_->handle, Impl::ScrollEvent);
     glfwMakeContextCurrent(impl_->handle);
     glfwSwapInterval(1);
@@ -671,6 +734,11 @@ Window::~Window()
 void Window::SetKeyCallback(KeyCallback callback)
 {
     impl_->keyCallback = std::move(callback);
+}
+
+void Window::SetTextCallback(TextCallback callback)
+{
+    impl_->textCallback = std::move(callback);
 }
 
 void Window::SetScrollCallback(ScrollCallback callback)

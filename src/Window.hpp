@@ -2,6 +2,7 @@
 
 #include "MemoryArena.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <string_view>
 
@@ -17,6 +18,11 @@ enum class KeyCode
     Up,
     Left,
     Enter,
+    A,
+    X,
+    Z,
+    Backspace,
+    R,
     Other
 };
 enum class KeyAction
@@ -54,6 +60,7 @@ class Window
     static constexpr int minimumHeight = 320;
 
     using KeyCallback = std::function<void(KeyCode, KeyAction)>;
+    using TextCallback = std::function<void(char32_t)>;
     using ScrollCallback = std::function<void(double)>;
 
     Window() = delete;
@@ -64,6 +71,7 @@ class Window
     Window& operator=(const Window&) = delete;
 
     void SetKeyCallback(KeyCallback callback);
+    void SetTextCallback(TextCallback callback);
     void SetScrollCallback(ScrollCallback callback);
     void SetTitle(std::string_view title);
     void SetVerticalSync(bool enabled);

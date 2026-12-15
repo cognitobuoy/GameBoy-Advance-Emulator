@@ -1,6 +1,6 @@
 # Game Boy Advance Emulator
 
-This project is a desktop OpenGL application shell for a Game Boy Advance library. It currently displays a built-in list of titles and lets the player select one; loading and running ROM files is not implemented yet. Startup is in `src/Main.cpp`; `src/EmulatorApp.*` owns the desktop loop, input, and page routing; individual screens live in `src/pages/`; reusable widgets are split into individual modules in `src/Components/`; the layout and 2D renderer live in `src/UI/`; platform-specific window and OpenGL context handling is in `src/Window.*`; application configuration is in `src/Config.*`, and translated strings are in `locales/` and `src/Localization.*`.
+This project is a desktop OpenGL Game Boy Advance library and an early native emulator core. It scans a configurable folder for `.gba` and `.agb` ROMs, reads their internal titles, and runs ROM code using the in-project ARM/Thumb interpreter and GBA memory/video implementation. Startup is in `src/Main.cpp`; `src/EmulatorApp.*` owns the desktop loop, input, and page routing; `src/EmulatorCore.*` implements ROM loading, CPU execution, memory mapping, input, and initial video modes; individual screens live in `src/pages/`; reusable widgets are split into individual modules in `src/Components/`; the layout and 2D renderer live in `src/UI/`; platform-specific window and OpenGL context handling is in `src/Window.*`; application configuration is in `src/Config.*`, and translated strings are in `locales/` and `src/Localization.*`.
 
 ## Build and run
 
@@ -65,7 +65,7 @@ Only numeric CMake versions (`major.minor`, optionally followed by patch and twe
 
 ## Testing
 
-The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. The current unit tests cover UI configuration parsing, path resolution, and bundled themes; they do not create an OpenGL context. Run the suite with:
+The sanitizer preset enables AddressSanitizer and UndefinedBehaviorSanitizer and builds the Catch2 tests. Tests cover configuration parsing, path resolution, bundled themes, synthetic ROM execution for implemented ARM/Thumb CPU operations, processor-mode register banks, IRQ exceptions, memory wait-state timing, memory, immediate and timed DMA, BIOS calls, keypad input, scanline effects, text backgrounds, bitmap modes, and basic objects. The suite also runs three bundled ROM-backed startup and graphics checks. They do not create an OpenGL context. Run the suite with:
 
 ```sh
 cmake --preset dev-clang-sanitizers
@@ -73,17 +73,36 @@ cmake --build --preset dev-clang-sanitizers
 ctest --preset dev-clang-sanitizers
 ```
 
+With examples enabled, `EmulatorRomDemo` runs a ROM for a chosen number of frames and writes the final image as PPM. It also supports stepping until a requested PC for startup debugging:
+
+```sh
+build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba 120 frame.ppm
+build/dev-clang-sanitizers/bin/EmulatorRomDemo path/to/game.gba --trace 0800019a 100000
+```
+
+`EmulatorRomTester` boots every `.gba` and `.agb` in a directory, records an initial frame, presses each GBA button, and compares each result against a neutral run at the same frame. It writes `summary.csv`, `buttons.csv`, and per-ROM PPM captures; generated saves go into the output directory instead of the ROM folder:
+
+```powershell
+.\build\dev-clang\bin\EmulatorRomTester.exe "C:\Users\you\Downloads\roms" ".\build\rom-tester-results"
+```
+
+The optional arguments set startup frames and frames held per button (defaults: 60 and 5).
+
 The test executable target is `ProjectTests`, with output name `project-tests` (`project-tests.exe` on Windows). The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets enable tests and register them with CTest; run the matching `ctest --preset` command after building. Use `UIDemo` for interactive verification of the shared UI layout and component APIs.
 
 ## Continuous integration
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` builds and tests on Ubuntu and Windows, then runs clang-tidy's static analyzer checks on project C++ sources.
 
-Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and sample cover art from `assets/games/`; CMake configures the app with the asset directory so it can be launched from another working directory while the configured source-tree assets remain available.
+Choose a configuration file at launch with `--config path/to/config.conf`. The game library loads its badge from `assets/gba_badge.ppm` and scans `rom_directory` from that config. It defaults to `roms` in the current working directory; add legally obtained `.gba` or `.agb` files there and press **R** to refresh the library. The app reads the title from the ROM header and falls back to the filename if the header title is empty. Select a card or press **Enter** to launch. During gameplay, use arrows for the D-pad, **Z/X** for A/B, **A/S** for L/R, **Enter** for Start, **Backspace** for Select, and **Escape** to return to the library.
+
+The in-progress native core implements ARM/Thumb instruction subsets with every ARM7TDMI processor mode and register bank, common GBA memory regions, keypad input, bitmap display modes 3–5, mode 0 text backgrounds, mode 1/2 affine backgrounds, objects, selected BIOS services, immediate, HBlank, VBlank, and Direct Sound DMA, the sound unit, and cartridge SRAM/Flash/EEPROM saves. The sound unit follows GBATEK: the two square channels (with sweep on channel 1), the banked wave channel, and the noise LFSR run with their length counters and envelopes from a 512 Hz frame sequencer; each Direct Sound FIFO plays one byte per overflow of its selected timer and requests sound DMA when half empty; and the mix uses `SOUNDCNT_L`/`SOUNDCNT_H` volumes and `SOUNDBIAS`, producing 44.1 kHz stereo in step with emulated time. Execution is cycle-counted: each instruction costs its opcode fetch, data accesses, and internal cycles using the GBA memory wait states (including the cartridge `WAITCNT` setting), and DMA stalls the CPU. A frame ends when the display enters VBlank. Each scanline is drawn at its HBlank, so register, palette, and OAM changes made by HBlank interrupts or DMA affect later lines. Hardware interrupts are taken as real IRQ exceptions: no BIOS file is needed, because a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`. Halt and IntrWait stop the CPU until an interrupt, and IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware. BIOS calls themselves are emulated in C++ with estimated cycle costs. Windows plays audio through waveOut; Linux uses ALSA when its development package is available. Remaining gaps include the cartridge prefetch buffer (modeled as one cycle per sequential halfword), some BIOS calls such as HuffUnComp and BgAffineSet, windows, mosaic, color effects other than semi-transparent objects, affine bitmap modes, and sound edge cases such as the 64-digit wave mode's CPU bank access, so many commercial ROMs will not run correctly. The CPU and graphics work follows the [GBA-only GBATEK reference](https://rust-console.github.io/gbatek-gbaonly/).
+
+Cartridge saves use the ROM basename with a `.sav` extension inside `save_data_directory`. The default is `%LOCALAPPDATA%/GameBoy Advance Emulator/saves` on Windows, `$HOME/Library/Application Support/GameBoy Advance Emulator/saves` on macOS, and `$XDG_DATA_HOME/gameboy-advance-emulator/saves` or `$HOME/.local/share/gameboy-advance-emulator/saves` on Linux. The Settings page lets you edit the ROM and save directories by clicking the path, typing, and pressing Enter. Theme, language, vertical sync, and every configurable layout value are also available there. The emulator recognizes ROM save markers for SRAM, 64/128 KiB Flash, and EEPROM; existing save files load at launch. Changed data is written once the game has stopped changing it for half a second (or after at most five seconds of continuous changes) and when the emulator closes or returns to the library. Each write goes to a temporary file that then replaces the save, so an interrupted write cannot leave a truncated save. SRAM and Flash sit on an 8-bit bus, so 16- and 32-bit reads repeat the addressed byte, and cartridges larger than 16 MiB expose EEPROM only at `0x0DFFFF00` and above.
 
 ## Theme screenshots
 
-These client-area screenshots were captured from the running app at a shared size. The sample game cards use original bundled pixel art.
+These client-area screenshots were captured from the running app at a shared size. The library view shows detected ROMs with the application badge as a fallback cover.
 
 ### Light
 
@@ -135,14 +154,14 @@ For the Windows MSVC preset, use its Debug output directory and Windows-style pa
 .\build\windows-msvc\bin\Debug\UIDemo.exe --config=.\config\catppuccin-mocha.conf
 ```
 
-On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/gameboy-advance-emulator/` (or `$HOME/.config/gameboy-advance-emulator/`) on non-Windows systems, or `%APPDATA%\gameboy-advance-emulator\` on Windows. The Settings page saves theme, locale, and vertical sync selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Light, Catppuccin Mocha, Matrix, or Nightly palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
+On first start, the app creates a general `config.conf` with default settings in `$XDG_CONFIG_HOME/GameBoy Advance Emulator/` (or `$HOME/.config/GameBoy Advance Emulator/`) on non-Windows systems, or `%APPDATA%\GameBoy Advance Emulator\` on Windows. The Settings page saves theme, locale, and vertical sync selections to this file so they are restored on the next launch. `--config path` selects a different file and `--locale` temporarily overrides the saved locale. Missing or invalid explicit config files produce a startup error. `color_theme` selects a built-in Light, Catppuccin Mocha, Matrix, or Nightly palette; surface and text colors are derived from that selection instead of configured individually. Component scale, spacing, and padding remain adjustable. To install a bundled theme for your user:
 
 ```sh
-mkdir -p "$HOME/.config/gameboy-advance-emulator"
-cp config/matrix.conf "$HOME/.config/gameboy-advance-emulator/config.conf"
+mkdir -p "$HOME/.config/GameBoy Advance Emulator"
+cp config/matrix.conf "$HOME/.config/GameBoy Advance Emulator/config.conf"
 ```
 
-The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `vsync` accepts `on` or `off` and controls synchronization with the display refresh. `color_theme` accepts `light`, `catppuccin_mocha`, or `matrix`, and `nightly`; legacy `material` values load as `light`. Per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed values are errors. Omitted keys keep their built-in values.
+The format is plain text, one `key = value` per line. Blank lines and lines beginning with `#` or `;` are comments. `locale` stores the selected language. `vsync` accepts `on` or `off` and controls synchronization with the display refresh. `color_theme` accepts `light`, `catppuccin_mocha`, `matrix`, or `nightly`; legacy `material` values load as `light`. Per-surface color keys such as `canvas` and `panel` are not supported. Numeric values must be finite and nonnegative. Unknown keys, unsupported themes, and malformed values are errors. Omitted keys keep their built-in values.
 
 | Setting | Purpose |
 | --- | --- |
@@ -194,4 +213,4 @@ Open Settings from the library screen or press `S`/`F1`. Choose Light, Catppucci
 
 The app uses `GBA_LOG_DEBUG`, `GBA_LOG_INFO`, `GBA_LOG_WARNING`, and `GBA_LOG_ERROR` from `src/Logger.hpp`. Messages are formatted into a fixed-size buffer and serialized across threads before writing, without stream-based output.
 
-The VS Code workspace settings select the `dev-clang-sanitizers` CMake preset and point the C/C++ extension at `build/dev-clang-sanitizers/compile_commands.json`. Root `.clangd` configures the same database and enables clangd's background index. Install the CMake Tools extension and either the Microsoft C/C++ extension or clangd extension. The `windows-msvc` Visual Studio generator does not produce `compile_commands.json`; use a Clang Ninja preset for clangd indexing while building with MSVC separately if needed. On non-Windows systems, `tools/clangd` launches the installed clangd against the selected database.
+The VS Code workspace settings select the `dev-clang-sanitizers` CMake preset and point the C/C++ extension at `build/dev-clang-sanitizers/compile_commands.json`. Root `.clangd` configures the same database and enables clangd's background index. Install the CMake Tools extension and either the Microsoft C/C++ extension or clangd extension. The `windows-msvc` Visual Studio generator does not produce `compile_commands.json`; use a Clang Ninja preset for clangd indexing while building with MSVC separately if needed.

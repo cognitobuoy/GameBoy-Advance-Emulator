@@ -43,6 +43,8 @@ class Renderer2D
     void DrawText(float x, float y, float scale, std::string_view text, Color color);
     void DrawBitmapIcon(BitmapIcon icon, float x, float y, float size, Color color);
     [[nodiscard]] GLuint LoadImage(std::string_view path);
+    [[nodiscard]] GLuint CreateImage(int width, int height, const void* pixels);
+    void UpdateImage(GLuint image, int width, int height, const void* pixels);
     void DrawImage(GLuint image, float x, float y, float width, float height);
     void Flush();
     void EndFrame();
@@ -75,9 +77,9 @@ class Renderer2D
         RoundedQuad,
         Line
     };
-    [[nodiscard]] Vertex MakeVertex(float x, float y, Color color, float u, float v, float textureSlot,
-                      float localX, float localY, float shapeWidth, float shapeHeight, float radius,
-                      ShapeType shapeType) const;
+    [[nodiscard]] Vertex MakeVertex(float x, float y, Color color, float u, float v,
+                                    float textureSlot, float localX, float localY, float shapeWidth,
+                                    float shapeHeight, float radius, ShapeType shapeType) const;
     void AppendQuad(float x, float y, float width, float height, Color color);
     void AppendRoundedQuad(float x, float y, float width, float height, float radius, Color color);
     void AppendTriangle(float ax, float ay, float bx, float by, float cx, float cy, Color color);

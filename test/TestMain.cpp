@@ -38,7 +38,8 @@ TEST_CASE("Nightly theme config loads the dark blue palette")
 TEST_CASE("General config selects a palette, locale, and component tokens")
 {
     std::istringstream config("locale=es\ncolor_theme = matrix\ncomponent_scale = 1.25\n"
-                              "component_spacing=12\ncomponent_padding=18\nbutton_height=42\n");
+                              "component_spacing=12\ncomponent_padding=18\nbutton_height=42\n"
+                              "save_data_directory = /tmp/gba-saves\n");
     const auto settings = gba::ParseConfig(config);
     REQUIRE(settings.locale == "es");
     REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Matrix);
@@ -47,6 +48,7 @@ TEST_CASE("General config selects a palette, locale, and component tokens")
     REQUIRE(settings.uiTheme.controlHeight == Catch::Approx(42.0F));
     REQUIRE(settings.uiTheme.componentSpacing == Catch::Approx(12.0F));
     REQUIRE(settings.uiTheme.componentPadding == Catch::Approx(18.0F));
+    REQUIRE(settings.saveDataDirectory == "/tmp/gba-saves");
 }
 
 TEST_CASE("Config path rejects the old UI config option as unknown")
@@ -86,6 +88,19 @@ TEST_CASE("First run writes a default config")
     std::filesystem::remove_all(home);
 }
 
+TEST_CASE("User configuration directory uses the product display name")
+{
+    REQUIRE(std::filesystem::path(gba::UserConfigDirectory()).filename() ==
+            "GameBoy Advance Emulator");
+}
+
+TEST_CASE("Default save data directory uses the platform data folder")
+{
+    const auto saveDirectory = std::filesystem::path(gba::DefaultSaveDataDirectory());
+    REQUIRE(saveDirectory.is_absolute());
+    REQUIRE(saveDirectory.filename() == "saves");
+}
+
 TEST_CASE("Config settings persist and reload")
 {
     const auto path = std::filesystem::temp_directory_path() /
@@ -93,11 +108,15 @@ TEST_CASE("Config settings persist and reload")
     std::filesystem::remove_all(path.parent_path());
     gba::AppConfig settings;
     settings.locale = "es";
+    settings.romDirectory = "/tmp/gba-roms";
+    settings.saveDataDirectory = "/tmp/gba-saves";
     gba::SetColorTheme(settings.uiTheme, gba::UIColorTheme::CatppuccinMocha);
     settings.uiTheme.componentSpacing = 13.5F;
     gba::SaveConfig(path.string(), settings);
     const auto loaded = gba::LoadConfig(path.string());
     REQUIRE(loaded.locale == "es");
+    REQUIRE(loaded.romDirectory == "/tmp/gba-roms");
+    REQUIRE(loaded.saveDataDirectory == "/tmp/gba-saves");
     REQUIRE(loaded.uiTheme.colorTheme == gba::UIColorTheme::CatppuccinMocha);
     REQUIRE(loaded.uiTheme.componentSpacing == Catch::Approx(13.5F));
     REQUIRE(loaded.uiTheme.canvas.r == Catch::Approx(30.0F / 255.0F));
@@ -120,7 +139,8 @@ TEST_CASE("Config rejects per-surface color overrides")
 
 TEST_CASE("Bundled Matrix theme config loads its palette and component sizing")
 {
-    const auto settings = gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/matrix.conf");
+    const auto settings =
+        gba::LoadConfig(gba::memory::String(GBA_SOURCE_DIR) + "/config/matrix.conf");
     REQUIRE(settings.locale == "en");
     REQUIRE(settings.uiTheme.colorTheme == gba::UIColorTheme::Matrix);
     REQUIRE(settings.uiTheme.canvas.g == Catch::Approx(8.0F / 255.0F));

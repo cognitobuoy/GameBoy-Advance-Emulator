@@ -292,7 +292,7 @@ bool EmulatorApp::StartSelectedGame()
                               static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
     }
     page_ = Page::Playing;
-    lastEmulatorFrame_ = {};
+    nextEmulatorFrame_ = {};
     return true;
 }
 
@@ -411,15 +411,28 @@ void EmulatorApp::DrawFrame()
     }
     else if (page_ == Page::Playing)
     {
+        // Run every frame that has come due since the last draw, so a 60 Hz display does not
+        // skip emulated frames (and their audio). After a long stall, such as a window drag,
+        // resynchronise instead of fast-forwarding.
+        constexpr int maximumFramesPerDraw = 4;
         const auto now = std::chrono::steady_clock::now();
-        if (lastEmulatorFrame_.time_since_epoch().count() == 0 ||
-            now - lastEmulatorFrame_ >= EmulatorCore::frameDuration)
+        if (nextEmulatorFrame_.time_since_epoch().count() == 0 ||
+            now - nextEmulatorFrame_ > maximumFramesPerDraw * EmulatorCore::frameDuration)
+        {
+            nextEmulatorFrame_ = now;
+        }
+        int framesRun = 0;
+        while (now >= nextEmulatorFrame_ && framesRun < maximumFramesPerDraw)
         {
             emulator_.RunFrame();
             audioOutput_.Submit(emulator_.AudioSamples());
+            nextEmulatorFrame_ += EmulatorCore::frameDuration;
+            ++framesRun;
+        }
+        if (framesRun > 0)
+        {
             renderer_.UpdateImage(gameFrameTexture_, static_cast<int>(emulator_.Width()),
                                   static_cast<int>(emulator_.Height()), emulator_.Pixels().data());
-            lastEmulatorFrame_ = now;
         }
         ui_.Text(localization_.Text("screen.playing_footer"), theme.libraryFooterWidth * scale,
                  theme.textScale * scale, theme.mutedText);

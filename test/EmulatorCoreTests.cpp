@@ -266,6 +266,75 @@ void BeginThumbWorkRamProgram(ArmRomBuilder& builder)
     builder.LoadLiteral(7, 0x08000041U);
     builder.Emit(0xE12FFF17U);
 }
+
+// Memory helpers for I/O fixtures: r11 holds the address and r12 the value, leaving r0-r4 free for
+// results that the tests read back through Diagnostics().generalRegisters.
+void EmitStore8(ArmRomBuilder& builder, std::uint32_t address, std::uint32_t value)
+{
+    builder.LoadLiteral(11U, address);
+    builder.LoadLiteral(12U, value);
+    builder.Emit(ArmRomBuilder::StrByte(12U, 11U));
+}
+
+void EmitStore16(ArmRomBuilder& builder, std::uint32_t address, std::uint32_t value)
+{
+    builder.LoadLiteral(11U, address);
+    builder.LoadLiteral(12U, value);
+    builder.Emit(ArmRomBuilder::Strh(12U, 11U));
+}
+
+void EmitStore32(ArmRomBuilder& builder, std::uint32_t address, std::uint32_t value)
+{
+    builder.LoadLiteral(11U, address);
+    builder.LoadLiteral(12U, value);
+    builder.Emit(ArmRomBuilder::StrWord(12U, 11U));
+}
+
+void EmitLoad8(ArmRomBuilder& builder, std::uint32_t destination, std::uint32_t address)
+{
+    builder.LoadLiteral(11U, address);
+    builder.Emit(ArmRomBuilder::LdrByte(destination, 11U));
+}
+
+void EmitLoad16(ArmRomBuilder& builder, std::uint32_t destination, std::uint32_t address)
+{
+    builder.LoadLiteral(11U, address);
+    builder.Emit(ArmRomBuilder::Ldrh(destination, 11U));
+}
+
+void EmitLoad32(ArmRomBuilder& builder, std::uint32_t destination, std::uint32_t address)
+{
+    builder.LoadLiteral(11U, address);
+    builder.Emit(ArmRomBuilder::LdrWord(destination, 11U));
+}
+
+// Repeatedly reloads a halfword into the destination register, so the register holds its value
+// as of the end of the last frame.
+void EmitPollLoad16(ArmRomBuilder& builder, std::uint32_t destination, std::uint32_t address)
+{
+    builder.LoadLiteral(11U, address);
+    builder.Emit(ArmRomBuilder::Ldrh(destination, 11U));
+    builder.Emit(0xEAFFFFFDU); // Branch back to the load.
+}
+
+constexpr std::uint32_t soundControlLowAddress = 0x04000080U;
+constexpr std::uint32_t soundControlHighAddress = 0x04000082U;
+constexpr std::uint32_t soundControlMasterAddress = 0x04000084U;
+constexpr std::uint32_t soundBiasAddress = 0x04000088U;
+constexpr std::uint32_t timer0Address = 0x04000100U;
+
+void EmitSoundOn(ArmRomBuilder& builder)
+{
+    EmitStore16(builder, soundControlMasterAddress, 0x0080U);
+}
+
+[[nodiscard]] bool HasPositiveAndNegativeSamples(const gba::memory::Vector<std::int16_t>& samples)
+{
+    return std::any_of(samples.begin(), samples.end(),
+                       [](std::int16_t sample) { return sample > 0; }) &&
+           std::any_of(samples.begin(), samples.end(),
+                       [](std::int16_t sample) { return sample < 0; });
+}
 } // namespace
 
 TEST_CASE("ARM cartridge entry branch, data processing, flags, and framebuffer output")
@@ -1816,8 +1885,11 @@ TEST_CASE("Square wave channel produces routed stereo audio samples")
     gba::EmulatorCore emulator;
     REQUIRE(emulator.Load(rom.Path().string()));
     emulator.RunFrame();
+    emulator.RunFrame();
+    // A full 280896-cycle frame produces about 738.3 stereo samples at 44.1 kHz.
     const auto& samples = emulator.AudioSamples();
     REQUIRE(samples.size() >= 1476U);
+    REQUIRE(samples.size() <= 1478U);
     REQUIRE(std::any_of(samples.begin(), samples.end(),
                         [](std::int16_t sample) { return sample > 0; }));
     REQUIRE(std::any_of(samples.begin(), samples.end(),
@@ -1834,11 +1906,12 @@ TEST_CASE("Direct Sound FIFO bytes are mixed into the stereo output")
     builder.LoadLiteral(1U, 0x0080U);
     builder.Emit(ArmRomBuilder::Strh(1U, 0U));
     builder.LoadLiteral(0U, directSoundControl);
-    builder.LoadLiteral(1U, 0x0300U); // Route FIFO A to both speakers.
+    builder.LoadLiteral(1U, 0x0300U); // Route FIFO A to both speakers, clocked by timer 0.
     builder.Emit(ArmRomBuilder::Strh(1U, 0U));
     builder.LoadLiteral(0U, soundFifoA);
     builder.LoadLiteral(1U, 0x007F80FFU);
     builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    EmitStore32(builder, timer0Address, 0x0080F800U); // Timer 0 overflows at 8192 Hz.
     builder.EmitSelfBranch();
 
     const TemporaryRom rom(builder, "gba-emulator-direct-sound-audio.gba");
@@ -1863,7 +1936,7 @@ TEST_CASE("Direct Sound holds each FIFO sample between timer overflows")
     builder.LoadLiteral(1U, 0x0080U);
     builder.Emit(ArmRomBuilder::Strh(1U, 0U));
     builder.LoadLiteral(0U, directSoundControl);
-    builder.LoadLiteral(1U, 0x0700U); // Route FIFO A and select timer 0.
+    builder.LoadLiteral(1U, 0x0300U); // Route FIFO A at 50% volume and select timer 0.
     builder.Emit(ArmRomBuilder::Strh(1U, 0U));
     builder.LoadLiteral(0U, timer0Reload);
     builder.LoadLiteral(1U, 0x0080F800U); // Timer 0 at 8192 Hz.
@@ -1880,10 +1953,11 @@ TEST_CASE("Direct Sound holds each FIFO sample between timer overflows")
     emulator.RunFrame();
     const auto& samples = emulator.AudioSamples();
     const auto firstPositive =
-        std::find(samples.begin(), samples.end(), static_cast<std::int16_t>(4064));
+        std::find(samples.begin(), samples.end(), static_cast<std::int16_t>(16256));
+    // 127 at 50% volume is 254 output steps; each step is 64 in 16-bit PCM.
     REQUIRE(firstPositive != samples.end());
     REQUIRE(std::distance(firstPositive, samples.end()) > 2);
-    REQUIRE(*(firstPositive + 2) == 4064);
+    REQUIRE(*(firstPositive + 2) == 16256);
 }
 
 TEST_CASE("Repeating timed DMA feeds Direct Sound FIFO output")
@@ -1915,6 +1989,7 @@ TEST_CASE("Repeating timed DMA feeds Direct Sound FIFO output")
     builder.LoadLiteral(0U, dma1CountControl);
     builder.LoadLiteral(1U, (static_cast<std::uint32_t>(dmaControl) << 16U) | 4U);
     builder.Emit(ArmRomBuilder::StrWord(1U, 0U));
+    EmitStore32(builder, timer0Address, 0x0080F800U);
     builder.EmitSelfBranch();
 
     const TemporaryRom rom(builder, "gba-emulator-direct-sound-dma.gba");
@@ -2106,4 +2181,407 @@ TEST_CASE("Thumb ROR rotates by the register amount and sets carry from bit 31")
     const auto diagnostics = emulator.Diagnostics();
     REQUIRE(diagnostics.generalRegisters[0] == 0x80000040U);
     REQUIRE((diagnostics.cpsr & (1U << 29U)) != 0U);
+}
+
+TEST_CASE("Sound registers expose only their readable bits and SOUNDBIAS starts at 0x200")
+{
+    ArmRomBuilder builder;
+    EmitLoad16(builder, 1U, soundBiasAddress);
+    EmitSoundOn(builder);
+    EmitStore16(builder, 0x04000060U, 0xFFFFU);
+    EmitLoad16(builder, 2U, 0x04000060U);
+    EmitStore16(builder, 0x04000064U, 0x47FFU); // Frequency and length flag, without restart.
+    EmitLoad16(builder, 3U, 0x04000064U);
+    EmitLoad16(builder, 4U, soundControlMasterAddress);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-sound-read-masks.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0x0200U);
+    REQUIRE(registers[2] == 0x007FU);
+    REQUIRE(registers[3] == 0x4000U);
+    REQUIRE(registers[4] == 0x0080U);
+}
+
+TEST_CASE("Turning the sound circuit off clears PSG registers and ignores their writes")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    EmitStore16(builder, 0x04000062U, 0xF080U);
+    EmitLoad16(builder, 1U, 0x04000062U);
+    EmitStore16(builder, soundControlMasterAddress, 0x0000U);
+    EmitLoad16(builder, 2U, 0x04000062U);
+    EmitStore16(builder, 0x04000062U, 0xF080U);
+    EmitLoad16(builder, 3U, 0x04000062U);
+    EmitLoad16(builder, 4U, soundControlMasterAddress);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-sound-master-off.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0xF080U);
+    REQUIRE(registers[2] == 0U);
+    REQUIRE(registers[3] == 0U);
+    REQUIRE(registers[4] == 0U);
+    REQUIRE(std::all_of(emulator.AudioSamples().begin(), emulator.AudioSamples().end(),
+                        [](std::int16_t sample) { return sample == 0; }));
+}
+
+TEST_CASE("Square channel envelope fades the channel to silence")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    EmitStore16(builder, soundControlLowAddress, 0x1177U);
+    EmitStore16(builder, 0x04000062U, 0xF180U); // Volume 15, decrease one step every 1/64 s.
+    EmitStore16(builder, 0x04000064U, 0x8700U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-square-envelope.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE(HasPositiveAndNegativeSamples(emulator.AudioSamples()));
+    // Fifteen envelope steps take about 0.23 seconds, or 14 frames.
+    for (int frame = 0; frame < 20; ++frame)
+    {
+        emulator.RunFrame();
+    }
+    const auto& samples = emulator.AudioSamples();
+    REQUIRE_FALSE(samples.empty());
+    REQUIRE(std::all_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample == 0; }));
+}
+
+TEST_CASE("Sound length counter stops a channel and clears its SOUNDCNT_X status bit")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    EmitStore16(builder, 0x04000068U, 0xF0BFU); // Length 63 plays for 1/256 second.
+    EmitStore16(builder, 0x0400006CU, 0xC700U); // Restart with the length flag set.
+    EmitLoad16(builder, 1U, soundControlMasterAddress);
+    EmitPollLoad16(builder, 2U, soundControlMasterAddress);
+
+    const TemporaryRom rom(builder, "gba-emulator-sound-length.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0x0082U);
+    REQUIRE(registers[2] == 0x0080U);
+}
+
+TEST_CASE("Channel 1 sweep disables the channel when the frequency overflows")
+{
+    const auto runSweep = [](std::uint32_t sweep, std::uint32_t frequency, std::string_view name)
+    {
+        ArmRomBuilder builder;
+        EmitSoundOn(builder);
+        EmitStore16(builder, 0x04000060U, sweep);
+        EmitStore16(builder, 0x04000062U, 0xF080U);
+        EmitStore16(builder, 0x04000064U, 0x8000U | frequency);
+        EmitLoad16(builder, 1U, soundControlMasterAddress);
+        EmitPollLoad16(builder, 2U, soundControlMasterAddress);
+        const TemporaryRom rom(builder, name);
+        gba::EmulatorCore emulator;
+        REQUIRE(emulator.Load(rom.Path().string()));
+        emulator.RunFrame();
+        emulator.RunFrame();
+        const auto registers = emulator.Diagnostics().generalRegisters;
+        return std::array<std::uint32_t, 2U>{registers[1], registers[2]};
+    };
+
+    // Increasing by half each 7.8 ms: 1024 becomes 1536, whose next step overflows 2047.
+    const auto increasing = runSweep(0x0011U, 0x400U, "gba-emulator-sweep-increase.gba");
+    REQUIRE(increasing[0] == 0x0081U);
+    REQUIRE(increasing[1] == 0x0080U);
+    // Decreasing sweeps never overflow, so the channel keeps playing.
+    const auto decreasing = runSweep(0x0019U, 0x400U, "gba-emulator-sweep-decrease.gba");
+    REQUIRE(decreasing[1] == 0x0081U);
+    // The overflow check also runs when the channel is restarted.
+    const auto immediate = runSweep(0x0011U, 0x7FFU, "gba-emulator-sweep-restart.gba");
+    REQUIRE(immediate[0] == 0x0080U);
+}
+
+TEST_CASE("Wave RAM CPU access uses the bank that is not playing")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    // With bank 0 selected for playback, the CPU writes bank 1.
+    EmitStore32(builder, 0x04000090U, 0x12345678U);
+    EmitStore16(builder, 0x04000070U, 0x0040U);
+    EmitLoad32(builder, 1U, 0x04000090U);
+    EmitStore16(builder, 0x04000070U, 0x0000U);
+    EmitLoad32(builder, 2U, 0x04000090U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-wave-ram-banks.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0U);
+    REQUIRE(registers[2] == 0x12345678U);
+}
+
+TEST_CASE("Wave channel plays the selected wave RAM bank")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    EmitStore16(builder, soundControlLowAddress, 0x4477U);
+    for (std::uint32_t offset = 0U; offset < 16U; offset += 4U)
+    {
+        EmitStore32(builder, 0x04000090U + offset, 0x00FF00FFU);
+    }
+    EmitStore16(builder, 0x04000070U, 0x00C0U); // Enable the DAC and play bank 1.
+    EmitStore16(builder, 0x04000072U, 0x2000U); // 100% volume.
+    EmitStore16(builder, 0x04000074U, 0x8400U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-wave-channel.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    emulator.RunFrame();
+    REQUIRE(HasPositiveAndNegativeSamples(emulator.AudioSamples()));
+}
+
+TEST_CASE("Noise channel LFSR produces both output levels")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    EmitStore16(builder, soundControlLowAddress, 0x8877U);
+    EmitStore16(builder, 0x04000078U, 0xF000U);
+    EmitStore16(builder, 0x0400007CU, 0x8000U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-noise-channel.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    emulator.RunFrame();
+    REQUIRE(HasPositiveAndNegativeSamples(emulator.AudioSamples()));
+}
+
+TEST_CASE("Direct Sound FIFO reset discards queued samples")
+{
+    ArmRomBuilder builder;
+    EmitSoundOn(builder);
+    EmitStore32(builder, 0x040000A0U, 0x7F7F7F7FU);
+    EmitStore16(builder, soundControlHighAddress, 0x0B00U); // Route FIFO A and reset it.
+    EmitLoad16(builder, 1U, soundControlHighAddress);
+    EmitStore32(builder, timer0Address, 0x0080F800U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-fifo-reset.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Diagnostics().generalRegisters[1] == 0x0300U);
+    const auto& samples = emulator.AudioSamples();
+    REQUIRE_FALSE(samples.empty());
+    REQUIRE(std::all_of(samples.begin(), samples.end(),
+                        [](std::int16_t sample) { return sample == 0; }));
+}
+
+TEST_CASE("Audio output keeps an exact 44.1 kHz sample rate across frames")
+{
+    ArmRomBuilder builder;
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-audio-rate.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    std::size_t stereoSamples = 0U;
+    for (int frame = 0; frame < 60; ++frame)
+    {
+        emulator.RunFrame();
+        stereoSamples += emulator.AudioSamples().size() / 2U;
+    }
+    // 60 frames of 280896 cycles at 16.78 MHz produce 44301.6 samples at 44.1 kHz.
+    REQUIRE(stereoSamples >= 44301U);
+    REQUIRE(stereoSamples <= 44302U);
+}
+
+TEST_CASE("DMA address registers are write-only and re-enabling reloads them")
+{
+    constexpr std::uint32_t dma3Source = 0x040000D4U;
+    constexpr std::size_t sourceOffset = 0x600U;
+    ArmRomBuilder builder;
+    builder.WriteWord(sourceOffset, 0xCAFEF00DU);
+    builder.WriteWord(sourceOffset + 4U, 0x12345678U);
+    EmitStore32(builder, dma3Source, 0x08000000U + static_cast<std::uint32_t>(sourceOffset));
+    EmitStore32(builder, dma3Source + 4U, workRamAddress);
+    EmitStore32(builder, dma3Source + 8U, 0x84000001U);
+    EmitLoad32(builder, 1U, dma3Source);
+    EmitLoad32(builder, 2U, dma3Source + 4U);
+    EmitStore32(builder, workRamAddress, 0U);
+    // The enable bit cleared itself, so this write starts a new transfer from SAD/DAD.
+    EmitStore32(builder, dma3Source + 8U, 0x84000001U);
+    EmitLoad32(builder, 3U, workRamAddress);
+    EmitLoad32(builder, 4U, workRamAddress + 4U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-dma-reload.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0U);
+    REQUIRE(registers[2] == 0U);
+    REQUIRE(registers[3] == 0xCAFEF00DU);
+    REQUIRE(registers[4] == 0U);
+}
+
+TEST_CASE("SRAM wide reads repeat the byte and wide writes store one byte lane")
+{
+    ArmRomBuilder builder;
+    builder.WriteText(0x700U, "SRAM_V113");
+    EmitStore8(builder, 0x0E000000U, 0xA5U);
+    EmitStore8(builder, 0x0E000001U, 0x5AU);
+    EmitLoad16(builder, 1U, 0x0E000000U);
+    EmitLoad32(builder, 2U, 0x0E000001U);
+    EmitStore32(builder, 0x0E000004U, 0x11223344U);
+    EmitLoad8(builder, 3U, 0x0E000004U);
+    EmitLoad8(builder, 4U, 0x0E000005U);
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-sram-bus-width.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0xA5A5U);
+    REQUIRE(registers[2] == 0x5A5A5A5AU);
+    REQUIRE(registers[3] == 0x44U);
+    REQUIRE(registers[4] == 0xFFU); // The neighbouring byte keeps its erased value.
+}
+
+TEST_CASE("128 KiB Flash reports its ID, switches banks, and erases sectors")
+{
+    constexpr std::uint32_t flashCommandAddress = 0x0E005555U;
+    constexpr std::uint32_t flashUnlockAddress = 0x0E002AAAU;
+    constexpr std::uint32_t flashBase = 0x0E000000U;
+    constexpr std::uint32_t flashTarget = 0x0E000010U;
+    ArmRomBuilder builder;
+    builder.WriteText(0x700U, "FLASH1M_V103");
+    builder.LoadLiteral(5U, flashCommandAddress);
+    builder.LoadLiteral(6U, flashUnlockAddress);
+    builder.Emit(ArmRomBuilder::MovImmediate(7U, 0xAAU));
+    builder.Emit(ArmRomBuilder::MovImmediate(8U, 0x55U));
+    builder.LoadLiteral(9U, flashBase);
+    builder.LoadLiteral(10U, flashTarget);
+    const auto command = [&builder](std::uint32_t value)
+    {
+        builder.Emit(ArmRomBuilder::StrByte(7U, 5U));
+        builder.Emit(ArmRomBuilder::StrByte(8U, 6U));
+        builder.Emit(ArmRomBuilder::MovImmediate(12U, value));
+        builder.Emit(ArmRomBuilder::StrByte(12U, 5U));
+    };
+    const auto selectBank = [&builder, &command](std::uint32_t bank)
+    {
+        command(0xB0U);
+        builder.Emit(ArmRomBuilder::MovImmediate(12U, bank));
+        builder.Emit(ArmRomBuilder::StrByte(12U, 9U));
+    };
+    command(0x90U);
+    builder.Emit(ArmRomBuilder::LdrByte(1U, 9U));
+    builder.Emit(ArmRomBuilder::AddImmediate(11U, 9U, 1U));
+    builder.Emit(ArmRomBuilder::LdrByte(2U, 11U));
+    command(0xF0U);
+    selectBank(1U);
+    command(0xA0U);
+    builder.Emit(ArmRomBuilder::MovImmediate(12U, 0x33U));
+    builder.Emit(ArmRomBuilder::StrByte(12U, 10U));
+    selectBank(0U);
+    builder.Emit(ArmRomBuilder::LdrByte(3U, 10U));
+    selectBank(1U);
+    builder.Emit(ArmRomBuilder::LdrByte(4U, 10U));
+    // Erase sector 0 of bank 1: AA, 55, 80, AA, 55, then 30 at the sector address.
+    command(0x80U);
+    builder.Emit(ArmRomBuilder::StrByte(7U, 5U));
+    builder.Emit(ArmRomBuilder::StrByte(8U, 6U));
+    builder.Emit(ArmRomBuilder::MovImmediate(12U, 0x30U));
+    builder.Emit(ArmRomBuilder::StrByte(12U, 9U));
+    builder.Emit(ArmRomBuilder::LdrByte(0U, 10U));
+    builder.EmitSelfBranch();
+
+    const TemporaryRom rom(builder, "gba-emulator-flash-128k.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    const auto registers = emulator.Diagnostics().generalRegisters;
+    REQUIRE(registers[1] == 0xC2U); // Macronix manufacturer ID.
+    REQUIRE(registers[2] == 0x09U); // 128 KiB device ID.
+    REQUIRE(registers[3] == 0xFFU);
+    REQUIRE(registers[4] == 0x33U);
+    REQUIRE(registers[0] == 0xFFU);
+    REQUIRE(emulator.Unload());
+    auto savePath = rom.Path();
+    savePath.replace_extension(".sav");
+    REQUIRE(std::filesystem::file_size(savePath) == 128U * 1024U);
+}
+
+TEST_CASE("EEPROM on a 32 MiB cartridge leaves ROM readable below 0x0DFFFF00")
+{
+    ArmRomBuilder builder;
+    builder.WriteText(0x700U, "EEPROM_V124");
+    EmitLoad16(builder, 1U, 0x0D000000U);
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-large-eeprom.gba");
+    std::filesystem::resize_file(rom.Path(), 32U * 1024U * 1024U);
+    {
+        std::fstream romFile(rom.Path(), std::ios::binary | std::ios::in | std::ios::out);
+        REQUIRE(romFile.good());
+        romFile.seekp(0x01000000);
+        const std::array<char, 2U> marker{static_cast<char>(0xEF), static_cast<char>(0xBE)};
+        romFile.write(marker.data(), static_cast<std::streamsize>(marker.size()));
+        REQUIRE(romFile.good());
+    }
+
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    emulator.RunFrame();
+    REQUIRE(emulator.Diagnostics().generalRegisters[1] == 0xBEEFU);
+}
+
+TEST_CASE("Changed saves are written after the game stops writing, without a temporary file")
+{
+    ArmRomBuilder builder;
+    builder.WriteText(0x700U, "SRAM_V113");
+    EmitStore8(builder, 0x0E000000U, 0x5AU);
+    builder.EmitSelfBranch();
+    const TemporaryRom rom(builder, "gba-emulator-sram-debounce.gba");
+    const auto saveDirectory =
+        std::filesystem::temp_directory_path() / "gba-emulator-debounced-save-directory";
+    std::filesystem::remove_all(saveDirectory);
+    const auto savePath = saveDirectory / "gba-emulator-sram-debounce.sav";
+    auto temporaryPath = savePath;
+    temporaryPath += ".tmp";
+
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), saveDirectory.string()));
+    emulator.RunFrame();
+    // A single frame after the write is too soon: the game may still be updating its save.
+    REQUIRE_FALSE(std::filesystem::exists(savePath));
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        emulator.RunFrame();
+    }
+    REQUIRE(std::filesystem::exists(savePath));
+    REQUIRE(std::filesystem::file_size(savePath) == 32U * 1024U);
+    REQUIRE_FALSE(std::filesystem::exists(temporaryPath));
+    std::array<char, 1U> firstByte{};
+    {
+        std::ifstream saveFile(savePath, std::ios::binary);
+        REQUIRE(saveFile.read(firstByte.data(), 1));
+    }
+    REQUIRE(static_cast<std::uint8_t>(firstByte[0]) == 0x5AU);
+    REQUIRE(emulator.Unload());
+    REQUIRE_FALSE(std::filesystem::exists(temporaryPath));
+    std::filesystem::remove_all(saveDirectory);
 }

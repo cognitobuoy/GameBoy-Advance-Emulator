@@ -14,7 +14,6 @@ namespace gba
 {
 namespace
 {
-constexpr std::uint32_t cyclesPerFrame = 280896U;
 constexpr std::uint32_t cyclesPerScanline = 1232U;
 constexpr std::uint32_t scanlinesPerFrame = 228U;
 constexpr std::uint32_t visibleScanlines = 160U;
@@ -84,8 +83,19 @@ constexpr std::uint32_t soundControlHighOffset = 0x082U;
 constexpr std::uint32_t soundControlMasterOffset = 0x084U;
 constexpr std::uint32_t soundFifoAOffset = 0x0A0U;
 constexpr std::uint32_t soundFifoBOffset = 0x0A4U;
+constexpr std::uint32_t soundBiasOffset = 0x088U;
+constexpr std::uint32_t soundRegistersStart = 0x060U;
+constexpr std::uint32_t soundRegistersEnd = 0x0B0U;
+constexpr std::uint32_t waveRamOffset = 0x090U;
+// The 512 Hz frame sequencer clocks length, sweep, and envelope units.
+constexpr std::uint32_t frameSequencerPeriod = 16777216U / 512U;
+constexpr std::uint32_t largeCartridgeSize = 16U * 1024U * 1024U;
+constexpr std::uint32_t largeCartridgeEepromBase = 0x0DFFFF00U;
+// Frames a changed save must stay unchanged before it is written, and the longest a save may
+// stay dirty while the game keeps writing to it.
+constexpr std::uint32_t saveIdleFlushFrames = 30U;
+constexpr std::uint32_t saveMaximumDirtyFrames = 300U;
 constexpr std::uint32_t soundSampleClock = 16777216U;
-constexpr std::uint32_t directSoundSampleRate = 32768U;
 constexpr std::uint32_t paletteRamSize = 1024U;
 constexpr std::uint32_t objectRamSize = 1024U;
 constexpr std::uint32_t cartridgeMaxSize = 32U * 1024U * 1024U;
@@ -458,6 +468,11 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
         {
             eepromAddressBits_ = 14U;
         }
+        else if (saveType_ == saveTypeFlash64 && existingSaveSize == 128U * 1024U)
+        {
+            // A 128 KiB save from a 1 Mbit chip must not be truncated by a generic FLASH_V tag.
+            saveType_ = saveTypeFlash128;
+        }
     }
     const auto saveSize = saveType_ == saveTypeSram       ? 32U * 1024U
                           : saveType_ == saveTypeFlash64  ? 64U * 1024U
@@ -488,17 +503,30 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     eepromCommand_.clear();
     eepromReadBits_.clear();
     eepromReadPosition_ = 0U;
-    std::fill(soundPhase_.begin(), soundPhase_.end(), 0.0);
-    std::fill(soundFifoRead_.begin(), soundFifoRead_.end(), 0U);
-    std::fill(soundFifoWrite_.begin(), soundFifoWrite_.end(), 0U);
-    std::fill(soundFifoCount_.begin(), soundFifoCount_.end(), 0U);
-    std::fill(directSoundPhase_.begin(), directSoundPhase_.end(), 0.0);
+    soundFifoRead_.fill(0U);
+    soundFifoWrite_.fill(0U);
+    soundFifoCount_.fill(0U);
     directSoundSample_.fill(0);
     timerCounter_.fill(0U);
     timerPrescalerPhase_.fill(0U);
     soundChannelEnabled_.fill(false);
-    noiseLfsr_ = 0x7FFFU;
+    soundLength_.fill(0U);
+    soundVolume_.fill(0U);
+    soundEnvelopeTimer_.fill(0U);
+    soundTimer_.fill(0U);
+    soundPosition_.fill(0U);
+    waveRam_.fill(0U);
+    sweepShadowFrequency_ = 0U;
+    sweepTimer_ = 0U;
+    frameSequencerCycles_ = 0U;
+    frameSequencerStep_ = 0U;
+    noiseOutputHigh_ = false;
+    noiseLfsr_ = 0x4000U;
     audioSampleRemainder_ = 0U;
+    dmaSource_.fill(0U);
+    dmaDestination_.fill(0U);
+    saveIdleFrames_ = 0U;
+    saveDirtyFrames_ = 0U;
     audioSamples_.clear();
     flashCommandState_ = 0U;
     flashCommand_ = 0U;
@@ -512,6 +540,8 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
     palette_.assign(paletteRamSize, 0);
     oam_.assign(objectRamSize, 0);
     io_.assign(ioSize, 0);
+    // The BIOS leaves SOUNDBIAS at its 0x200 midpoint.
+    io_[soundBiasOffset + 1U] = 0x02U;
     pixels_.assign(static_cast<std::size_t>(screenWidth) * screenHeight, 0xFF000000U);
     bios_ = BuildBios();
     biosLatch_ = biosStartupLatch;
@@ -582,17 +612,30 @@ bool EmulatorCore::Unload()
     eepromReadPosition_ = 0U;
     saveDirty_ = false;
     saveTypeInferred_ = false;
-    soundPhase_.fill(0.0);
     soundFifoRead_.fill(0U);
     soundFifoWrite_.fill(0U);
     soundFifoCount_.fill(0U);
-    directSoundPhase_.fill(0.0);
     directSoundSample_.fill(0);
     timerCounter_.fill(0U);
     timerPrescalerPhase_.fill(0U);
     soundChannelEnabled_.fill(false);
-    noiseLfsr_ = 0x7FFFU;
+    soundLength_.fill(0U);
+    soundVolume_.fill(0U);
+    soundEnvelopeTimer_.fill(0U);
+    soundTimer_.fill(0U);
+    soundPosition_.fill(0U);
+    waveRam_.fill(0U);
+    sweepShadowFrequency_ = 0U;
+    sweepTimer_ = 0U;
+    frameSequencerCycles_ = 0U;
+    frameSequencerStep_ = 0U;
+    noiseOutputHigh_ = false;
+    noiseLfsr_ = 0x4000U;
     audioSampleRemainder_ = 0U;
+    dmaSource_.fill(0U);
+    dmaDestination_.fill(0U);
+    saveIdleFrames_ = 0U;
+    saveDirtyFrames_ = 0U;
     memory::Vector<std::uint8_t>().swap(bios_);
     biosLatch_ = 0U;
     std::fill(std::begin(registers_), std::end(registers_), 0U);
@@ -641,20 +684,68 @@ void EmulatorCore::FlushSave()
     {
         GBA_LOG_WARNING("Could not create cartridge save directory: %s",
                         saveFilePath.parent_path().string().c_str());
+        saveIdleFrames_ = 0U;
         return;
     }
-    std::ofstream saveFile(savePath_, std::ios::binary | std::ios::trunc);
-    if (saveFile)
+    // Write a complete temporary file and then replace the save, so an interrupted write never
+    // leaves a truncated or half-updated save behind.
+    auto temporaryPath = saveFilePath;
+    temporaryPath += ".tmp";
+    bool written = false;
     {
-        saveFile.write(reinterpret_cast<const char*>(saveData_.data()),
-                       static_cast<std::streamsize>(saveData_.size()));
+        std::ofstream saveFile(temporaryPath, std::ios::binary | std::ios::trunc);
         if (saveFile)
         {
-            saveDirty_ = false;
-            return;
+            saveFile.write(reinterpret_cast<const char*>(saveData_.data()),
+                           static_cast<std::streamsize>(saveData_.size()));
+            saveFile.flush();
+            written = saveFile.good();
         }
     }
+    std::error_code renameError;
+    if (written)
+    {
+        std::filesystem::rename(temporaryPath, saveFilePath, renameError);
+    }
+    if (written && !renameError)
+    {
+        saveDirty_ = false;
+        saveIdleFrames_ = 0U;
+        saveDirtyFrames_ = 0U;
+        return;
+    }
+    std::error_code removeError;
+    std::filesystem::remove(temporaryPath, removeError);
+    // Retry after another idle period instead of on every frame.
+    saveIdleFrames_ = 0U;
+    saveDirtyFrames_ = 0U;
     GBA_LOG_WARNING("Could not persist cartridge save: %s", savePath_.c_str());
+}
+
+void EmulatorCore::MarkSaveDirty()
+{
+    saveDirty_ = true;
+    saveIdleFrames_ = 0U;
+}
+
+std::uint16_t EmulatorCore::RawIo16(std::uint32_t offset) const
+{
+    return static_cast<std::uint16_t>(io_[offset] |
+                                      (static_cast<std::uint16_t>(io_[offset + 1U]) << 8U));
+}
+
+std::uint32_t EmulatorCore::RawIo32(std::uint32_t offset) const
+{
+    return static_cast<std::uint32_t>(RawIo16(offset)) |
+           (static_cast<std::uint32_t>(RawIo16(offset + 2U)) << 16U);
+}
+
+bool EmulatorCore::IsEepromAddress(std::uint32_t address) const
+{
+    // Carts up to 16 MiB decode EEPROM across 0x0D000000-0x0DFFFFFF; larger carts keep that
+    // ROM space and expose the chip only at 0x0DFFFF00 and above.
+    return (address >> 24U) == 0x0DU &&
+           (rom_.size() <= largeCartridgeSize || address >= largeCartridgeEepromBase);
 }
 
 std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
@@ -723,7 +814,18 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
                 return static_cast<std::uint8_t>(timerCounter_[timer] >> (registerOffset * 8U));
             }
         }
-        return io_[(address - ioBase) & (ioSize - 1U)];
+        const auto ioOffset = address - ioBase;
+        if (ioOffset >= soundRegistersStart && ioOffset < soundRegistersEnd)
+        {
+            return ReadSoundRegister(ioOffset);
+        }
+        // DMA source, destination, and word-count registers are write-only.
+        if (address >= dmaRegisterBase && address < dmaRegisterBase + 4U * dmaChannelStride &&
+            (address - dmaRegisterBase) % dmaChannelStride < dmaControlOffset)
+        {
+            return 0U;
+        }
+        return io_[ioOffset];
     }
     if (region == (paletteRamBase >> 24U))
     {
@@ -753,7 +855,15 @@ std::uint8_t EmulatorCore::Read8(std::uint32_t address) const
 
 std::uint16_t EmulatorCore::Read16(std::uint32_t address) const
 {
-    if ((address >> 24U) == 0x0DU && saveType_ == saveTypeEeprom)
+    const auto region = address >> 24U;
+    if ((region == 0x0EU || region == 0x0FU) &&
+        (saveType_ == saveTypeSram || saveType_ == saveTypeFlash64 ||
+         saveType_ == saveTypeFlash128))
+    {
+        // SRAM and Flash sit on an 8-bit bus: wider reads repeat the addressed byte.
+        return static_cast<std::uint16_t>(Read8(address) * 0x0101U);
+    }
+    if (saveType_ == saveTypeEeprom && IsEepromAddress(address))
     {
         return ReadEepromBit();
     }
@@ -764,6 +874,13 @@ std::uint16_t EmulatorCore::Read16(std::uint32_t address) const
 
 std::uint32_t EmulatorCore::Read32(std::uint32_t address) const
 {
+    const auto region = address >> 24U;
+    if ((region == 0x0EU || region == 0x0FU) &&
+        (saveType_ == saveTypeSram || saveType_ == saveTypeFlash64 ||
+         saveType_ == saveTypeFlash128))
+    {
+        return static_cast<std::uint32_t>(Read8(address)) * 0x01010101U;
+    }
     const auto alignedAddress = address & ~3U;
     return static_cast<std::uint32_t>(Read16(alignedAddress)) |
            (static_cast<std::uint32_t>(Read16(alignedAddress + 2U)) << 16U);
@@ -813,27 +930,13 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
     else if (region == (ioBase >> 24U) && address < ioBase + ioSize)
     {
         const auto ioOffset = (address - ioBase) & (ioSize - 1U);
-        if ((ioOffset >= soundFifoAOffset && ioOffset < soundFifoAOffset + 4U) ||
-            (ioOffset >= soundFifoBOffset && ioOffset < soundFifoBOffset + 4U))
+        const bool dmaControlHigh =
+            address >= dmaRegisterBase && address < dmaRegisterBase + 4U * dmaChannelStride &&
+            (address - dmaRegisterBase) % dmaChannelStride == dmaControlOffset + 1U;
+        const bool dmaWasEnabled = dmaControlHigh && (io_[ioOffset] & 0x80U) != 0U;
+        if (ioOffset >= soundRegistersStart && ioOffset < soundRegistersEnd)
         {
-            const auto fifo = ioOffset >= soundFifoBOffset ? 1U : 0U;
-            if (soundFifoCount_[fifo] < soundFifo_[fifo].size())
-            {
-                soundFifo_[fifo][soundFifoWrite_[fifo]] = std::bit_cast<std::int8_t>(value);
-                soundFifoWrite_[fifo] = (soundFifoWrite_[fifo] + 1U) % soundFifo_[fifo].size();
-                ++soundFifoCount_[fifo];
-            }
-        }
-        else if (ioOffset == soundControlMasterOffset)
-        {
-            const bool masterEnabled = (value & 0x80U) != 0U;
-            io_[ioOffset] = static_cast<std::uint8_t>((value & 0x80U) |
-                                                      (masterEnabled ? io_[ioOffset] & 0x0FU : 0U));
-            if (!masterEnabled)
-            {
-                soundChannelEnabled_.fill(false);
-                std::fill(soundFifoCount_.begin(), soundFifoCount_.end(), 0U);
-            }
+            WriteSoundRegister(ioOffset, value);
         }
         else if (ioOffset == interruptFlagAddress - ioBase ||
                  ioOffset == interruptFlagAddress + 1U - ioBase)
@@ -893,38 +996,6 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
             {
                 ReloadAffineReference(1U, (ioOffset - 0x038U) / 4U);
             }
-            if ((ioOffset == 0x065U || ioOffset == 0x06DU || ioOffset == 0x075U ||
-                 ioOffset == 0x07DU) &&
-                (value & 0x80U) != 0U && (io_[soundControlMasterOffset] & 0x80U) != 0U)
-            {
-                const auto channel = ioOffset == 0x065U   ? 0U
-                                     : ioOffset == 0x06DU ? 1U
-                                     : ioOffset == 0x075U ? 2U
-                                                          : 3U;
-                soundChannelEnabled_[channel] = true;
-                io_[soundControlMasterOffset] |= static_cast<std::uint8_t>(1U << channel);
-                if (channel == 3U)
-                {
-                    noiseLfsr_ = 0x7FFFU;
-                }
-                io_[ioOffset] &= 0x7FU;
-            }
-            if (ioOffset == soundControlHighOffset + 1U)
-            {
-                if ((value & (1U << 3U)) != 0U)
-                {
-                    soundFifoRead_[0] = 0U;
-                    soundFifoWrite_[0] = 0U;
-                    soundFifoCount_[0] = 0U;
-                }
-                if ((value & (1U << 7U)) != 0U)
-                {
-                    soundFifoRead_[1] = 0U;
-                    soundFifoWrite_[1] = 0U;
-                    soundFifoCount_[1] = 0U;
-                }
-                io_[ioOffset] &= static_cast<std::uint8_t>(~((1U << 3U) | (1U << 7U)));
-            }
         }
         if ((address & ~1U) == displayControlAddress)
         {
@@ -934,13 +1005,17 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
                                                  (static_cast<std::uint32_t>(value) << shift));
             displayControl_ = current;
         }
-        if (address >= dmaRegisterBase && address < dmaRegisterBase + 4U * dmaChannelStride)
+        if (dmaControlHigh && !dmaWasEnabled && (value & 0x80U) != 0U)
         {
-            const auto channelOffset = (address - dmaRegisterBase) % dmaChannelStride;
-            if (channelOffset == dmaControlOffset + 1U)
-            {
-                TriggerDma((address - dmaRegisterBase) / dmaChannelStride);
-            }
+            // Enabling a channel copies SAD and DAD into its internal counters, then starts an
+            // immediate transfer if that is the selected timing.
+            const auto channel = (address - dmaRegisterBase) / dmaChannelStride;
+            const auto registerOffset = dmaRegisterBase - ioBase + channel * dmaChannelStride;
+            dmaSource_[channel] =
+                RawIo32(registerOffset) & (channel == 0U ? 0x07FFFFFFU : 0x0FFFFFFFU);
+            dmaDestination_[channel] =
+                RawIo32(registerOffset + 4U) & (channel == 3U ? 0x0FFFFFFFU : 0x07FFFFFFU);
+            TriggerDma(channel);
         }
     }
     else if (region == (paletteRamBase >> 24U))
@@ -977,9 +1052,17 @@ void EmulatorCore::Write8(std::uint32_t address, std::uint8_t value)
 
 void EmulatorCore::Write16(std::uint32_t address, std::uint16_t value)
 {
-    if ((address >> 24U) == 0x0DU && saveType_ == saveTypeEeprom)
+    if (saveType_ == saveTypeEeprom && IsEepromAddress(address))
     {
         WriteEepromBit(value);
+        return;
+    }
+    if (((address >> 24U) == 0x0EU || (address >> 24U) == 0x0FU) &&
+        (saveType_ == saveTypeSram || saveType_ == saveTypeFlash64 ||
+         saveType_ == saveTypeFlash128))
+    {
+        // The 8-bit save bus stores only the byte lane selected by the address.
+        Write8(address, static_cast<std::uint8_t>(value >> ((address & 1U) * 8U)));
         return;
     }
     // Halfword bus accesses ignore address bit zero on the GBA.
@@ -1017,6 +1100,13 @@ void EmulatorCore::Write16(std::uint32_t address, std::uint16_t value)
 
 void EmulatorCore::Write32(std::uint32_t address, std::uint32_t value)
 {
+    if (((address >> 24U) == 0x0EU || (address >> 24U) == 0x0FU) &&
+        (saveType_ == saveTypeSram || saveType_ == saveTypeFlash64 ||
+         saveType_ == saveTypeFlash128))
+    {
+        Write8(address, static_cast<std::uint8_t>(value >> ((address & 3U) * 8U)));
+        return;
+    }
     Write16(address, static_cast<std::uint16_t>(value));
     Write16(address + 2U, static_cast<std::uint16_t>(value >> 16U));
 }
@@ -1062,7 +1152,7 @@ void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
                 if (saveData_[saveOffset] != saveProbeValues_[index])
                 {
                     saveData_[saveOffset] = saveProbeValues_[index];
-                    saveDirty_ = true;
+                    MarkSaveDirty();
                 }
             }
             flashCommandState_ = 0U;
@@ -1093,7 +1183,7 @@ void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
                 saveType_ = saveTypeFlash64;
                 saveTypeInferred_ = false;
                 saveData_.assign(64U * 1024U, 0xFFU);
-                saveDirty_ = true;
+                MarkSaveDirty();
             }
             else
             {
@@ -1107,7 +1197,7 @@ void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
         if (saveData_[saveOffset] != value)
         {
             saveData_[saveOffset] = value;
-            saveDirty_ = true;
+            MarkSaveDirty();
         }
         return;
     }
@@ -1152,7 +1242,7 @@ void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
             saveType_ == saveTypeFlash128 ? static_cast<std::size_t>(flashBank_) * 0x10000U : 0U;
         const auto saveOffset = (bankOffset + offset) % saveData_.size();
         saveData_[saveOffset] &= value;
-        saveDirty_ = true;
+        MarkSaveDirty();
         flashCommandState_ = 0U;
         flashCommand_ = 0U;
         break;
@@ -1167,7 +1257,7 @@ void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
         if (value == 0x10U && offset == 0x5555U)
         {
             std::fill(saveData_.begin(), saveData_.end(), 0xFFU);
-            saveDirty_ = true;
+            MarkSaveDirty();
         }
         else if (value == 0x30U)
         {
@@ -1176,7 +1266,7 @@ void EmulatorCore::WriteCartridgeSave(std::uint32_t address, std::uint8_t value)
             const auto sectorEnd = std::min(sectorBase + 0x1000U, saveData_.size());
             std::fill(saveData_.begin() + static_cast<std::ptrdiff_t>(sectorBase),
                       saveData_.begin() + static_cast<std::ptrdiff_t>(sectorEnd), 0xFFU);
-            saveDirty_ = true;
+            MarkSaveDirty();
         }
         flashCommandState_ = 0U;
         flashCommand_ = 0U;
@@ -1252,7 +1342,7 @@ void EmulatorCore::WriteEepromBit(std::uint16_t value)
             }
             saveData_[offset + byte] = data;
         }
-        saveDirty_ = true;
+        MarkSaveDirty();
     }
     else
     {
@@ -2554,15 +2644,17 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 
 void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
 {
-    const auto channelBase = dmaRegisterBase + channel * dmaChannelStride;
-    const auto control = Read16(channelBase + dmaControlOffset);
+    // DMA registers are write-only, so work from the raw register bytes and the source and
+    // destination counters latched when the channel was enabled.
+    const auto registerOffset = dmaRegisterBase - ioBase + channel * dmaChannelStride;
+    const auto control = RawIo16(registerOffset + dmaControlOffset);
     constexpr std::uint16_t enableBit = 1U << 15U;
     constexpr std::uint16_t transfer32Bit = 1U << 10U;
     constexpr std::uint16_t destinationControlMask = 3U << 5U;
     constexpr std::uint16_t sourceControlMask = 3U << 7U;
     constexpr std::uint16_t startTimingMask = 3U << 12U;
     constexpr std::uint16_t repeatBit = 1U << 9U;
-    const auto destination = Read32(channelBase + 4U);
+    const auto destination = dmaDestination_[channel];
     const bool directSoundDestination =
         destination == ioBase + soundFifoAOffset || destination == ioBase + soundFifoBOffset;
     const auto timing = (control & startTimingMask) >> 12U;
@@ -2577,17 +2669,19 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
         return;
     }
 
-    auto source = Read32(channelBase);
+    auto source = dmaSource_[channel];
     auto transferDestination = destination;
     const auto countMask = channel == 3U ? 0xFFFFU : 0x3FFFU;
-    auto count = static_cast<std::uint32_t>(Read16(channelBase + 8U)) & countMask;
+    auto count = static_cast<std::uint32_t>(RawIo16(registerOffset + 8U)) & countMask;
     if (count == 0U)
     {
         count = channel == 3U ? 0x10000U : 0x4000U;
     }
+    const bool eepromDestination = IsEepromAddress(destination);
+    const bool eepromSource = IsEepromAddress(source);
     const bool eepromWriteTransfer =
-        (destination >> 24U) == 0x0DU && (saveType_ == saveTypeEeprom || saveTypeInferred_);
-    const bool eepromReadTransfer = (source >> 24U) == 0x0DU && saveTypeInferred_ &&
+        eepromDestination && (saveType_ == saveTypeEeprom || saveTypeInferred_);
+    const bool eepromReadTransfer = eepromSource && saveTypeInferred_ &&
                                     (count == 9U || count == 17U || count == 68U || count == 73U ||
                                      count == 81U || count == 82U);
     if (saveTypeInferred_ && (eepromWriteTransfer || eepromReadTransfer))
@@ -2595,13 +2689,13 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
         saveType_ = saveTypeEeprom;
         saveTypeInferred_ = false;
     }
-    if (saveType_ == saveTypeEeprom && (destination >> 24U) == 0x0DU)
+    if (saveType_ == saveTypeEeprom && eepromDestination)
     {
         eepromAddressBits_ =
             count == 17U || count == 18U || count == 81U || count == 82U ? 14U : 6U;
         eepromCommand_.clear();
     }
-    if (saveType_ == saveTypeEeprom && ((destination >> 24U) == 0x0DU || (source >> 24U) == 0x0DU))
+    if (saveType_ == saveTypeEeprom && (eepromDestination || eepromSource))
     {
         const auto eepromSize = eepromAddressBits_ == 6U ? 512U : 8U * 1024U;
         if (saveData_.size() != eepromSize)
@@ -2609,7 +2703,7 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
             saveData_.resize(eepromSize, 0xFFU);
         }
     }
-    if (saveType_ == saveTypeEeprom && (source >> 24U) == 0x0DU)
+    if (saveType_ == saveTypeEeprom && eepromSource)
     {
         eepromReadPosition_ = 0U;
     }
@@ -2667,22 +2761,20 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
         io_[interruptFlagAddress + 1U - ioBase] = static_cast<std::uint8_t>(interruptFlags >> 8U);
     }
 
-    if (destinationControl == 3U)
+    // The internal counters keep their progress; repeat with destination control 3 reloads the
+    // destination from DAD.
+    if (destinationControl == 3U && !soundTransfer)
     {
-        transferDestination = Read32(channelBase + 4U);
+        transferDestination =
+            RawIo32(registerOffset + 4U) & (channel == 3U ? 0x0FFFFFFFU : 0x07FFFFFFU);
     }
-    Write32(channelBase, source);
-    Write32(channelBase + 4U, transferDestination);
+    dmaSource_[channel] = source;
+    dmaDestination_[channel] = transferDestination;
     const bool repeatingTimedDma = (control & repeatBit) != 0U && timing != 0U;
-    if (repeatingTimedDma)
+    if (!repeatingTimedDma)
     {
-        io_[channelBase + dmaControlOffset - ioBase] = static_cast<std::uint8_t>(control & 0xFFU);
-        io_[channelBase + dmaControlOffset + 1U - ioBase] =
-            static_cast<std::uint8_t>(control >> 8U);
-    }
-    else
-    {
-        Write16(channelBase + dmaControlOffset, static_cast<std::uint16_t>(control & ~enableBit));
+        io_[registerOffset + dmaControlOffset + 1U] =
+            static_cast<std::uint8_t>(io_[registerOffset + dmaControlOffset + 1U] & 0x7FU);
     }
 }
 
@@ -2692,211 +2784,585 @@ void EmulatorCore::RunFrame()
     {
         return;
     }
+    // AudioSamples() holds the samples produced by the most recent frame.
+    audioSamples_.clear();
     // A frame ends when the display enters VBlank, after all 160 visible lines have been drawn.
     frameComplete_ = false;
     while (!frameComplete_)
     {
         AdvanceVideoCycles(StepCpu());
     }
-    MixAudioFrame();
-    FlushSave();
+    // Games often update a save in several steps, so write it once the save has been idle for a
+    // while, or after a bounded time when the game keeps changing it.
+    if (saveDirty_)
+    {
+        ++saveIdleFrames_;
+        ++saveDirtyFrames_;
+        if (saveIdleFrames_ >= saveIdleFlushFrames || saveDirtyFrames_ >= saveMaximumDirtyFrames)
+        {
+            FlushSave();
+        }
+    }
 }
 
-void EmulatorCore::MixAudioFrame()
+std::uint8_t EmulatorCore::ReadSoundRegister(std::uint32_t offset) const
 {
-    constexpr std::uint16_t soundMasterEnable = 1U << 7U;
-    constexpr std::uint16_t soundChannelStatusMask = 0x000FU;
-    constexpr std::array<double, 4U> dutyRatios{0.125, 0.25, 0.5, 0.75};
-    audioSampleRemainder_ += static_cast<std::uint64_t>(cyclesPerFrame) * audioSampleRate;
-    const auto sampleCount = static_cast<std::size_t>(audioSampleRemainder_ / soundSampleClock);
-    audioSampleRemainder_ %= soundSampleClock;
-    audioSamples_.assign(sampleCount * 2U, 0);
-
-    const auto soundControlMaster = static_cast<std::uint16_t>(
-        io_[soundControlMasterOffset] |
-        (static_cast<std::uint16_t>(io_[soundControlMasterOffset + 1U]) << 8U));
-    if ((soundControlMaster & soundMasterEnable) == 0U)
+    if (offset >= waveRamOffset && offset < soundFifoAOffset)
     {
-        soundChannelEnabled_.fill(false);
-        directSoundPhase_.fill(0.0);
-        directSoundSample_.fill(0);
-        io_[soundControlMasterOffset] &= static_cast<std::uint8_t>(~soundChannelStatusMask);
+        // The CPU sees the wave RAM bank that is not selected for playback.
+        const auto bank = static_cast<std::uint32_t>(((io_[0x070U] >> 6U) & 1U) ^ 1U);
+        return waveRam_[bank * 16U + (offset - waveRamOffset)];
+    }
+    if (offset >= soundFifoAOffset)
+    {
+        return 0U;
+    }
+    if (offset == soundControlMasterOffset)
+    {
+        // SOUNDCNT_X bits 0-3 report which PSG channels are still playing.
+        auto status = static_cast<std::uint8_t>(io_[offset] & 0x80U);
+        for (std::size_t channel = 0U; channel < soundChannelEnabled_.size(); ++channel)
+        {
+            if (soundChannelEnabled_[channel])
+            {
+                status = static_cast<std::uint8_t>(status | (1U << channel));
+            }
+        }
+        return status;
+    }
+    // Readable bits of each sound register halfword from 0x60 to 0x8E; lengths, frequencies,
+    // and restart bits are write-only.
+    constexpr std::array<std::uint16_t, 24U> readMasks{
+        0x007FU, 0xFFC0U, 0x4000U, 0x0000U, 0xFFC0U, 0x0000U, 0x4000U, 0x0000U,
+        0x00E0U, 0xE000U, 0x4000U, 0x0000U, 0xFF00U, 0x0000U, 0x40FFU, 0x0000U,
+        0xFF77U, 0x770FU, 0x0080U, 0x0000U, 0xC3FEU, 0x0000U, 0x0000U, 0x0000U};
+    const auto mask = static_cast<std::uint8_t>(readMasks[(offset - soundRegistersStart) / 2U] >>
+                                                ((offset & 1U) * 8U));
+    return static_cast<std::uint8_t>(io_[offset] & mask);
+}
+
+void EmulatorCore::WriteSoundRegister(std::uint32_t offset, std::uint8_t value)
+{
+    if (offset >= soundFifoAOffset)
+    {
+        if (offset < soundFifoAOffset + 8U)
+        {
+            const auto fifo = static_cast<std::size_t>((offset - soundFifoAOffset) / 4U);
+            if (soundFifoCount_[fifo] < soundFifo_[fifo].size())
+            {
+                soundFifo_[fifo][soundFifoWrite_[fifo]] = static_cast<std::int8_t>(value);
+                soundFifoWrite_[fifo] = (soundFifoWrite_[fifo] + 1U) % soundFifo_[fifo].size();
+                ++soundFifoCount_[fifo];
+            }
+        }
+        return;
+    }
+    if (offset >= waveRamOffset)
+    {
+        const auto bank = static_cast<std::uint32_t>(((io_[0x070U] >> 6U) & 1U) ^ 1U);
+        waveRam_[bank * 16U + (offset - waveRamOffset)] = value;
         return;
     }
 
-    const auto soundControl = static_cast<std::uint16_t>(
-        io_[soundControlLowOffset] |
-        (static_cast<std::uint16_t>(io_[soundControlLowOffset + 1U]) << 8U));
-    const auto directSoundControl = static_cast<std::uint16_t>(
-        io_[soundControlHighOffset] |
-        (static_cast<std::uint16_t>(io_[soundControlHighOffset + 1U]) << 8U));
-    const auto timerSampleRate = [this](std::size_t timer)
+    const bool masterEnabled = (io_[soundControlMasterOffset] & 0x80U) != 0U;
+    if (offset == soundControlMasterOffset)
     {
-        constexpr std::array<std::uint32_t, 4U> prescalers{1U, 64U, 256U, 1024U};
-        const auto timerOffset = 0x100U + static_cast<std::uint32_t>(timer) * timerRegisterStride;
-        const auto reload = static_cast<std::uint16_t>(
-            io_[timerOffset] | (static_cast<std::uint16_t>(io_[timerOffset + 1U]) << 8U));
-        const auto control = static_cast<std::uint16_t>(
-            io_[timerOffset + 2U] | (static_cast<std::uint16_t>(io_[timerOffset + 3U]) << 8U));
-        if ((control & (1U << 7U)) == 0U)
+        const bool enable = (value & 0x80U) != 0U;
+        if (masterEnabled && !enable)
         {
-            return 0.0;
+            // Turning the sound circuit off resets the PSG registers 0x60-0x81 and silences
+            // every channel.
+            std::fill(io_.begin() + soundRegistersStart, io_.begin() + soundControlHighOffset,
+                      std::uint8_t{0U});
+            soundChannelEnabled_.fill(false);
+            soundLength_.fill(0U);
+            soundFifoRead_.fill(0U);
+            soundFifoWrite_.fill(0U);
+            soundFifoCount_.fill(0U);
+            directSoundSample_.fill(0);
         }
-        const auto period = 0x10000U - static_cast<std::uint32_t>(reload);
-        const auto prescaler = prescalers[control & 3U];
-        return static_cast<double>(soundSampleClock) / static_cast<double>(period * prescaler);
-    };
-    std::array<double, 2U> directSoundRates{};
-    for (std::size_t fifo = 0U; fifo < directSoundRates.size(); ++fifo)
-    {
-        const auto timer = (directSoundControl & (1U << (fifo == 0U ? 10U : 14U))) != 0U ? 1U : 0U;
-        directSoundRates[fifo] = timerSampleRate(timer);
-        if (directSoundRates[fifo] == 0.0)
+        if (!masterEnabled && enable)
         {
-            directSoundRates[fifo] = directSoundSampleRate;
+            frameSequencerCycles_ = 0U;
+            frameSequencerStep_ = 0U;
+        }
+        io_[offset] = static_cast<std::uint8_t>(value & 0x80U);
+        return;
+    }
+    if (offset == soundControlMasterOffset + 1U)
+    {
+        return;
+    }
+    if (offset < soundControlHighOffset && !masterEnabled)
+    {
+        // PSG registers are read-only while the sound circuit is off.
+        return;
+    }
+
+    io_[offset] = value;
+    switch (offset)
+    {
+    case 0x062U:
+        soundLength_[0] = 64U - (value & 0x3FU);
+        break;
+    case 0x068U:
+        soundLength_[1] = 64U - (value & 0x3FU);
+        break;
+    case 0x072U:
+        soundLength_[2] = 256U - value;
+        break;
+    case 0x078U:
+        soundLength_[3] = 64U - (value & 0x3FU);
+        break;
+    case 0x063U:
+    case 0x069U:
+    case 0x079U:
+    {
+        // An envelope with initial volume 0 and decreasing direction turns the channel's DAC
+        // off, which stops the channel immediately.
+        const auto channel = offset == 0x063U ? 0U : offset == 0x069U ? 1U : 3U;
+        if (!SoundChannelDacEnabled(channel))
+        {
+            soundChannelEnabled_[channel] = false;
+        }
+        break;
+    }
+    case 0x070U:
+        if ((value & 0x80U) == 0U)
+        {
+            soundChannelEnabled_[2] = false;
+        }
+        break;
+    case 0x065U:
+    case 0x06DU:
+    case 0x075U:
+    case 0x07DU:
+        if ((value & 0x80U) != 0U)
+        {
+            io_[offset] = static_cast<std::uint8_t>(value & 0x7FU);
+            const auto channel = offset == 0x065U   ? 0U
+                                 : offset == 0x06DU ? 1U
+                                 : offset == 0x075U ? 2U
+                                                    : 3U;
+            TriggerSoundChannel(channel);
+        }
+        break;
+    case soundControlHighOffset + 1U:
+        // Bits 11 and 15 of SOUNDCNT_H reset FIFO A and B and always read as zero.
+        for (std::size_t fifo = 0U; fifo < soundFifo_.size(); ++fifo)
+        {
+            if ((value & (fifo == 0U ? 0x08U : 0x80U)) != 0U)
+            {
+                soundFifoRead_[fifo] = 0U;
+                soundFifoWrite_[fifo] = 0U;
+                soundFifoCount_[fifo] = 0U;
+            }
+        }
+        io_[offset] = static_cast<std::uint8_t>(value & 0x77U);
+        break;
+    default:
+        break;
+    }
+}
+
+bool EmulatorCore::SoundChannelDacEnabled(std::size_t channel) const
+{
+    switch (channel)
+    {
+    case 0U:
+        return (io_[0x063U] & 0xF8U) != 0U;
+    case 1U:
+        return (io_[0x069U] & 0xF8U) != 0U;
+    case 2U:
+        return (io_[0x070U] & 0x80U) != 0U;
+    default:
+        return (io_[0x079U] & 0xF8U) != 0U;
+    }
+}
+
+std::uint32_t EmulatorCore::SoundChannelPeriod(std::size_t channel) const
+{
+    // Cycles between waveform steps: square channels step eight times per period at
+    // 131072/(2048-n) Hz, the wave channel plays digits at 2097152/(2048-n) Hz, and the noise
+    // channel shifts at 524288/r/2^(s+1) Hz with r=0 counting as 0.5.
+    const auto frequency = [this](std::uint32_t offset)
+    {
+        return static_cast<std::uint32_t>(io_[offset]) |
+               (static_cast<std::uint32_t>(io_[offset + 1U] & 7U) << 8U);
+    };
+    switch (channel)
+    {
+    case 0U:
+        return (2048U - frequency(0x064U)) * 16U;
+    case 1U:
+        return (2048U - frequency(0x06CU)) * 16U;
+    case 2U:
+        return (2048U - frequency(0x074U)) * 8U;
+    default:
+    {
+        const auto ratio = static_cast<std::uint32_t>(io_[0x07CU] & 7U);
+        const auto shift = static_cast<std::uint32_t>(io_[0x07CU] >> 4U);
+        return (ratio == 0U ? 16U : 32U * ratio) << (shift + 1U);
+    }
+    }
+}
+
+std::int32_t EmulatorCore::SoundChannelLevel(std::size_t channel) const
+{
+    if (!soundChannelEnabled_[channel])
+    {
+        return 0;
+    }
+    const auto volume = static_cast<std::int32_t>(soundVolume_[channel]);
+    if (channel < 2U)
+    {
+        // Duty cycles of 12.5%, 25%, 50%, and 75% are high for 1, 2, 4, or 6 of 8 steps.
+        constexpr std::array<std::uint32_t, 4U> highSteps{1U, 2U, 4U, 6U};
+        const auto duty = static_cast<std::size_t>(io_[channel == 0U ? 0x062U : 0x068U] >> 6U);
+        return soundPosition_[channel] < highSteps[duty] ? volume : -volume;
+    }
+    if (channel == 2U)
+    {
+        const auto bank = static_cast<std::uint32_t>((io_[0x070U] >> 6U) & 1U);
+        const auto position = soundPosition_[2];
+        const auto waveByte = waveRam_[(bank * 16U + position / 2U) % waveRam_.size()];
+        // The high nibble of each byte plays first.
+        const auto digit =
+            static_cast<std::int32_t>((position & 1U) == 0U ? waveByte >> 4U : waveByte & 0x0FU);
+        const auto level = digit * 2 - 15;
+        const auto volumeControl = io_[0x073U];
+        if ((volumeControl & 0x80U) != 0U)
+        {
+            return level * 3 / 4;
+        }
+        switch ((volumeControl >> 5U) & 3U)
+        {
+        case 1U:
+            return level;
+        case 2U:
+            return level / 2;
+        case 3U:
+            return level / 4;
+        default:
+            return 0;
         }
     }
-    const auto squareSample = [this, &dutyRatios](std::size_t channel, std::size_t dutyOffset,
-                                                  std::size_t envelopeOffset,
-                                                  std::size_t frequencyOffset)
+    return noiseOutputHigh_ ? volume : -volume;
+}
+
+void EmulatorCore::TriggerSoundChannel(std::size_t channel)
+{
+    constexpr std::array<std::uint32_t, 4U> maximumLengths{64U, 64U, 256U, 64U};
+    constexpr std::array<std::uint32_t, 4U> envelopeOffsets{0x063U, 0x069U, 0U, 0x079U};
+    if (soundLength_[channel] == 0U)
+    {
+        soundLength_[channel] = maximumLengths[channel];
+    }
+    soundPosition_[channel] = 0U;
+    soundTimer_[channel] = SoundChannelPeriod(channel);
+    if (channel != 2U)
+    {
+        const auto envelope = io_[envelopeOffsets[channel]];
+        soundVolume_[channel] = static_cast<std::uint8_t>(envelope >> 4U);
+        soundEnvelopeTimer_[channel] = static_cast<std::uint8_t>(envelope & 7U);
+    }
+    if (channel == 3U)
+    {
+        noiseLfsr_ = (io_[0x07CU] & 0x08U) != 0U ? std::uint16_t{0x40U} : std::uint16_t{0x4000U};
+        noiseOutputHigh_ = false;
+    }
+    soundChannelEnabled_[channel] = SoundChannelDacEnabled(channel);
+    if (channel == 0U)
+    {
+        sweepShadowFrequency_ = static_cast<std::uint32_t>(io_[0x064U]) |
+                                (static_cast<std::uint32_t>(io_[0x065U] & 7U) << 8U);
+        const auto sweepTime = static_cast<std::uint8_t>((io_[0x060U] >> 4U) & 7U);
+        sweepTimer_ = sweepTime == 0U ? std::uint8_t{8U} : sweepTime;
+        const auto shift = io_[0x060U] & 7U;
+        if (shift != 0U)
+        {
+            const auto delta = sweepShadowFrequency_ >> shift;
+            if ((io_[0x060U] & 0x08U) == 0U && sweepShadowFrequency_ + delta > 2047U)
+            {
+                soundChannelEnabled_[0] = false;
+            }
+        }
+    }
+}
+
+void EmulatorCore::ClockFrameSequencer()
+{
+    const auto step = frameSequencerStep_;
+    frameSequencerStep_ = static_cast<std::uint8_t>((step + 1U) & 7U);
+
+    if ((step & 1U) == 0U)
+    {
+        // Length counters run at 256 Hz when the channel's length flag is set.
+        constexpr std::array<std::uint32_t, 4U> controlOffsets{0x065U, 0x06DU, 0x075U, 0x07DU};
+        for (std::size_t channel = 0U; channel < soundLength_.size(); ++channel)
+        {
+            if ((io_[controlOffsets[channel]] & 0x40U) == 0U || soundLength_[channel] == 0U)
+            {
+                continue;
+            }
+            --soundLength_[channel];
+            if (soundLength_[channel] == 0U)
+            {
+                soundChannelEnabled_[channel] = false;
+            }
+        }
+    }
+
+    if ((step == 2U || step == 6U) && soundChannelEnabled_[0])
+    {
+        // The 128 Hz sweep unit changes channel 1's frequency by shadow >> shift.
+        if (sweepTimer_ > 0U)
+        {
+            --sweepTimer_;
+        }
+        if (sweepTimer_ == 0U)
+        {
+            const auto sweep = io_[0x060U];
+            const auto sweepTime = static_cast<std::uint8_t>((sweep >> 4U) & 7U);
+            sweepTimer_ = sweepTime == 0U ? std::uint8_t{8U} : sweepTime;
+            const auto shift = sweep & 7U;
+            const bool decrease = (sweep & 0x08U) != 0U;
+            const auto nextFrequency = [this, shift, decrease]()
+            {
+                const auto delta = sweepShadowFrequency_ >> shift;
+                return decrease ? sweepShadowFrequency_ - delta : sweepShadowFrequency_ + delta;
+            };
+            if (sweepTime != 0U)
+            {
+                const auto frequency = nextFrequency();
+                if (frequency > 2047U)
+                {
+                    soundChannelEnabled_[0] = false;
+                }
+                else if (shift != 0U)
+                {
+                    sweepShadowFrequency_ = frequency;
+                    io_[0x064U] = static_cast<std::uint8_t>(frequency);
+                    io_[0x065U] =
+                        static_cast<std::uint8_t>((io_[0x065U] & ~7U) | (frequency >> 8U));
+                    if (nextFrequency() > 2047U)
+                    {
+                        soundChannelEnabled_[0] = false;
+                    }
+                }
+            }
+        }
+    }
+
+    if (step == 7U)
+    {
+        // The 64 Hz envelope unit steps volume every n ticks.
+        constexpr std::array<std::size_t, 3U> envelopeChannels{0U, 1U, 3U};
+        constexpr std::array<std::uint32_t, 3U> envelopeOffsets{0x063U, 0x069U, 0x079U};
+        for (std::size_t index = 0U; index < envelopeChannels.size(); ++index)
+        {
+            const auto channel = envelopeChannels[index];
+            const auto envelope = io_[envelopeOffsets[index]];
+            const auto period = static_cast<std::uint8_t>(envelope & 7U);
+            if (!soundChannelEnabled_[channel] || period == 0U)
+            {
+                continue;
+            }
+            if (soundEnvelopeTimer_[channel] > 0U)
+            {
+                --soundEnvelopeTimer_[channel];
+            }
+            if (soundEnvelopeTimer_[channel] != 0U)
+            {
+                continue;
+            }
+            soundEnvelopeTimer_[channel] = period;
+            if ((envelope & 0x08U) != 0U && soundVolume_[channel] < 15U)
+            {
+                ++soundVolume_[channel];
+            }
+            else if ((envelope & 0x08U) == 0U && soundVolume_[channel] > 0U)
+            {
+                --soundVolume_[channel];
+            }
+        }
+    }
+}
+
+void EmulatorCore::AdvanceSoundChannels(std::uint32_t cycles)
+{
+    for (std::size_t channel = 0U; channel < soundChannelEnabled_.size(); ++channel)
     {
         if (!soundChannelEnabled_[channel])
         {
-            return 0.0;
+            continue;
         }
-        const auto frequency = static_cast<std::uint16_t>(io_[frequencyOffset] |
-                                                          ((io_[frequencyOffset + 1U] & 7U) << 8U));
-        const auto divider = 2048U - frequency;
-        if (divider == 0U)
+        if (soundTimer_[channel] > cycles)
         {
-            return 0.0;
+            soundTimer_[channel] -= cycles;
+            continue;
         }
-        const auto frequencyHz = 131072.0 / static_cast<double>(divider);
-        soundPhase_[channel] = std::fmod(soundPhase_[channel] + frequencyHz / audioSampleRate, 1.0);
-        const auto duty = static_cast<std::size_t>(io_[dutyOffset] >> 6U);
-        const auto envelope = static_cast<double>(io_[envelopeOffset] >> 4U) / 15.0;
-        return (soundPhase_[channel] < dutyRatios[duty] ? 1.0 : -1.0) * envelope;
-    };
-
-    for (std::size_t sampleIndex = 0U; sampleIndex < sampleCount; ++sampleIndex)
-    {
-        std::array<double, 4U> channelSamples{};
-        channelSamples[0] = squareSample(0U, 0x062U, 0x063U, 0x064U);
-        channelSamples[1] = squareSample(1U, 0x068U, 0x069U, 0x06CU);
-
-        if (soundChannelEnabled_[2] && (io_[0x070U] & 0x80U) != 0U)
+        const auto period = SoundChannelPeriod(channel);
+        const auto elapsed = cycles - soundTimer_[channel];
+        const auto steps = 1U + elapsed / period;
+        soundTimer_[channel] = period - elapsed % period;
+        if (channel < 2U)
         {
-            const auto frequency =
-                static_cast<std::uint16_t>(io_[0x074U] | ((io_[0x075U] & 7U) << 8U));
-            const auto divider = 2048U - frequency;
-            if (divider != 0U)
+            soundPosition_[channel] = (soundPosition_[channel] + steps) % 8U;
+        }
+        else if (channel == 2U)
+        {
+            const auto digits = (io_[0x070U] & 0x20U) != 0U ? 64U : 32U;
+            soundPosition_[2] = (soundPosition_[2] + steps) % digits;
+        }
+        else
+        {
+            // Shift the LFSR right; a carry of 1 outputs high and applies the feedback taps.
+            const auto taps =
+                (io_[0x07CU] & 0x08U) != 0U ? std::uint16_t{0x60U} : std::uint16_t{0x6000U};
+            for (std::uint32_t step = 0U; step < steps; ++step)
             {
-                soundPhase_[2] = std::fmod(
-                    soundPhase_[2] + (65536.0 / static_cast<double>(divider)) / audioSampleRate,
-                    1.0);
-                const auto wavePosition = static_cast<std::size_t>(soundPhase_[2] * 32.0) & 31U;
-                const auto waveByte = io_[0x090U + wavePosition / 2U];
-                const auto waveNibble = static_cast<std::uint8_t>(
-                    (wavePosition & 1U) == 0U ? waveByte >> 4U : waveByte & 0x0FU);
-                constexpr std::array<double, 4U> waveVolume{0.0, 1.0, 0.5, 0.25};
-                const auto volumeCode = static_cast<std::size_t>((io_[0x073U] >> 5U) & 3U);
-                channelSamples[2] =
-                    (static_cast<double>(waveNibble) - 8.0) * waveVolume[volumeCode] / 8.0;
-            }
-        }
-
-        if (soundChannelEnabled_[3])
-        {
-            const auto polynomial = io_[0x07CU];
-            const auto ratioCode = static_cast<unsigned>(polynomial & 7U);
-            const auto divisor = ratioCode == 0U ? 0.5 : static_cast<double>(ratioCode);
-            const auto shift = static_cast<unsigned>(polynomial >> 4U);
-            const auto noiseFrequency =
-                524288.0 / divisor / static_cast<double>(1U << (shift + 1U));
-            soundPhase_[3] += noiseFrequency / audioSampleRate;
-            while (soundPhase_[3] >= 1.0)
-            {
-                soundPhase_[3] -= 1.0;
-                const auto feedback =
-                    static_cast<std::uint16_t>((noiseLfsr_ ^ (noiseLfsr_ >> 1U)) & 1U);
-                noiseLfsr_ = static_cast<std::uint16_t>((noiseLfsr_ >> 1U) | (feedback << 14U));
-                if ((polynomial & (1U << 3U)) != 0U)
+                const bool carry = (noiseLfsr_ & 1U) != 0U;
+                noiseLfsr_ = static_cast<std::uint16_t>(noiseLfsr_ >> 1U);
+                if (carry)
                 {
-                    noiseLfsr_ = static_cast<std::uint16_t>(
-                        (noiseLfsr_ & ~(1U << 6U)) | (static_cast<std::uint32_t>(feedback) << 6U));
+                    noiseLfsr_ = static_cast<std::uint16_t>(noiseLfsr_ ^ taps);
                 }
-            }
-            const auto envelope = static_cast<double>(io_[0x079U] >> 4U) / 15.0;
-            channelSamples[3] = (noiseLfsr_ & 1U) != 0U ? -envelope : envelope;
-        }
-
-        std::int32_t left = 0;
-        std::int32_t right = 0;
-        for (std::size_t channel = 0U; channel < channelSamples.size(); ++channel)
-        {
-            const auto amplitude = static_cast<std::int32_t>(channelSamples[channel] * 4096.0);
-            if ((soundControl & (1U << (channel + 12U))) != 0U)
-            {
-                left += amplitude;
-            }
-            if ((soundControl & (1U << (channel + 8U))) != 0U)
-            {
-                right += amplitude;
+                noiseOutputHigh_ = carry;
             }
         }
-        const auto leftVolume = static_cast<std::int32_t>((soundControl >> 4U) & 7U) + 1;
-        const auto rightVolume = static_cast<std::int32_t>(soundControl & 7U) + 1;
-        left = left * leftVolume / 8;
-        right = right * rightVolume / 8;
+    }
+}
 
-        for (std::size_t fifo = 0U; fifo < soundFifo_.size(); ++fifo)
+void EmulatorCore::AdvanceAudio(std::uint32_t cycles)
+{
+    const bool masterEnabled = (io_[soundControlMasterOffset] & 0x80U) != 0U;
+    while (cycles > 0U)
+    {
+        // Run the sound circuit up to the next output sample, then mix that sample.
+        const auto untilSample = static_cast<std::uint32_t>(
+            (soundSampleClock - audioSampleRemainder_ + audioSampleRate - 1U) / audioSampleRate);
+        const auto chunk = std::min(cycles, std::max(untilSample, 1U));
+        if (masterEnabled)
         {
+            AdvanceSoundChannels(chunk);
+            frameSequencerCycles_ += chunk;
+            while (frameSequencerCycles_ >= frameSequencerPeriod)
+            {
+                frameSequencerCycles_ -= frameSequencerPeriod;
+                ClockFrameSequencer();
+            }
+        }
+        audioSampleRemainder_ += static_cast<std::uint64_t>(chunk) * audioSampleRate;
+        if (audioSampleRemainder_ >= soundSampleClock)
+        {
+            audioSampleRemainder_ -= soundSampleClock;
+            EmitAudioSample();
+        }
+        cycles -= chunk;
+    }
+}
+
+void EmulatorCore::EmitAudioSample()
+{
+    std::int32_t left = 0;
+    std::int32_t right = 0;
+    if ((io_[soundControlMasterOffset] & 0x80U) != 0U)
+    {
+        // Each PSG channel reaches about +/-0x80 at full master volume and 100% ratio; each
+        // Direct Sound FIFO reaches +/-0x200 at 100%.
+        const auto control = RawIo16(soundControlLowOffset);
+        const auto directSoundControl = RawIo16(soundControlHighOffset);
+        std::int32_t psgLeft = 0;
+        std::int32_t psgRight = 0;
+        for (std::size_t channel = 0U; channel < soundChannelEnabled_.size(); ++channel)
+        {
+            const auto level = SoundChannelLevel(channel);
+            if ((control & (1U << (channel + 8U))) != 0U)
+            {
+                psgRight += level;
+            }
+            if ((control & (1U << (channel + 12U))) != 0U)
+            {
+                psgLeft += level;
+            }
+        }
+        psgRight *= static_cast<std::int32_t>(control & 7U) + 1;
+        psgLeft *= static_cast<std::int32_t>((control >> 4U) & 7U) + 1;
+        const auto ratioDivisor = (directSoundControl & 3U) == 0U   ? 4
+                                  : (directSoundControl & 3U) == 1U ? 2
+                                                                    : 1;
+        left = psgLeft / ratioDivisor;
+        right = psgRight / ratioDivisor;
+        for (std::size_t fifo = 0U; fifo < directSoundSample_.size(); ++fifo)
+        {
+            const auto scale = (directSoundControl & (1U << (2U + fifo))) != 0U ? 4 : 2;
+            const auto sample = static_cast<std::int32_t>(directSoundSample_[fifo]) * scale;
+            if ((directSoundControl & (1U << (8U + fifo * 4U))) != 0U)
+            {
+                right += sample;
+            }
+            if ((directSoundControl & (1U << (9U + fifo * 4U))) != 0U)
+            {
+                left += sample;
+            }
+        }
+    }
+    // SOUNDBIAS centres the mix in the 10-bit output range, which clips at 0 and 0x3FF.
+    const auto bias = static_cast<std::int32_t>(RawIo16(soundBiasOffset) & 0x3FEU);
+    const auto output = [bias](std::int32_t value)
+    {
+        const auto clipped = std::clamp(value + bias, 0, 0x3FF) - bias;
+        return static_cast<std::int16_t>(std::clamp(clipped * 64, -32768, 32767));
+    };
+    // Bound the buffer if a caller runs many instructions without collecting samples.
+    constexpr std::size_t maximumBufferedSamples = 4U * audioSampleRate * 2U;
+    if (audioSamples_.size() + 2U <= maximumBufferedSamples)
+    {
+        audioSamples_.push_back(output(left));
+        audioSamples_.push_back(output(right));
+    }
+}
+
+void EmulatorCore::ClockDirectSound(std::size_t timer, std::uint32_t overflows)
+{
+    if ((io_[soundControlMasterOffset] & 0x80U) == 0U)
+    {
+        return;
+    }
+    const auto control = RawIo16(soundControlHighOffset);
+    for (std::size_t fifo = 0U; fifo < soundFifo_.size(); ++fifo)
+    {
+        const auto selectedTimer =
+            static_cast<std::size_t>((control >> (fifo == 0U ? 10U : 14U)) & 1U);
+        if (selectedTimer != timer)
+        {
+            continue;
+        }
+        const auto fifoAddress = ioBase + (fifo == 0U ? soundFifoAOffset : soundFifoBOffset);
+        // Each overflow plays the next FIFO byte; the last byte holds when the FIFO runs dry.
+        const auto samples = std::min(overflows, 64U);
+        for (std::uint32_t sample = 0U; sample < samples; ++sample)
+        {
+            if (soundFifoCount_[fifo] > 0U)
+            {
+                directSoundSample_[fifo] = soundFifo_[fifo][soundFifoRead_[fifo]];
+                soundFifoRead_[fifo] = (soundFifoRead_[fifo] + 1U) % soundFifo_[fifo].size();
+                --soundFifoCount_[fifo];
+            }
             if (soundFifoCount_[fifo] <= 16U)
             {
-                for (std::uint32_t channel = 1U; channel < 4U; ++channel)
+                // A half-empty FIFO requests four more words from the sound DMA channel
+                // pointed at it.
+                for (std::uint32_t channel = 1U; channel <= 2U; ++channel)
                 {
-                    const auto dmaBase = dmaRegisterBase + channel * dmaChannelStride;
-                    if (Read32(dmaBase + 4U) ==
-                        ioBase + (fifo == 0U ? soundFifoAOffset : soundFifoBOffset))
+                    if (dmaDestination_[channel] == fifoAddress)
                     {
                         TriggerDma(channel, DmaEvent::SoundFifo);
                     }
                 }
             }
-            directSoundPhase_[fifo] += directSoundRates[fifo] / audioSampleRate;
-            while (directSoundPhase_[fifo] >= 1.0)
-            {
-                directSoundPhase_[fifo] -= 1.0;
-                if (soundFifoCount_[fifo] != 0U)
-                {
-                    directSoundSample_[fifo] = soundFifo_[fifo][soundFifoRead_[fifo]];
-                    soundFifoRead_[fifo] = (soundFifoRead_[fifo] + 1U) % soundFifo_[fifo].size();
-                    --soundFifoCount_[fifo];
-                }
-                else
-                {
-                    directSoundSample_[fifo] = 0;
-                }
-            }
-            const auto ratio =
-                (directSoundControl & (1U << (fifo == 0U ? 2U : 3U))) != 0U ? 64 : 32;
-            const auto amplitude = static_cast<std::int32_t>(directSoundSample_[fifo]) * ratio;
-            const auto rightRoute = fifo == 0U ? 1U << 8U : 1U << 12U;
-            const auto leftRoute = fifo == 0U ? 1U << 9U : 1U << 13U;
-            if ((directSoundControl & rightRoute) != 0U)
-            {
-                right += amplitude;
-            }
-            if ((directSoundControl & leftRoute) != 0U)
-            {
-                left += amplitude;
-            }
         }
-
-        const auto sampleOffset = sampleIndex * 2U;
-        audioSamples_[sampleOffset] = static_cast<std::int16_t>(std::clamp(left, -32768, 32767));
-        audioSamples_[sampleOffset + 1U] =
-            static_cast<std::int16_t>(std::clamp(right, -32768, 32767));
     }
 }
 
@@ -3053,6 +3519,7 @@ void EmulatorCore::AdvanceVideoCycles(std::uint32_t cycles)
     const auto previousCycle = videoCycles_;
     const auto currentCycle = videoCycles_ + cycles;
     AdvanceTimers(cycles);
+    AdvanceAudio(cycles);
 
     const auto firstLine = previousCycle / cyclesPerScanline;
     const auto lastLine = currentCycle / cyclesPerScanline;
@@ -3179,6 +3646,10 @@ void EmulatorCore::AdvanceTimers(std::uint32_t cycles)
             timerPrescalerPhase_[timer] = static_cast<std::uint16_t>(elapsed % prescaler);
         }
         overflowCounts[timer] = AdvanceTimer(timer, ticks);
+        if (timer < 2U && overflowCounts[timer] != 0U)
+        {
+            ClockDirectSound(timer, overflowCounts[timer]);
+        }
     }
 }
 

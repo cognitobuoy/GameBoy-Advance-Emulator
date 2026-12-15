@@ -22,6 +22,7 @@ namespace gba
 struct AudioOutput::Impl
 {
 #if defined(_WIN32)
+    // Each buffer holds about one emulated frame of 44.1 kHz stereo audio.
     struct Buffer
     {
         std::array<std::int16_t, 1536U> samples{};
@@ -31,8 +32,47 @@ struct AudioOutput::Impl
     };
 
     HWAVEOUT device{nullptr};
-    std::array<Buffer, 4U> buffers{};
+    std::array<Buffer, 8U> buffers{};
     std::size_t nextBuffer{0U};
+
+    [[nodiscard]] bool BufferBusy(const Buffer& buffer) const
+    {
+        return buffer.queued && (buffer.header.dwFlags & WHDR_DONE) == 0U;
+    }
+
+    [[nodiscard]] std::size_t QueuedBufferCount() const
+    {
+        return static_cast<std::size_t>(std::count_if(buffers.begin(), buffers.end(),
+                                                      [this](const Buffer& buffer)
+                                                      { return BufferBusy(buffer); }));
+    }
+
+    // Queues up to one buffer of samples; returns how many samples were queued.
+    [[nodiscard]] std::size_t QueueSamples(std::span<const std::int16_t> samples)
+    {
+        auto& buffer = buffers[nextBuffer];
+        if (BufferBusy(buffer))
+        {
+            return 0U;
+        }
+        const auto sampleCount = std::min(samples.size(), buffer.samples.size()) & ~std::size_t{1U};
+        if (sampleCount == 0U)
+        {
+            return 0U;
+        }
+        std::copy_n(samples.begin(), sampleCount, buffer.samples.begin());
+        buffer.header.dwBufferLength = static_cast<DWORD>(sampleCount * sizeof(std::int16_t));
+        const auto writeResult = waveOutWrite(device, &buffer.header, sizeof(WAVEHDR));
+        if (writeResult != MMSYSERR_NOERROR)
+        {
+            GBA_LOG_WARNING("Could not submit a Windows audio buffer: %u",
+                            static_cast<unsigned>(writeResult));
+            return 0U;
+        }
+        buffer.queued = true;
+        nextBuffer = (nextBuffer + 1U) % buffers.size();
+        return sampleCount;
+    }
 
     Impl()
     {
@@ -168,33 +208,26 @@ void AudioOutput::Submit(std::span<const std::int16_t> interleavedStereoSamples)
     {
         return;
     }
-    for (std::size_t attempt = 0U; attempt < impl_->buffers.size(); ++attempt)
+    if (impl_->QueuedBufferCount() == 0U)
     {
-        auto& buffer = impl_->buffers[impl_->nextBuffer];
-        impl_->nextBuffer = (impl_->nextBuffer + 1U) % impl_->buffers.size();
-        if (buffer.queued && (buffer.header.dwFlags & WHDR_DONE) == 0U)
+        // Nothing is playing (start-up or an underrun): queue two frames of silence first so
+        // small variations in frame timing do not starve the device again.
+        constexpr std::array<std::int16_t, 1470U> silence{};
+        for (int buffer = 0; buffer < 2; ++buffer)
         {
-            continue;
+            [[maybe_unused]] const auto queuedSilence = impl_->QueueSamples(silence);
         }
-        const auto sampleCount =
-            std::min(interleavedStereoSamples.size(), buffer.samples.size()) & ~std::size_t{1U};
-        if (sampleCount == 0U)
+    }
+    // Spread the samples over as many free buffers as they need; if the device is full, the
+    // rest is dropped rather than blocking the UI thread.
+    while (!interleavedStereoSamples.empty())
+    {
+        const auto queued = impl_->QueueSamples(interleavedStereoSamples);
+        if (queued == 0U)
         {
             return;
         }
-        std::copy_n(interleavedStereoSamples.begin(), sampleCount, buffer.samples.begin());
-        buffer.header.dwBufferLength = static_cast<DWORD>(sampleCount * sizeof(std::int16_t));
-        const auto writeResult = waveOutWrite(impl_->device, &buffer.header, sizeof(WAVEHDR));
-        if (writeResult == MMSYSERR_NOERROR)
-        {
-            buffer.queued = true;
-        }
-        else
-        {
-            GBA_LOG_WARNING("Could not submit a Windows audio buffer: %u",
-                            static_cast<unsigned>(writeResult));
-        }
-        return;
+        interleavedStereoSamples = interleavedStereoSamples.subspan(queued);
     }
 #elif defined(GBA_AUDIO_ALSA)
     if (impl_->device == nullptr)

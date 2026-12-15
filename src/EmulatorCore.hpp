@@ -110,7 +110,21 @@ class EmulatorCore
     void RenderScanline(std::uint32_t line);
     void RenderObjects(std::uint32_t line,
                        const std::array<std::uint8_t, screenWidth>& backgroundPriority);
-    void MixAudioFrame();
+    [[nodiscard]] std::uint16_t RawIo16(std::uint32_t offset) const;
+    [[nodiscard]] std::uint32_t RawIo32(std::uint32_t offset) const;
+    [[nodiscard]] bool IsEepromAddress(std::uint32_t address) const;
+    void MarkSaveDirty();
+    [[nodiscard]] std::uint8_t ReadSoundRegister(std::uint32_t offset) const;
+    void WriteSoundRegister(std::uint32_t offset, std::uint8_t value);
+    [[nodiscard]] bool SoundChannelDacEnabled(std::size_t channel) const;
+    [[nodiscard]] std::uint32_t SoundChannelPeriod(std::size_t channel) const;
+    [[nodiscard]] std::int32_t SoundChannelLevel(std::size_t channel) const;
+    void TriggerSoundChannel(std::size_t channel);
+    void ClockFrameSequencer();
+    void ClockDirectSound(std::size_t timer, std::uint32_t overflows);
+    void AdvanceAudio(std::uint32_t cycles);
+    void AdvanceSoundChannels(std::uint32_t cycles);
+    void EmitAudioSample();
 
     memory::Vector<std::uint8_t> rom_;
     memory::Vector<std::uint32_t> pixels_;
@@ -124,16 +138,27 @@ class EmulatorCore
     memory::Vector<std::uint8_t> saveData_;
     memory::Vector<std::uint8_t> eepromCommand_;
     memory::Vector<std::uint8_t> eepromReadBits_;
-    std::array<double, 4U> soundPhase_{};
+    // PSG state: length counters, envelope volumes and timers, cycles until each channel's
+    // next waveform step, and the waveform position (duty step or wave RAM digit).
+    std::array<std::uint32_t, 4U> soundLength_{};
+    std::array<std::uint8_t, 4U> soundVolume_{};
+    std::array<std::uint8_t, 4U> soundEnvelopeTimer_{};
+    std::array<std::uint32_t, 4U> soundTimer_{};
+    std::array<std::uint32_t, 4U> soundPosition_{};
+    std::array<std::uint8_t, 32U> waveRam_{};
+    std::uint32_t sweepShadowFrequency_{0};
+    std::uint8_t sweepTimer_{0};
+    std::uint32_t frameSequencerCycles_{0};
+    std::uint8_t frameSequencerStep_{0};
+    bool noiseOutputHigh_{false};
     std::array<std::array<std::int8_t, 32U>, 2U> soundFifo_{};
     std::array<std::size_t, 2U> soundFifoRead_{};
     std::array<std::size_t, 2U> soundFifoWrite_{};
     std::array<std::size_t, 2U> soundFifoCount_{};
-    std::array<double, 2U> directSoundPhase_{};
     std::array<std::int8_t, 2U> directSoundSample_{};
     std::array<std::uint16_t, 4U> timerCounter_{};
     std::array<std::uint16_t, 4U> timerPrescalerPhase_{};
-    std::uint16_t noiseLfsr_{0x7FFFU};
+    std::uint16_t noiseLfsr_{0x4000U};
     std::uint64_t audioSampleRemainder_{0U};
     std::string savePath_;
     std::uint8_t saveType_{0};
@@ -145,6 +170,11 @@ class EmulatorCore
     std::uint8_t eepromAddressBits_{6};
     mutable std::size_t eepromReadPosition_{0};
     bool saveDirty_{false};
+    std::uint32_t saveIdleFrames_{0};
+    std::uint32_t saveDirtyFrames_{0};
+    // DMA source and destination counters, latched when a channel's enable bit goes 0 -> 1.
+    std::array<std::uint32_t, 4U> dmaSource_{};
+    std::array<std::uint32_t, 4U> dmaDestination_{};
     bool saveTypeInferred_{false};
     std::array<bool, 4U> soundChannelEnabled_{};
     memory::Vector<std::uint8_t> bios_;

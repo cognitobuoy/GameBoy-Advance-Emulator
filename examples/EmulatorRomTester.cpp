@@ -21,6 +21,27 @@ struct Button
     std::uint32_t mask;
 };
 
+// Loudest sample magnitude across all frames, and how many frames produced any non-silent sample.
+struct AudioSummary
+{
+    int peak{0};
+    std::uint32_t audibleFrames{0};
+
+    void Add(const gba::memory::Vector<std::int16_t>& samples)
+    {
+        int framePeak = 0;
+        for (const auto sample : samples)
+        {
+            framePeak = std::max(framePeak, sample < 0 ? -static_cast<int>(sample) : sample);
+        }
+        peak = std::max(peak, framePeak);
+        if (framePeak != 0)
+        {
+            ++audibleFrames;
+        }
+    }
+};
+
 struct FrameSummary
 {
     std::uint64_t hash{14695981039346656037ULL};
@@ -311,9 +332,11 @@ void WriteDiagnostics(std::ostream& output, const gba::EmulatorCoreDiagnostics& 
 
         emulator.SetKeys(0U);
         neutralEmulator.SetKeys(0U);
+        AudioSummary audio;
         for (std::uint32_t frame = 0U; frame < startupFrames; ++frame)
         {
             emulator.RunFrame();
+            audio.Add(emulator.AudioSamples());
             neutralEmulator.RunFrame();
         }
         const auto initial = Summarize(emulator.Pixels());
@@ -329,6 +352,7 @@ void WriteDiagnostics(std::ostream& output, const gba::EmulatorCoreDiagnostics& 
             for (std::uint32_t frame = 0U; frame < framesPerButton; ++frame)
             {
                 emulator.RunFrame();
+                audio.Add(emulator.AudioSamples());
                 neutralEmulator.RunFrame();
             }
             const auto pressed = Summarize(emulator.Pixels());
@@ -376,6 +400,7 @@ void WriteDiagnostics(std::ostream& output, const gba::EmulatorCoreDiagnostics& 
                   << "; final=" << (final.nonBlackPixels == 0U ? "black" : "visible")
                   << "; framebuffer=" << (initial.hash == final.hash ? "unchanged" : "changed")
                   << "; input-effect=" << (inputChangedImage ? "visible" : "not visible")
+                  << "; audio-peak=" << audio.peak << "; audible-frames=" << audio.audibleFrames
                   << "; PC=0x" << std::hex << diagnostics.programCounter << "; DISPCNT=0x"
                   << diagnostics.displayControl << std::dec << "; "
                   << Diagnose(diagnostics, initial, final, inputChangedImage) << '\n';

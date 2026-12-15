@@ -54,7 +54,9 @@ class EmulatorApp
     GLuint badge_{0};
     GLuint gameFrameTexture_{0};
     std::uint32_t gameKeys_{0};
-    std::chrono::steady_clock::time_point lastEmulatorFrame_{};
+    // When the next emulated frame is due; frames are paced against this deadline so the
+    // emulator keeps the GBA's 59.73 Hz rate regardless of the display's refresh rate.
+    std::chrono::steady_clock::time_point nextEmulatorFrame_{};
     int selected_{0};
     bool launchRequested_{false};
     Page page_{Page::Library};

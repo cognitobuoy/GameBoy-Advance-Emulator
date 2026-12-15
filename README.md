@@ -35,6 +35,12 @@ The game scales to fill the window. The controls panel shows your keys and highl
 
 ![A game running in the Nightly Dark theme](docs/screenshots/gameplay.png)
 
+### Save and pick up where you left off
+
+Press <kbd>F5</kbd> to save a checkpoint and <kbd>F8</kbd> to jump back to it. Quit to the library and launch the game again, and the app offers to continue from the checkpoint or start from scratch.
+
+![Saving a state with F5, loading it with F8, and continuing from it after relaunching the game](docs/screenshots/save-state-demo.webp)
+
 ### Make it yours
 
 Change folders, theme, text size, animations, language, controls, and vertical sync. Changes apply immediately and are remembered.
@@ -62,7 +68,7 @@ Settings are saved to your user configuration folder. [docs/CONFIGURATION.md](do
 | In the library | |
 | --- | --- |
 | Arrow keys | Move the selection |
-| <kbd>Enter</kbd> or click the selected tile | Play |
+| <kbd>Enter</kbd> or click the selected tile | Play. When the game has a saved state, choose whether to continue from it or start from scratch |
 | <kbd>/</kbd> or <kbd>Tab</kbd> | Search |
 | <kbd>Esc</kbd> | Clear the search, or quit when it is empty |
 | <kbd>R</kbd> | Rescan the ROM folder |
@@ -86,9 +92,9 @@ The emulator core is written from scratch and is still in progress. It runs ARM 
 
 - text and affine backgrounds, bitmap modes, and sprites
 - DMA, timers, and the full sound unit
-- every cartridge save type
+- every cartridge save type, plus save states
 
-Windows, mosaic, most color effects, affine bitmap modes, and some BIOS calls are not implemented yet, so many commercial games show glitches or do not run. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#emulator-core) for details.
+Windows, mosaic, most color effects, affine bitmap modes, and some BIOS calls (such as ArcTan and the BIOS sound driver) are not implemented yet, so many commercial games show glitches or do not run. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#emulator-core) for details.
 
 ## Documentation
 

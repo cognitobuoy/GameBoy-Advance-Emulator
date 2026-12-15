@@ -7,11 +7,11 @@
 | Path | Responsibility |
 | --- | --- |
 | `src/PlatformEntry.cpp`, `src/Main.cpp` | Platform entry point, startup, and configuration loading. |
-| `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, and the playing screen: top bar, controls panel, and pause menu. |
+| `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, the save-state prompt shown when launching a game, and the playing screen: top bar, controls panel, pause menu, and save-state messages. |
 | `src/SingleInstance.*` | The per-user lock that keeps a second copy of the app from running, and brings the running copy's window forward instead. |
 | `src/KeyCode.*`, `src/KeyBindings.*` | Platform-neutral key codes with config names, and the mapping from keys to GBA buttons. |
-| `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, and cartridge saves. |
-| `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
+| `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, cartridge saves, and save states. |
+| `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, sorting, and the save and save-state paths for each ROM. |
 | `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
 | `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
 | `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `ChoiceDialog`, `AppIconCache`, and `TitleBar`. |
@@ -61,6 +61,8 @@ The system releases the lock when the running copy exits or crashes, so a stale 
 
 Each window backend turns native key codes into `KeyCode` values. On the playing screen, `Escape` toggles the pause menu, `F5` and `F8` save and load the game's checkpoint unless they are bound to a button, and other keys go through `KeyBindings`, which maps each key to at most one GBA button in KEYINPUT bit order. Settings rebinds a button by waiting for the next key press. If another button already uses that key, the two buttons swap keys. `Escape` cancels a rebind and cannot be bound.
 
+In the library, <kbd>Enter</kbd> or a click on the selected tile launches the game. When it has a save state, the launch prompt opens first: the arrow keys and <kbd>Enter</kbd> choose, <kbd>Esc</kbd> cancels, and the library beneath ignores the pointer and scroll wheel until the prompt closes.
+
 While paused, emulation stops and the frame deadline resets, so the game does not run to catch up when it resumes. The controls panel highlights each key cap while its button is held. The top bar shows the measured emulation rate over each second.
 
 ## Game library
@@ -83,9 +85,19 @@ The in-progress native core implements:
 - **CPU:** ARM and Thumb instruction subsets, with every ARM7TDMI processor mode and register bank.
 - **Memory and input:** the common GBA memory regions and keypad input.
 - **Video:** bitmap modes 3–5, mode 0 text backgrounds, mode 1/2 affine backgrounds, and objects.
-- **BIOS:** selected BIOS services.
+- **BIOS:** the commonly used BIOS calls, emulated without a BIOS file.
 - **DMA:** immediate, HBlank, VBlank, and Direct Sound transfers.
 - **Sound and saves:** the sound unit, plus cartridge SRAM, Flash, and EEPROM saves.
+
+### CPU details
+
+The CPU follows ARM7TDMI behavior that games and conformance tests depend on:
+
+- **Program counter reads:** an instruction normally reads PC as its own address + 8 in ARM state; a data-processing instruction that shifts by a register reads it as + 12.
+- **Status restores:** `TST`, `TEQ`, `CMP`, and `CMN` with `PC` as the destination copy `SPSR` into `CPSR`, as the BIOS's exception returns expect.
+- **Misaligned accesses:** word stores ignore address bits 0 and 1. Misaligned word loads rotate the loaded word, and a misaligned `LDRH` rotates the halfword right by eight bits.
+- **Write-back:** a load whose base register is also its destination keeps the loaded value. `STM` with write-back stores the updated base when the base is in the list but not first.
+- **Empty register lists:** `LDM` and `STM` with no registers transfer only `PC` and move the base by 0x40.
 
 ### Timing and video
 
@@ -99,7 +111,7 @@ The in-progress native core implements:
 - **Startup state:** no BIOS file is run, so the core starts the cartridge with the registers the BIOS boot leaves behind: System mode with the BIOS stack pointers, `SOUNDBIAS` at `0x200`, and `RCNT` at `0x8000`. Some games read `RCNT` to tell a normal start from a link-cable start.
 - **IRQ handling:** hardware interrupts are taken as real IRQ exceptions. No BIOS file is needed: a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`.
 - **Halt and IntrWait:** both stop the CPU until an interrupt. IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware.
-- **BIOS calls:** these are emulated in C++ with estimated cycle costs. BgAffineSet and ObjAffineSet use a 256-step sine table in 1.14 fixed point, as the BIOS does.
+- **BIOS calls:** these are emulated in C++ with estimated cycle costs. The supported calls are RegisterRamReset, Halt, IntrWait, VBlankIntrWait, Div, DivArm, Sqrt, CpuSet, CpuFastSet, BgAffineSet, ObjAffineSet, BitUnPack, LZ77UnComp, HuffUnComp, and RLUnComp (each decompressor in its WRAM and VRAM forms where the BIOS has both). BgAffineSet and ObjAffineSet use a 256-step sine table in 1.14 fixed point, as the BIOS does. HuffUnComp accepts 4- and 8-bit data and stops at a bounded input length, so a broken tree cannot hang the emulator. Other calls return without effect; the first one a game makes is logged as a warning and reported in the core's diagnostics.
 
 ### Sound
 
@@ -122,13 +134,14 @@ The sound unit follows GBATEK:
 - **Contents:** `SaveState` captures everything that changes while a game runs: CPU registers and banks, memory, video, timers, DMA, sound, the current picture, and the cartridge save chip with its command state. The ROM, BIOS, and save path come from `Load` and are left out. `VisitState` lists the fields once, and saving and loading both walk that list, so the two cannot drift apart.
 - **Format:** a magic text and format version, the ROM's size and FNV-1a hash, the fields in little-endian order, and a hash of everything before it. Bump the version whenever the field list changes.
 - **Loading:** `LoadState` refuses damaged states and states from another ROM or version. It snapshots the machine first and restores it if the new state does not fit, for example a buffer of the wrong size. Restored save memory is marked dirty, so the `.sav` file follows the checkpoint.
-- **Files:** state files are written to a temporary file and swapped in, like cartridge saves. The app keeps one per game, at `RomStatePath()`.
+- **Files:** state files are written to a temporary file and swapped in, like cartridge saves. The app keeps one per game, at `RomStatePath()`: a `states` folder inside the save folder, with the ROM's name and a `.state` extension.
 - **Launching:** when the chosen game has a state file, the library asks whether to continue from it, start the game from scratch (a normal boot, with the cartridge save), or cancel. Starting from scratch keeps the state file, so <kbd>F8</kbd> can still load it.
 
 ### Known gaps
 
 - the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
-- some BIOS calls, such as ArcTan and ArcTan2
+- some BIOS calls: SoftReset, Stop, ArcTan and ArcTan2, GetBiosChecksum, the Diff unfilters, MultiBoot, and the BIOS sound driver
+- the BIOS's open-bus value after a BIOS call
 - windows and mosaic
 - color effects other than semi-transparent objects
 - affine bitmap modes

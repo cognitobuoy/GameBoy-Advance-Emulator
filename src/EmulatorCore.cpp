@@ -441,10 +441,13 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
                                               : std::filesystem::path(saveDirectory) / saveFileName;
     savePath_ = saveFilePath.string();
     eepromAddressBits_ = 6U;
-    std::error_code fileSizeError;
-    const auto existingSaveSize = std::filesystem::file_size(saveFilePath, fileSizeError);
-    if (!fileSizeError)
+    // The existing save's size identifies the chip when the ROM has no save marker. Open it once
+    // and read the size from the stream, then reuse the stream to load the data.
+    std::ifstream saveFile(saveFilePath, std::ios::binary | std::ios::ate);
+    const auto saveLength = saveFile ? static_cast<std::streamoff>(saveFile.tellg()) : -1;
+    if (saveLength >= 0)
     {
+        const auto existingSaveSize = static_cast<std::uintmax_t>(saveLength);
         if (saveTypeInferred_)
         {
             if (existingSaveSize == 512U || existingSaveSize == 8U * 1024U)
@@ -481,24 +484,15 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory)
                               ? eepromAddressBits_ == 6U ? 512U : 8U * 1024U
                               : 0U;
     saveData_.assign(saveSize, 0xFFU);
-    if (saveSize != 0U)
+    if (saveSize != 0U && saveLength > 0)
     {
-        std::ifstream saveFile(savePath_, std::ios::binary | std::ios::ate);
-        if (saveFile)
-        {
-            const auto saveLength = saveFile.tellg();
-            if (saveLength > 0)
-            {
-                const auto copyLength =
-                    std::min<std::size_t>(saveData_.size(), static_cast<std::size_t>(saveLength));
-                saveFile.seekg(0);
-                [[maybe_unused]] const bool saveRead =
-                    saveFile
-                        .read(reinterpret_cast<char*>(saveData_.data()),
-                              static_cast<std::streamsize>(copyLength))
-                        .good();
-            }
-        }
+        const auto copyLength =
+            std::min<std::size_t>(saveData_.size(), static_cast<std::size_t>(saveLength));
+        saveFile.seekg(0);
+        [[maybe_unused]] const bool saveRead = saveFile
+                                                   .read(reinterpret_cast<char*>(saveData_.data()),
+                                                         static_cast<std::streamsize>(copyLength))
+                                                   .good();
     }
     eepromCommand_.clear();
     eepromReadBits_.clear();

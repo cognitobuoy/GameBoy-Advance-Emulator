@@ -328,6 +328,14 @@ void EmitSoundOn(ArmRomBuilder& builder)
     EmitStore16(builder, soundControlMasterAddress, 0x0080U);
 }
 
+// Reads a file's size through a stream. clang-tidy's analyzer misreports MSVC's
+// std::filesystem::file_size (EnumCastOutOfRange on its internal stat flags).
+[[nodiscard]] std::streamoff FileSize(const std::filesystem::path& path)
+{
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    return file ? static_cast<std::streamoff>(file.tellg()) : -1;
+}
+
 [[nodiscard]] bool HasPositiveAndNegativeSamples(const gba::memory::Vector<std::int16_t>& samples)
 {
     return std::any_of(samples.begin(), samples.end(),
@@ -1850,7 +1858,7 @@ TEST_CASE("EEPROM DMA writes and reads a serial save block")
     }
     const auto savePath = saveDirectory / "gba-emulator-eeprom-dma.sav";
     REQUIRE(std::filesystem::exists(savePath));
-    REQUIRE(std::filesystem::file_size(savePath) == 512U);
+    REQUIRE(FileSize(savePath) == std::streamoff{512});
     std::array<std::uint8_t, 512U> savedData{};
     std::ifstream saveFile(savePath, std::ios::binary);
     REQUIRE(saveFile.read(reinterpret_cast<char*>(savedData.data()),
@@ -2523,7 +2531,7 @@ TEST_CASE("128 KiB Flash reports its ID, switches banks, and erases sectors")
     REQUIRE(emulator.Unload());
     auto savePath = rom.Path();
     savePath.replace_extension(".sav");
-    REQUIRE(std::filesystem::file_size(savePath) == 128U * 1024U);
+    REQUIRE(FileSize(savePath) == std::streamoff{128 * 1024});
 }
 
 TEST_CASE("EEPROM on a 32 MiB cartridge leaves ROM readable below 0x0DFFFF00")
@@ -2573,7 +2581,7 @@ TEST_CASE("Changed saves are written after the game stops writing, without a tem
         emulator.RunFrame();
     }
     REQUIRE(std::filesystem::exists(savePath));
-    REQUIRE(std::filesystem::file_size(savePath) == 32U * 1024U);
+    REQUIRE(FileSize(savePath) == std::streamoff{32 * 1024});
     REQUIRE_FALSE(std::filesystem::exists(temporaryPath));
     std::array<char, 1U> firstByte{};
     {

@@ -136,6 +136,7 @@ set(APP_SOURCES
   src/pages/SettingsPage.cpp
   src/RomLibrary.cpp
   src/RomThumbnails.cpp
+  src/SingleInstance.cpp
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Window.cpp

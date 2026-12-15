@@ -17,6 +17,7 @@ A desktop Game Boy Advance emulator built around your game collection. Point it 
 - **Smooth, optional animations.** Hover, selection, page transitions, and loading shimmer. You can turn them all off.
 - **Saves that survive crashes.** SRAM, Flash, and EEPROM saves go to a separate folder shortly after the game changes them. Each save is written to a new file first and then swapped in, so an interrupted write never corrupts a save.
 - **Save states.** Press <kbd>F5</kbd> to save a checkpoint of the running game at any moment and <kbd>F8</kbd> to jump back to it, even after closing the app. Each game keeps one checkpoint, and launching a game that has one asks whether to continue from it or start from scratch.
+- **One window at a time.** Opening the app while it is already running brings the open window to the front instead of starting a second copy, so two copies never fight over your saves.
 - **English and Spanish.** Switch the language from Settings.
 - **Windows and Linux.** Native Win32 on Windows and GLFW on Linux, both with a themed title bar.
 

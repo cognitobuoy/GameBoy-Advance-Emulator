@@ -8,6 +8,7 @@
 | --- | --- |
 | `src/PlatformEntry.cpp`, `src/Main.cpp` | Platform entry point, startup, and configuration loading. |
 | `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, and the playing screen: top bar, controls panel, and pause menu. |
+| `src/SingleInstance.*` | The per-user lock that keeps a second copy of the app from running, and brings the running copy's window forward instead. |
 | `src/KeyCode.*`, `src/KeyBindings.*` | Platform-neutral key codes with config names, and the mapping from keys to GBA buttons. |
 | `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, and cartridge saves. |
 | `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, and sorting. |
@@ -46,6 +47,15 @@ Scroll areas reserve a gutter on the right: the scroll bar track, its inset from
 ### App icon
 
 `AppIcon` draws the handheld-console icon into RGBA pixels with 4 x 4 supersampling. `AppIconColorsFor` takes its colors from the theme: the body uses the text color, and the screen, hills, and buttons use the accent colors. Below 28 pixels the fine details (speaker grille, power light, sun, Start and Select) are left out. Because the renderer samples images without smoothing, `components::AppIconCache` makes a texture at each exact size drawn, for the title bar badge and the empty library, and rebuilds them when the theme's colors change. `EmulatorApp` also passes several sizes to `Window::SetIcon` on each theme change; Win32 builds alpha icons for `WM_SETICON`, and GLFW calls `glfwSetWindowIcon`. The `assets/app_icon.*` files hold the same design in fixed colors, for the executable file and the desktop launcher, which cannot change at runtime.
+
+## Single instance
+
+Only one copy of the app runs per user, so two copies never write the same saves, save states, settings, or thumbnail cache. Before loading the config, `RunEmulatorApp` constructs a `SingleInstance`:
+
+- **Windows:** a session-local named mutex marks the running copy, which also records its process ID in a small named shared-memory block. A later copy finds that process's visible top-level window, restores it if minimized, brings it to the front, and exits.
+- **Linux and other systems:** the running copy holds an `flock` on a lock file in `$XDG_RUNTIME_DIR` (or `/tmp`, named with the user ID) and writes its process ID there. A later copy exits after logging that the app is already running; it does not raise the existing window.
+
+The system releases the lock when the running copy exits or crashes, so a stale lock never blocks the next start. If the later copy cannot find a window to show, for example while the first copy is still starting, it reports that the app is already running.
 
 ## Input and the playing screen
 

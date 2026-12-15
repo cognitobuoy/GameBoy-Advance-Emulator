@@ -30,6 +30,7 @@ set(TEST_SOURCES
   RomLibraryTests.cpp
   UIStateTests.cpp
   MemoryArenaTests.cpp
+  SingleInstanceTests.cpp
   ../src/Config.cpp
   ../src/KeyBindings.cpp
   ../src/KeyCode.cpp
@@ -38,6 +39,7 @@ set(TEST_SOURCES
   ../src/MemoryArena.cpp
   ../src/RomLibrary.cpp
   ../src/RomThumbnails.cpp
+  ../src/SingleInstance.cpp
   ../src/UI/Animation.cpp
   ../src/UI/Renderer2D.cpp
   ../src/UI/TextEdit.cpp

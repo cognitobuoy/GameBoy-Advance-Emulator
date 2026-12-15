@@ -2,6 +2,7 @@
 #include "EmulatorApp.hpp"
 #include "Localization.hpp"
 #include "Logger.hpp"
+#include "SingleInstance.hpp"
 
 #include <cstdlib>
 #include <utility>
@@ -10,6 +11,21 @@
 {
     try
     {
+        // Only one copy may run, so two never write the same saves or settings. Opening the app
+        // again brings the running copy to the front instead.
+        const gba::SingleInstance instance(gba::applicationInstanceName);
+        if (!instance.IsPrimary())
+        {
+            if (instance.ActivatePrimaryWindow())
+            {
+                GBA_LOG_INFO("The emulator is already running; showing its window");
+            }
+            else
+            {
+                GBA_LOG_ERROR("Game Boy Advance Emulator is already running.");
+            }
+            return EXIT_SUCCESS;
+        }
         gba::AppConfig defaults;
         defaults.locale = gba::SystemLanguageFromEnvironment();
         const auto loadedConfig = gba::LoadConfigFromArgs(argc, argv, std::move(defaults));

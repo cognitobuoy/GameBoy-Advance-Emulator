@@ -19,6 +19,7 @@ set(TEST_SOURCES
   EmulatorRomIntegrationTests.cpp
   RomLibraryTests.cpp
   UIStateTests.cpp
+  MemoryArenaTests.cpp
   ../src/Config.cpp
   ../src/KeyBindings.cpp
   ../src/KeyCode.cpp
@@ -65,3 +66,29 @@ else()
   include(Catch)
   catch_discover_tests(${TEST_TARGET} DISCOVERY_MODE PRE_TEST)
 endif()
+
+# End-to-end UI tests open a real OpenGL 4.6 window and drive every widget with a simulated
+# pointer. On machines without such a driver (headless CI) every case is skipped, and Catch2
+# exits with code 4, which CTest reports as skipped rather than failed.
+set(UI_E2E_TEST_SOURCES
+  UIEndToEndTests.cpp
+  ${UI_COMPONENT_SOURCES}
+  ${UI_LAYER_SOURCES}
+  src/Config.cpp
+  src/KeyBindings.cpp
+  src/KeyCode.cpp
+  src/Logger.cpp
+  src/MemoryArena.cpp
+  src/Window.cpp
+)
+list(TRANSFORM UI_E2E_TEST_SOURCES PREPEND "${PROJECT_SOURCE_DIR}/" REGEX "^src/")
+add_executable(${UI_E2E_TEST_TARGET} ${UI_E2E_TEST_SOURCES})
+set_target_properties(${UI_E2E_TEST_TARGET} PROPERTIES OUTPUT_NAME ui-e2e-tests)
+target_link_libraries(${UI_E2E_TEST_TARGET} PRIVATE ${PROJECT_LIBRARIES} Catch2::Catch2WithMain)
+target_include_directories(${UI_E2E_TEST_TARGET} SYSTEM PRIVATE ${Catch2_SOURCE_DIR}/src)
+target_include_directories(${UI_E2E_TEST_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(${UI_E2E_TEST_TARGET} PRIVATE -Wno-error=c2y-extensions)
+endif()
+add_test(NAME ${UI_E2E_TEST_TARGET} COMMAND ${UI_E2E_TEST_TARGET})
+set_tests_properties(${UI_E2E_TEST_TARGET} PROPERTIES SKIP_RETURN_CODE 4 LABELS ui-e2e)

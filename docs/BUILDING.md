@@ -101,7 +101,9 @@ ctest --preset dev-clang-sanitizers
 
 The `dev-clang` preset does not build tests. The `windows-msvc` and `windows-msvc-release` presets do; run the matching `ctest --preset` command after building.
 
-The tests do not create an OpenGL context. They cover:
+There are two test executables.
+
+`project-tests` (the `ProjectTests` target) does not create an OpenGL context. It covers:
 
 - **Configuration:** config parsing, path resolution, the bundled themes, control bindings, and ignored legacy layout keys.
 - **Emulator core:** synthetic ROM execution for the implemented ARM and Thumb operations, plus:
@@ -113,6 +115,21 @@ The tests do not create an OpenGL context. They cover:
 - **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
 - **UI state:** animation helpers, text editing, text roles, theme shapes, key names, and key binding.
 - **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
+- **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
+
+`ui-e2e-tests` (the `UIEndToEndTests` target, CTest label `ui-e2e`) tests the UI toolkit end to end. Each case opens a real OpenGL 4.6 window and draws into an offscreen framebuffer, so the window is minimized and never needs to be visible. A simulated pointer drives the widgets frame by frame. The tests check what each widget reports and the pixels it draws:
+
+- **Buttons:** a primary and a tonal button report one click per press. A press that starts outside a button doesn't click it. Each button shows its hover and pressed colors.
+- **Layout:** cards draw their fill and outline and pad their children. Flex rows share space by basis and grow, and spacers move the next widget down.
+- **Text:** body text wraps to its column. Each text role has its own size and opacity, and section labels draw their accent bar.
+- **Choices:** radio groups, dropdowns (open, pick, close), and the theme picker (palette previews and selection).
+- **Text input:** a field takes focus when clicked and draws typed text inside its edges, even past its width. Clicking elsewhere removes focus.
+- **Scroll areas:** they hide and ignore content outside their visible region, keep the offset in range, and scroll by clicking or dragging the scroll bar.
+- **Other drawing:** key caps blend toward the accent color when highlighted, images draw their pixels, and the title bar reports its buttons, window moves, and resize edges.
+- **Animation:** hover feedback eases in over several frames and then settles.
+- **Memory:** drawing the same screen for 3,000 frames does not grow live or committed memory.
+
+Without an OpenGL 4.6 driver, for example on headless CI runners, every case is skipped and CTest reports the test as skipped, not failed. Run only these tests with `ctest --preset windows-msvc -L ui-e2e`.
 
 ## Demos
 

@@ -4108,7 +4108,9 @@ void EmulatorCore::RenderScanline(std::uint32_t line)
                     const auto packed =
                         vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
                     const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
-                    colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 8U) & 15U) * 16U;
+                    // Map entry bits 12-15 select the 16-color palette bank; bits 10-11 are
+                    // the flip flags and bits 0-9 the tile number.
+                    colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 12U) & 15U) * 16U;
                 }
                 // Palette index zero is transparent for a tile layer, exposing layers below.
                 if (colorIndex != 0U)

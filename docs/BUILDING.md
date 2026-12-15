@@ -62,6 +62,13 @@ The Release preset builds the optimized application and tests without developmen
   - Controls whether `UIDemo`, `Renderer2DDemo`, and the ROM tools are generated.
   - Defaults to `ON`; the Release preset turns it off.
   - Pass `-DGBA_EMULATOR_BUILD_EXAMPLES=ON` to include the examples in a Release build.
+- `GBA_EMULATOR_SANITIZERS`
+  - Builds with AddressSanitizer and UndefinedBehaviorSanitizer.
+  - Defaults to `GBA_EMULATOR_DEVELOPMENT`; the `dev-clang-sanitizers` preset turns it on and the other presets turn it off.
+  - Needs GCC or Clang with GNU-style options. With MSVC or clang-cl, CMake prints a warning and builds without sanitizers.
+- `GBA_EMULATOR_IPO`
+  - Uses link-time optimization in Release, RelWithDebInfo, and MinSizeRel builds. Sanitizer builds never use it.
+  - Defaults to `ON` for MSVC (`cl.exe`) and `OFF` for other compilers. Clang's ThinLTO on Windows currently crashes the test suite at startup, so check the tests pass before turning it on for Clang or GCC.
 - `GBA_EMULATOR_VERSION`
   - Embeds a numeric version (`major.minor`, optionally followed by patch and tweak numbers) and shows it in the app.
   - The default is `1.0.0`.
@@ -76,6 +83,18 @@ For a GitHub Actions release triggered by a `v1.2.3` tag, pass the tag without i
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
   -DGBA_EMULATOR_VERSION="${GITHUB_REF_NAME#v}"
 ```
+
+### Compiler and linker settings
+
+`cmake/ProjectOptions.cmake` sets the warning, hardening, and linker options for every project executable. It picks them by the compiler's command-line style:
+
+| Compiler | Compile options | Link options |
+| --- | --- | --- |
+| MSVC (`cl.exe`) | `/W4 /WX /permissive- /utf-8 /sdl /GS /guard:cf`, standard-conformance `/Zc` switches, `/MP` with Visual Studio generators, and `/Gy /Gw` in optimized builds | `/DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF /INCREMENTAL:NO`, `/CETCOMPAT` on x86 and x64, and `/OPT:REF /OPT:ICF` in optimized builds |
+| clang-cl | The MSVC options except `/sdl` and the `/Zc` switches, plus the stricter Clang warnings used by the GNU-style build | Same as MSVC |
+| GCC and Clang | `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror` and related warnings, `-O1` in Debug, and section splitting in optimized builds. Hardening flags are added only when the compiler accepts them: `-fstack-protector-strong` and `-ftrivial-auto-var-init=zero` everywhere, `-fstack-clash-protection` and `-fcf-protection=full` outside Windows, and `-D_FORTIFY_SOURCE=3` on Linux without sanitizers | On Linux: position-independent executables, `-z relro -z now -z noexecstack`, `--as-needed`, and `--gc-sections -O1` in optimized builds. On macOS: `-dead_strip`. With Clang on Windows: lld-link with `/DYNAMICBASE /NXCOMPAT /CETCOMPAT`, and `/OPT:REF /OPT:ICF` in optimized builds |
+
+CMake supplies each build type's optimization and debug-information flags, such as `-O3 -DNDEBUG` or `/O2`. Release builds carry no debug information; use `RelWithDebInfo` to profile an optimized build.
 
 The CMake executable targets are `GameBoyAdvanceEmulator`, `UIDemo`, and `Renderer2DDemo`. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary. Windows adds the `.exe` suffix.
 

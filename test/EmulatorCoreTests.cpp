@@ -842,6 +842,36 @@ TEST_CASE("Mode 0 renders a palette-colored text tile")
     REQUIRE(pixels.front() == ExpandedColor(31));
 }
 
+TEST_CASE("Mode 0 text tiles take their palette bank from map entry bits 12-15")
+{
+    ArmRomBuilder builder;
+    builder.EmitMode(0x100U);
+    builder.LoadLiteral(0U, backgroundControlAddress);
+    builder.LoadLiteral(1U, 4U); // Character block 1, 4bpp tiles, screen block 0.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, paletteAddress);
+    builder.LoadLiteral(1U, 31U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 0x02U)); // Bank 0, color 1 is red.
+    builder.LoadLiteral(1U, 0x03E0U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 0x62U)); // Bank 3, color 1 is green.
+    builder.LoadLiteral(0U, videoRamAddress + 0x4000U);
+    builder.LoadLiteral(1U, 0x0001U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // Tile 0, pixel (0, 0) uses color 1.
+    builder.LoadLiteral(1U, 0x1000U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 0x1EU)); // Tile 0, pixel (7, 7) uses color 1.
+    builder.LoadLiteral(0U, videoRamAddress);
+    builder.LoadLiteral(1U, 0x3000U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // Map (0, 0): tile 0, palette bank 3.
+    builder.LoadLiteral(1U, 0x0C00U);
+    // Map (1, 0): tile 0 flipped both ways, palette bank 0. The flip bits are not bank bits.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 0x02U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-mode0-palette-bank.gba");
+    REQUIRE(pixels[0] == ExpandedColor(0x03E0U));
+    REQUIRE(pixels[8] == ExpandedColor(31U));
+}
+
 TEST_CASE("Mode 1 renders an affine tiled background")
 {
     ArmRomBuilder builder;

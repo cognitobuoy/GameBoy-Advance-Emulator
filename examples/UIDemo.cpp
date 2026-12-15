@@ -131,25 +131,22 @@
             const bool mousePressed = cursorAvailable && window.LeftMousePressed();
             int logicalWidth = 0, logicalHeight = 0;
             window.WindowSize(logicalWidth, logicalHeight);
+            float displayScale = 1.0F;
             if (logicalWidth > 0 && logicalHeight > 0)
             {
                 mouseX *= static_cast<double>(width) / static_cast<double>(logicalWidth);
                 mouseY *= static_cast<double>(height) / static_cast<double>(logicalHeight);
+                displayScale =
+                    std::min(static_cast<float>(width) / static_cast<float>(logicalWidth),
+                             static_cast<float>(height) / static_cast<float>(logicalHeight));
             }
 
-            const float scale = std::clamp(
-                std::min(static_cast<float>(width) / 1000.0F, static_cast<float>(height) / 720.0F),
-                0.6F, 1.35F);
+            // Like the app, size everything for the display, not the window, so resizing the
+            // window reflows the demo instead of enlarging it.
             auto theme = baseTheme;
             gba::SetColorTheme(theme, availableThemes[selectedThemeOption]);
-            theme.componentScale = baseTheme.componentScale * scale;
-            theme.componentSpacing = baseTheme.componentSpacing * scale;
-            theme.componentPadding = baseTheme.componentPadding * scale;
-            theme.margin = baseTheme.margin * scale;
-            theme.radius = baseTheme.radius * scale;
-            theme.borderWidth = baseTheme.borderWidth * scale;
-            theme.controlHeight = baseTheme.controlHeight * scale;
-            theme.buttonRadius = baseTheme.buttonRadius * scale;
+            theme = gba::ThemeForDisplay(theme, displayScale);
+            const float scale = theme.componentScale;
             ui.SetTheme(theme);
             const auto& activeTheme = ui.Theme();
             appIcons.SetColors(gba::AppIconColorsFor(activeTheme));

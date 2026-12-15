@@ -105,7 +105,7 @@ There are two test executables.
 
 `project-tests` (the `ProjectTests` target) does not create an OpenGL context. It covers:
 
-- **Configuration:** config parsing, path resolution, the bundled themes, control bindings, and ignored legacy layout keys.
+- **Configuration:** config parsing, path resolution, the bundled themes, control bindings, the font scale, and ignored legacy layout keys.
 - **Emulator core:** synthetic ROM execution for the implemented ARM and Thumb operations, plus:
   - processor-mode register banks and IRQ exceptions
   - memory wait-state timing, immediate and timed DMA, BIOS calls, and keypad input
@@ -113,7 +113,7 @@ There are two test executables.
   - save media
   - scanline effects, text backgrounds, bitmap modes, and basic objects
 - **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
-- **UI state:** animation helpers, text editing, text roles, theme shapes, key names, key binding, and the app icon's colors and drawing.
+- **UI state:** animation helpers, text editing, text roles, theme shapes, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
 - **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
 - **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
 
@@ -121,7 +121,7 @@ There are two test executables.
 
 - **Buttons:** a primary and a tonal button report one click per press. A press that starts outside a button doesn't click it. Each button shows its hover and pressed colors.
 - **Layout:** cards draw their fill and outline and pad their children. Flex rows share space by basis and grow, and spacers move the next widget down.
-- **Text:** body text wraps to its column. Each text role has its own size and opacity, and section labels draw their accent bar.
+- **Text:** body text wraps to its column. Each text role has its own size and opacity, and section labels draw their accent bar. Button text keeps its pixel height whether its row is narrow or wide, and a larger text size draws taller glyphs in taller controls.
 - **Choices:** radio groups, dropdowns (open, pick, close), and the theme picker (palette previews and selection).
 - **Text input:** a field takes focus when clicked and draws typed text inside its edges, even past its width. Clicking elsewhere removes focus.
 - **Scroll areas:** they hide and ignore content outside their visible region, leave a gap before the scroll bar, keep the offset in range, and scroll by clicking or dragging the scroll bar.

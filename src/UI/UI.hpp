@@ -69,10 +69,14 @@ struct UITheme
     Color mutedText{101.0F / 255.0F, 112.0F / 255.0F, 135.0F / 255.0F, 1.0F};
     Color accent{79.0F / 255.0F, 70.0F / 255.0F, 229.0F / 255.0F, 1.0F};
     Color accentText{1.0F, 1.0F, 1.0F, 1.0F};
-    // The current UI scale: the window-size scale the app computes each frame.
+    // The current UI scale: the display's pixel density, set by ThemeForDisplay. It never
+    // follows the window's size, so a larger window shows more content, not larger controls.
     float componentScale{1.0F};
+    // Multiplies the size of every text role; chosen on the Settings page or with font_scale.
+    float textScale{1.0F};
     float componentSpacing{16.0F};
     float componentPadding{20.0F};
+    // The window's size when the app opens.
     float baseWindowWidth{960.0F};
     float baseWindowHeight{700.0F};
     float margin{24.0F};
@@ -81,9 +85,6 @@ struct UITheme
     float controlHeight{40.0F};
     float buttonRadius{20.0F};
     float hoverBrightness{0.05F};
-    float minimumViewportScale{0.65F};
-    float maximumViewportScale{1.35F};
-    float minimumComponentScale{0.5F};
     float scrollWheelStep{48.0F};
     // Space between scrolled content and the scroll bar, at a component scale of 1.
     float scrollBarGap{10.0F};
@@ -107,6 +108,14 @@ struct UITheme
 };
 
 inline constexpr UITheme defaultUITheme{};
+inline constexpr float minimumTextScale{0.75F};
+inline constexpr float maximumTextScale{2.0F};
+
+// Sizes theme for a display whose framebuffer has displayScale pixels per window unit: lengths
+// grow with the display's density and text also with theme.textScale. The window's size plays
+// no part, so resizing changes how much fits, never how large text and controls are. Controls
+// grow just enough to hold their label at large text sizes.
+[[nodiscard]] UITheme ThemeForDisplay(UITheme theme, float displayScale);
 
 class UI
 {
@@ -135,10 +144,10 @@ class UI
     {
         return renderer_;
     }
-    // Text metrics and drawing at the current UI scale.
+    // Text metrics and drawing at the current UI scale and text size.
     [[nodiscard]] Typography Type() const
     {
-        return {theme_.componentScale};
+        return {theme_.componentScale * theme_.textScale};
     }
     // Seconds since the UI was created, advanced by each BeginFrame.
     [[nodiscard]] double Time() const

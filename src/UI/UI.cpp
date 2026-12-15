@@ -5,6 +5,23 @@
 
 namespace gba
 {
+UITheme ThemeForDisplay(UITheme theme, float displayScale)
+{
+    const float scale = std::max(0.5F, std::isfinite(displayScale) ? displayScale : 1.0F);
+    theme.componentScale = scale;
+    theme.textScale = std::clamp(std::isfinite(theme.textScale) ? theme.textScale : 1.0F,
+                                 minimumTextScale, maximumTextScale);
+    theme.componentSpacing *= scale;
+    theme.componentPadding *= scale;
+    theme.margin *= scale;
+    theme.radius *= scale;
+    theme.borderWidth *= scale;
+    // Leave room above and below a button's label however large the text is.
+    const float labelHeight = Typography{scale * theme.textScale}.Height(TextRole::Label);
+    theme.controlHeight = std::max(theme.controlHeight * scale, labelHeight + 20.0F * scale);
+    return theme;
+}
+
 void UI::BeginFrame(float mouseX, float mouseY, bool mousePressed, float viewportWidth,
                     float viewportHeight, float deltaSeconds, bool animationsEnabled)
 {
@@ -592,7 +609,10 @@ bool UI::RadioButton(std::string_view label, bool selected, float basis, float h
         renderer_.DrawRoundedQuad(x, y, width, resolvedHeight, radius,
                                   animation::WithOpacity(theme_.cardSelected, hover));
     }
-    const float size = std::min(theme_.radioSize * scale, resolvedHeight * 0.8F);
+    const Typography type = Type();
+    // The dot grows with large text so it stays in proportion to its label.
+    const float size = std::min(std::max(theme_.radioSize * scale, type.Height(TextRole::Body)),
+                                resolvedHeight * 0.8F);
     const float padding = 10.0F * scale;
     const float circleX = x + padding;
     const float circleY = y + (resolvedHeight - size) * 0.5F;
@@ -608,7 +628,6 @@ bool UI::RadioButton(std::string_view label, bool selected, float basis, float h
         renderer_.DrawRoundedQuad(circleX + (size - dot) * 0.5F, circleY + (size - dot) * 0.5F, dot,
                                   dot, dot * 0.5F, theme_.accent);
     }
-    const Typography type = Type();
     const float textX = circleX + size + padding;
     const auto visible =
         type.Fit(label, TextRole::Body, std::max(0.0F, x + width - padding - textX));

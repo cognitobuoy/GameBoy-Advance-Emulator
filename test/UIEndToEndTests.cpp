@@ -219,6 +219,23 @@ class UIHarness
         return count;
     }
 
+    // How many rows inside rect hold at least one pixel near color: the height of drawn text.
+    [[nodiscard]] int InkRows(const gba::Rect& rect, gba::Color color, int tolerance = 4) const
+    {
+        int rows = 0;
+        const auto top = static_cast<int>(std::ceil(rect.y));
+        const auto bottom = static_cast<int>(std::ceil(rect.y + rect.height));
+        for (int row = top; row < bottom; ++row)
+        {
+            if (CountNear({rect.x, static_cast<float>(row), rect.width, 1.0F}, color, tolerance) >
+                0)
+            {
+                ++rows;
+            }
+        }
+        return rows;
+    }
+
   private:
     void ReleaseFramebuffer()
     {
@@ -1073,4 +1090,54 @@ TEST_CASE("The app icon is drawn in the current theme and rebuilt when it change
     CHECK(Near(body(), gba::AppIconColorsFor(light).body));
     icons.SetColors(gba::AppIconColorsFor(light));
     CHECK(icons.Texture(32) == texture);
+}
+
+TEST_CASE("Text keeps its pixel size while buttons follow the space they are given", "[ui-e2e]")
+{
+    gba::memory::String error;
+    const auto harness = CreateHarness(error);
+    if (!harness)
+    {
+        SKIP("Needs an OpenGL 4.6 window: " << error);
+    }
+    gba::UITheme base = ThemeFor(gba::UIColorTheme::Xbox);
+    harness->UI().SetTheme(gba::ThemeForDisplay(base, 1.0F));
+    gba::Rect narrow;
+    gba::Rect wide;
+    const auto draw = [&](gba::UI& ui)
+    {
+        const gba::UITheme& theme = ui.Theme();
+        // The same button in a narrow and a wide row, as in a small and a large window.
+        for (const float rowWidth : {240.0F, 640.0F})
+        {
+            ui.BeginFlexContainer(gba::FlexDirection::Row, rowWidth, theme.controlHeight, 0.0F,
+                                  0.0F, transparent, 0.0F);
+            [[maybe_unused]] const bool clicked = ui.FlexButton(
+                "PLAY", 0.0F, theme.controlHeight, 1.0F, theme.accent, theme.accentText);
+            (rowWidth < 300.0F ? narrow : wide) = ui.LastRect();
+            ui.EndContainer();
+        }
+    };
+    harness->Frame(draw);
+    const gba::UITheme& theme = harness->Theme();
+    const gba::Typography type = harness->UI().Type();
+
+    // Buttons stretch with the room they are given, but their height and text do not change.
+    CHECK(narrow.width == Approx(240.0F));
+    CHECK(wide.width == Approx(640.0F));
+    CHECK(narrow.height == Approx(wide.height));
+    const int narrowText = harness->InkRows(narrow, theme.accentText);
+    CHECK(narrowText == static_cast<int>(type.Height(gba::TextRole::Label)));
+    CHECK(harness->InkRows(wide, theme.accentText) == narrowText);
+
+    // A larger text size draws taller glyphs, and controls grow to hold them.
+    base.textScale = 2.0F;
+    harness->UI().SetTheme(gba::ThemeForDisplay(base, 1.0F));
+    harness->Frame(draw);
+    const gba::Typography largeType = harness->UI().Type();
+    const int largeText = harness->InkRows(narrow, theme.accentText);
+    CHECK(largeText == static_cast<int>(largeType.Height(gba::TextRole::Label)));
+    CHECK(largeText > narrowText);
+    CHECK(narrow.height >= static_cast<float>(largeText) + 20.0F);
+    CHECK(harness->InkRows(wide, theme.accentText) == largeText);
 }

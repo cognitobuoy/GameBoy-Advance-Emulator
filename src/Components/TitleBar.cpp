@@ -64,7 +64,8 @@ enum class TitleBarButton : int
     return isWindows ? width : width - static_cast<float>(Window::resizeBorderWidth) * scaleX;
 }
 
-[[nodiscard]] int ButtonAt(float x, float y, float width, float height, float scaleX, bool isWindows)
+[[nodiscard]] int ButtonAt(float x, float y, float width, float height, float scaleX,
+                           bool isWindows)
 {
     if (y < 0.0F || y >= height)
     {
@@ -116,7 +117,7 @@ TitleBarResult DrawTitleBar(Renderer2D& renderer, const UITheme& theme, std::str
     }
     const float textWidth = std::max(0.0F, controlRight - buttonCount * buttonWidth -
                                                theme.titleBarTextRightReserve * input.scaleX);
-    // The title bar follows the display's DPI scale rather than the window-size UI scale.
+    // The title bar follows the display's DPI scale, not the chosen text size.
     const Typography type{iconScale};
     const float textX = theme.titleBarTextLeftInset * input.scaleX;
     type.DrawCentered(renderer, textX, 0.0F, result.height,

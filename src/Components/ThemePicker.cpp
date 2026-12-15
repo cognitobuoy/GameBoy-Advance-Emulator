@@ -53,7 +53,17 @@ bool ThemePicker(UI& ui, std::span<const ThemeChoice> choices, std::size_t& sele
     const float scale = theme.componentScale;
     const float gap = theme.componentSpacing * 0.5F;
     const float available = ui.ContainerRect().width;
-    const float minimumTileWidth = 180.0F * scale;
+    // Wide enough for the longest name beside its radio dot, so large text means fewer columns.
+    const Typography type = ui.Type();
+    float widestLabel = 0.0F;
+    for (const auto& choice : choices)
+    {
+        widestLabel = std::max(widestLabel, type.Width(choice.label, TextRole::Body));
+    }
+    const float minimumTileWidth =
+        std::max(180.0F * scale,
+                 widestLabel + std::max(theme.radioSize * scale, type.Height(TextRole::Body)) +
+                     3.0F * 10.0F * scale + 12.0F * scale);
     const auto columns = static_cast<std::size_t>(std::clamp(
         (available + gap) / (minimumTileWidth + gap), 1.0F, static_cast<float>(choices.size())));
     const std::size_t rows = (choices.size() + columns - 1U) / columns;

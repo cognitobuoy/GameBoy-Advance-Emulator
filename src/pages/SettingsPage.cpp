@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <exception>
 #include <string_view>
 #include <utility>
@@ -147,7 +148,10 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                           animation::WithOpacity(theme.accent, 0.14F),
                           animation::WithOpacity(theme.accent, 0.0F));
 
-    const float headerHeight = 64.0F * scale;
+    // Tall enough for the heading, its underline, and the subtitle at any text size.
+    const float headerHeight =
+        std::max({64.0F * scale, theme.controlHeight,
+                  type.Height(TextRole::Heading1) + type.Height(TextRole::Body) + 21.0F * scale});
     ui.BeginFlexContainer(FlexDirection::Row, 0.0F, headerHeight, theme.componentSpacing, 0.0F,
                           {0, 0, 0, 0}, 0.0F);
     {
@@ -222,6 +226,28 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         ApplyConfigChange(config, configPath, "theme", [&option](AppConfig& updated)
                           { SetColorTheme(updated.uiTheme, option.colorTheme); });
         GBA_LOG_INFO("UI color theme changed to %s", option.id);
+    }
+
+    FieldLabel(ui, strings.Text("settings.text_size"), theme);
+    constexpr std::array<float, 5> textScales{0.75F, 1.0F, 1.25F, 1.5F, 2.0F};
+    constexpr std::array<std::string_view, textScales.size()> textScaleLabels{"75%", "100%", "125%",
+                                                                              "150%", "200%"};
+    // A size set by hand in the config file selects the nearest choice.
+    std::size_t textScaleChoice = 0;
+    for (std::size_t index = 1; index < textScales.size(); ++index)
+    {
+        if (std::abs(textScales[index] - config.uiTheme.textScale) <
+            std::abs(textScales[textScaleChoice] - config.uiTheme.textScale))
+        {
+            textScaleChoice = index;
+        }
+    }
+    if (components::RadioGroup(ui, textScaleLabels, textScaleChoice, theme))
+    {
+        const float textScale = textScales[textScaleChoice];
+        ApplyConfigChange(config, configPath, "text size", [textScale](AppConfig& updated)
+                          { updated.uiTheme.textScale = textScale; });
+        GBA_LOG_INFO("Text size changed to %s", textScaleLabels[textScaleChoice].data());
     }
 
     FieldLabel(ui, strings.Text("settings.animations"), theme);

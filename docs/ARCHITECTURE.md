@@ -38,7 +38,7 @@
 
 Add new shared visuals as focused component modules so screens share sizing and theme behavior.
 
-Layout comes from the theme rather than from the config file. `SetColorTheme` resets spacing, padding, radius, outline width, and hover brightness, then applies the theme's own values. The app scales the result with the window size each frame.
+Layout comes from the theme rather than from the config file. `SetColorTheme` resets spacing, padding, radius, outline width, and hover brightness, then applies the theme's own values. Each frame, `ThemeForDisplay` sizes the result for the display: lengths follow the framebuffer's pixel density (1 on Windows, 2 on a HiDPI GLFW display), and text also follows `UITheme::textScale`, the `font_scale` setting. The window's size plays no part, so text and controls keep their pixel size when the window is resized. Pages respond to the space they get instead: the library grid adds or removes columns, flex rows stretch their buttons, and the spotlight and controls panels appear when there is room. Boxes that hold text, such as page headers, game tiles, theme tiles, and the pause menu, size themselves from `Typography` so large text never overflows them, and `ThemeForDisplay` raises `controlHeight` just enough to fit a label.
 
 Scroll areas reserve a gutter on the right: the scroll bar track, its inset from the edge, and `UITheme::scrollBarGap` of space between it and the content. `UI::ScrollBarGutter()` reports that width, for pages such as the library grid that size their content before opening the scroll area.
 

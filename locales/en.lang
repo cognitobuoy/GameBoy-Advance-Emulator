@@ -73,6 +73,7 @@ settings.theme_catppuccin=CATPPUCCIN MOCHA
 settings.theme_matrix=MATRIX
 settings.theme_nightly=NIGHTLY DARK
 settings.theme_xbox=XBOX
+settings.text_size=TEXT SIZE
 settings.animations=ANIMATIONS
 settings.option_on=ON
 settings.option_off=OFF

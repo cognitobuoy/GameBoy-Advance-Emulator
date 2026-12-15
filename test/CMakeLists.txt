@@ -33,6 +33,7 @@ set(TEST_SOURCES
   ../src/UI/TextEdit.cpp
   ../src/UI/Typography.cpp
   ../src/UI/AppIcon.cpp
+  ../src/UI/UI.cpp
 )
 
 set(TEST_ROM_DIR "${CMAKE_CURRENT_BINARY_DIR}/roms")

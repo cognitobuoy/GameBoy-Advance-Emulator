@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -45,6 +47,26 @@ constexpr std::array<std::string_view, 10> retiredLayoutKeys{
     "component_scale", "text_scale",      "component_spacing", "component_padding",
     "margin",          "radius",          "border_width",      "button_height",
     "button_radius",   "hover_brightness"};
+
+[[nodiscard]] float ParseFontScale(std::string_view value, std::size_t line)
+{
+    float scale = 0.0F;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), scale);
+    if (error != std::errc{} || end != value.data() + value.size() || !std::isfinite(scale) ||
+        scale < minimumTextScale || scale > maximumTextScale)
+    {
+        throw std::runtime_error("Font scale must be a number from 0.75 to 2 on config line " +
+                                 std::to_string(line));
+    }
+    return scale;
+}
+
+[[nodiscard]] memory::String FormatFontScale(float scale)
+{
+    std::array<char, 32> text{};
+    const auto [end, error] = std::to_chars(text.data(), text.data() + text.size(), scale);
+    return error == std::errc{} ? memory::String(text.data(), end) : memory::String("1");
+}
 
 [[nodiscard]] UIColorTheme ParseColorTheme(std::string_view value, std::size_t line)
 {
@@ -108,6 +130,11 @@ void ValidateConfig(const AppConfig& config)
     if (!IsValidLocale(config.locale))
     {
         throw std::runtime_error(("Cannot save an invalid locale: " + config.locale).c_str());
+    }
+    if (!(config.uiTheme.textScale >= minimumTextScale &&
+          config.uiTheme.textScale <= maximumTextScale))
+    {
+        throw std::runtime_error("Cannot save a font scale outside 0.75 to 2");
     }
     if (config.romDirectory.empty() || config.saveDataDirectory.empty())
     {
@@ -342,6 +369,10 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
         {
             SetColorTheme(theme, ParseColorTheme(value, lineNumber));
         }
+        else if (key == "font_scale")
+        {
+            theme.textScale = ParseFontScale(value, lineNumber);
+        }
         else if (const auto button = ButtonFromConfigKey(key); button.has_value())
         {
             const auto boundKey = ParseKeyName(value);
@@ -396,7 +427,8 @@ void SaveConfig(std::string_view path, const AppConfig& config)
          << "save_data_directory = " << config.saveDataDirectory << "\n"
          << "vsync = " << (config.verticalSync ? "on" : "off") << "\n"
          << "animations = " << (config.animations ? "on" : "off") << "\n"
-         << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n";
+         << "color_theme = " << ColorThemeName(theme.colorTheme) << "\n"
+         << "font_scale = " << FormatFontScale(theme.textScale) << "\n";
     for (std::size_t index = 0; index < gbaButtonCount; ++index)
     {
         const auto button = static_cast<GbaButton>(index);

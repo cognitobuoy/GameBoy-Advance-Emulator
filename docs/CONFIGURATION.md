@@ -33,7 +33,7 @@ cp config/matrix.conf "$HOME/.config/GameBoy Advance Emulator/config.conf"
 - Plain text, one `key = value` per line.
 - Blank lines and lines beginning with `#` or `;` are comments.
 - Unknown keys, unsupported themes, unknown key names, and malformed values are errors.
-- Layout keys from older versions (`component_scale`, `text_scale`, `component_spacing`, `component_padding`, `margin`, `radius`, `border_width`, `button_height`, `button_radius`, `hover_brightness`) are accepted and ignored, and are dropped the next time Settings saves the file. Layout now comes from the theme and the window size.
+- Layout keys from older versions (`component_scale`, `text_scale`, `component_spacing`, `component_padding`, `margin`, `radius`, `border_width`, `button_height`, `button_radius`, `hover_brightness`) are accepted and ignored, and are dropped the next time Settings saves the file. Layout now comes from the theme and the display; use `font_scale` for larger or smaller text.
 - Omitted keys keep their built-in values.
 
 See [`config/config.conf.example`](../config/config.conf.example) for a complete file.
@@ -45,6 +45,7 @@ See [`config/config.conf.example`](../config/config.conf.example) for a complete
 | `save_data_directory` | Folder for `.sav` cartridge saves. |
 | `color_theme` | `light`, `catppuccin_mocha`, `matrix`, `nightly`, or `xbox`. The legacy value `material` loads as `light`. |
 | `animations` | `on` or `off`. Off makes every hover, selection, page, and loading transition immediate. |
+| `font_scale` | Text size, from `0.75` to `2` (default `1`). Settings offers 75%, 100%, 125%, 150%, and 200%. Text keeps this size however large the window is; buttons and panels grow only as much as their labels need. |
 | `vsync` | `on` synchronizes frames with the display refresh; `off` allows uncapped rendering. |
 | `key_a`, `key_b` | Keys for the A and B buttons. Defaults: `Z`, `X`. |
 | `key_l`, `key_r` | Keys for the shoulder buttons. Defaults: `A`, `S`. |

@@ -158,7 +158,8 @@ AppIconColors AppIconColorsFor(const UITheme& theme)
 memory::Vector<std::uint8_t> RenderAppIcon(int size, const AppIconColors& colors, PixelOrder order)
 {
     const int pixels = std::max(1, size);
-    memory::Vector<std::uint8_t> image(static_cast<std::size_t>(pixels) * static_cast<std::size_t>(pixels) * 4U, 0U);
+    memory::Vector<std::uint8_t> image(
+        static_cast<std::size_t>(pixels) * static_cast<std::size_t>(pixels) * 4U, 0U);
     const float step = designSize / static_cast<float>(pixels * samplesPerAxis);
     constexpr float sampleCount = samplesPerAxis * samplesPerAxis;
     const bool detailed = pixels >= detailedMinimumSize;

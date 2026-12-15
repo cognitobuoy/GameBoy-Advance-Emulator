@@ -114,7 +114,7 @@ struct Window::Impl
     HICON smallIcon{nullptr};
 
     [[nodiscard]] static LRESULT CALLBACK WindowProcedure(HWND handle, UINT message, WPARAM wParam,
-                                            LPARAM lParam);
+                                                          LPARAM lParam);
 
     void Destroy()
     {

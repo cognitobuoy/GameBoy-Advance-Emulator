@@ -13,6 +13,7 @@ A desktop Game Boy Advance emulator built around your game collection. Point it 
 - **Your keys, your way.** Rebind every GBA button from Settings: click a button and press a key.
 - **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, restart, or quit.
 - **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, each with its own colors and shapes, switchable instantly from Settings. The app icon in the title bar and taskbar changes color to match.
+- **Adjustable text size.** Pick 75% to 200% in Settings. Resizing the window shows more games rather than bigger text.
 - **Smooth, optional animations.** Hover, selection, page transitions, and loading shimmer. You can turn them all off.
 - **Saves that survive crashes.** SRAM, Flash, and EEPROM saves go to a separate folder shortly after the game changes them. Each save is written to a new file first and then swapped in, so an interrupted write never corrupts a save.
 - **English and Spanish.** Switch the language from Settings.
@@ -34,7 +35,7 @@ The game scales to fill the window. The controls panel shows your keys and highl
 
 ### Make it yours
 
-Change folders, theme, animations, language, controls, and vertical sync. Changes apply immediately and are remembered.
+Change folders, theme, text size, animations, language, controls, and vertical sync. Changes apply immediately and are remembered.
 
 ![Settings page in the Xbox theme](docs/screenshots/settings.png)
 

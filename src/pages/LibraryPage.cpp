@@ -324,14 +324,16 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
     const float topPadding = 10.0F * scale;
     const float bottomPadding = 16.0F * scale;
     const float usableWidth = std::max(0.0F, area.width - gutter);
-    const float minimumTileWidth = 196.0F * scale;
+    const float inset = 8.0F * scale;
+    const Typography type = ui.Type();
+    // Room for about fourteen characters of a title, so large text means fewer, wider tiles.
+    const float minimumTileWidth =
+        std::max(196.0F * scale, 14.0F * 6.0F * type.GlyphScale(TextRole::Title) + 2.0F * inset);
     const int columns =
         std::clamp(static_cast<int>((usableWidth + gap) / (minimumTileWidth + gap)), 1, 6);
     const float tileWidth = std::max(0.0F, (usableWidth - static_cast<float>(columns - 1) * gap) /
                                                static_cast<float>(columns));
-    const float inset = 8.0F * scale;
     const float imageHeight = (tileWidth - 2.0F * inset) * 2.0F / 3.0F;
-    const Typography type = ui.Type();
     const float tileHeight = inset + imageHeight + 12.0F * scale + type.Height(TextRole::Title) +
                              7.0F * scale + type.Height(TextRole::Caption) + inset + 4.0F * scale;
     const auto visibleCount = static_cast<int>(state.visible.size());
@@ -419,20 +421,31 @@ void DrawGrid(UI& ui, const Localization& strings, const UITheme& theme, float s
     const Rect area = ui.ContainerRect();
     const Typography type = ui.Type();
     const float cardWidth = std::min(area.width, 560.0F * scale);
-    const float cardHeight = std::min(area.height, 320.0F * scale);
-    ui.BeginFlexContainer(FlexDirection::Column, cardWidth, cardHeight, 10.0F * scale,
-                          24.0F * scale, theme.card, theme.radius, 0.0F,
+    const float padding = 24.0F * scale;
+    const float gap = 10.0F * scale;
+    // The icon is made at its drawn size and placed on whole pixels so it stays crisp.
+    const float iconSize = std::round(56.0F * scale);
+    const auto heading = strings.Text("library.empty_heading");
+    const auto body = strings.Text("library.empty_body");
+    const float textWidth = std::max(0.0F, cardWidth - 2.0F * padding);
+    // Grow past the usual height when large text needs the room.
+    const float contentHeight =
+        iconSize + ui.TextBlockHeight(heading, TextRole::Heading2, textWidth) +
+        ui.TextBlockHeight(body, TextRole::Body, textWidth) + ChipHeight(type, TextRole::Caption) +
+        theme.controlHeight + 4.0F * gap;
+    const float cardHeight =
+        std::min(area.height, std::max(320.0F * scale, contentHeight + 2.0F * padding));
+    ui.BeginFlexContainer(FlexDirection::Column, cardWidth, cardHeight, gap, padding, theme.card,
+                          theme.radius, 0.0F,
                           {std::max(0.0F, (area.height - cardHeight) * 0.4F), 0.0F, 0.0F,
                            std::max(0.0F, (area.width - cardWidth) * 0.5F)},
                           theme.border, theme.borderWidth);
     const float bob = 4.0F * scale * (animation::Pulse(ui.Time(), 3.0F) - 0.5F);
-    // The icon is made at its drawn size and placed on whole pixels so it stays crisp.
-    const float iconSize = std::round(56.0F * scale);
     const Rect icon = ui.Reserve(iconSize, iconSize);
     renderer.DrawImage(appIcons.Texture(static_cast<int>(iconSize)), std::round(icon.x),
                        std::round(icon.y + bob), iconSize, iconSize);
-    ui.Text(strings.Text("library.empty_heading"), TextRole::Heading2, theme.text);
-    ui.Text(strings.Text("library.empty_body"), TextRole::Body, theme.mutedText);
+    ui.Text(heading, TextRole::Heading2, theme.text);
+    ui.Text(body, TextRole::Body, theme.mutedText);
     const Rect folder = ui.Reserve(ui.ContainerRect().width, ChipHeight(type, TextRole::Caption));
     const memory::String folderLabel =
         memory::String(strings.Text("library.rom_folder")) + "  " + memory::String(romDirectory);
@@ -505,7 +518,10 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
                           animation::WithOpacity(theme.accent, 0.0F));
 
     // Header: title and count, search, and settings.
-    const float headerHeight = 58.0F * scale;
+    // Tall enough for the heading, its underline, and the subtitle at any text size.
+    const float headerHeight =
+        std::max({58.0F * scale, theme.controlHeight,
+                  type.Height(TextRole::Heading1) + type.Height(TextRole::Body) + 23.0F * scale});
     ui.BeginFlexContainer(FlexDirection::Row, 0.0F, headerHeight, gap, 0.0F, {0, 0, 0, 0}, 0.0F);
     {
         const Rect header = ui.ContainerRect();
@@ -568,7 +584,19 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
                                                           strings.Text("library.sort_size"),
                                                           strings.Text("library.sort_recent")};
         std::size_t sortIndex = static_cast<std::size_t>(state.sort);
-        ui.BeginFlexContainer(FlexDirection::Row, std::min(390.0F * scale, toolbar.width * 0.6F),
+        // At least wide enough for the longest choice in each of the equal-width buttons.
+        float widestSortOption = 0.0F;
+        for (const auto option : sortOptions)
+        {
+            widestSortOption = std::max(widestSortOption, type.Width(option, TextRole::Body));
+        }
+        const float sortWidth =
+            static_cast<float>(sortOptions.size()) *
+                (widestSortOption + 3.0F * 10.0F * scale +
+                 std::max(theme.radioSize * scale, type.Height(TextRole::Body))) +
+            static_cast<float>(sortOptions.size() - 1U) * theme.componentSpacing * 0.25F;
+        ui.BeginFlexContainer(FlexDirection::Row,
+                              std::min(std::max(390.0F * scale, sortWidth), toolbar.width * 0.7F),
                               theme.controlHeight, 0.0F, 0.0F, {0, 0, 0, 0}, 0.0F);
         if (components::RadioGroup(ui, sortOptions, sortIndex, theme))
         {

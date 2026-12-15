@@ -245,6 +245,69 @@ TEST_CASE("Animation preference parses, validates, and saves")
     std::filesystem::remove(path);
 }
 
+TEST_CASE("Font scale parses, validates, and saves")
+{
+    std::istringstream unset("animations = on\n");
+    REQUIRE(gba::ParseConfig(unset).uiTheme.textScale == Catch::Approx(1.0F));
+    std::istringstream large("font_scale = 1.5\n");
+    REQUIRE(gba::ParseConfig(large).uiTheme.textScale == Catch::Approx(1.5F));
+    for (const char* invalid :
+         {"font_scale = 0.5\n", "font_scale = 2.5\n", "font_scale = big\n", "font_scale = 1.5x\n"})
+    {
+        std::istringstream input(invalid);
+        REQUIRE_THROWS_AS(gba::ParseConfig(input), std::runtime_error);
+    }
+    // Changing the color theme keeps the chosen text size.
+    std::istringstream themed("font_scale = 1.25\ncolor_theme = matrix\n");
+    REQUIRE(gba::ParseConfig(themed).uiTheme.textScale == Catch::Approx(1.25F));
+
+    const auto path =
+        std::filesystem::temp_directory_path() / "gameboy-advance-emulator-font-scale.conf";
+    gba::AppConfig config;
+    config.uiTheme.textScale = 1.25F;
+    gba::SaveConfig(path.string(), config);
+    REQUIRE(gba::LoadConfig(path.string()).uiTheme.textScale == Catch::Approx(1.25F));
+    config.uiTheme.textScale = 3.0F;
+    REQUIRE_THROWS_AS(gba::SaveConfig(path.string(), config), std::runtime_error);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("Display themes size text and controls by density and text size, not window size")
+{
+    gba::UITheme base;
+    gba::SetColorTheme(base, gba::UIColorTheme::Xbox);
+
+    // At the usual density and text size, the theme keeps its own lengths.
+    const gba::UITheme normal = gba::ThemeForDisplay(base, 1.0F);
+    REQUIRE(normal.componentScale == Catch::Approx(1.0F));
+    REQUIRE(normal.textScale == Catch::Approx(1.0F));
+    REQUIRE(normal.margin == Catch::Approx(base.margin));
+    REQUIRE(normal.componentSpacing == Catch::Approx(base.componentSpacing));
+    REQUIRE(normal.controlHeight == Catch::Approx(base.controlHeight));
+
+    // A high-density display doubles every length, so things look the same size on screen.
+    const gba::UITheme dense = gba::ThemeForDisplay(base, 2.0F);
+    REQUIRE(dense.componentScale == Catch::Approx(2.0F));
+    REQUIRE(dense.margin == Catch::Approx(2.0F * base.margin));
+    REQUIRE(dense.controlHeight == Catch::Approx(2.0F * base.controlHeight));
+
+    // A larger text size enlarges glyphs but not spacing; controls grow only to fit labels.
+    base.textScale = 2.0F;
+    const gba::UITheme large = gba::ThemeForDisplay(base, 1.0F);
+    const gba::Typography normalType{normal.componentScale * normal.textScale};
+    const gba::Typography largeType{large.componentScale * large.textScale};
+    REQUIRE(largeType.Height(gba::TextRole::Body) > normalType.Height(gba::TextRole::Body));
+    REQUIRE(large.margin == Catch::Approx(normal.margin));
+    REQUIRE(large.componentSpacing == Catch::Approx(normal.componentSpacing));
+    REQUIRE(large.controlHeight >= largeType.Height(gba::TextRole::Label) + 20.0F);
+
+    // Out-of-range text sizes are clamped.
+    base.textScale = 9.0F;
+    REQUIRE(gba::ThemeForDisplay(base, 1.0F).textScale == Catch::Approx(gba::maximumTextScale));
+    base.textScale = 0.1F;
+    REQUIRE(gba::ThemeForDisplay(base, 1.0F).textScale == Catch::Approx(gba::minimumTextScale));
+}
+
 TEST_CASE("Thumbnail cache directory sits beside the default save directory")
 {
     const std::filesystem::path saves(gba::DefaultSaveDataDirectory());

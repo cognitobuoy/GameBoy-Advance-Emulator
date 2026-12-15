@@ -6,6 +6,8 @@ save_data_directory = saves
 vsync = on
 animations = on
 color_theme = light
+# Text size from 0.75 to 2. Resizing the window never changes it.
+font_scale = 1
 
 # Game controls. Each value is a key name such as Z, Enter, Space, Up, F1, Numpad0, or Slash.
 # A key can press one button; Escape is reserved for the pause menu.

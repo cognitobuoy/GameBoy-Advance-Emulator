@@ -678,12 +678,20 @@ void EmulatorApp::DrawControlsPanel(const UITheme& theme, float scale, float wid
     const float groupMargin = 8.0F * scale;
     const float titleHeight = type.LineHeight(TextRole::Title);
     const float captionHeight = type.Height(TextRole::Caption);
-    const float hintsHeight = 2.0F * type.LineHeight(TextRole::Caption);
+    // The hints may wrap onto more lines at large text sizes.
+    const float hintsWidth = ui_.ContainerRect().width;
+    const float hintsHeight =
+        ui_.TextBlockHeight(localization_.Text("play.pause_hint"), TextRole::Caption, hintsWidth) +
+        ui_.TextBlockHeight(localization_.Text("play.change_hint"), TextRole::Caption, hintsWidth) +
+        gap;
     const float fixed = titleHeight +
                         static_cast<float>(groups.size()) * (captionHeight + groupMargin) +
                         hintsHeight + 18.0F * gap;
-    const float rowHeight = std::clamp((ui_.ContainerRect().height - fixed) / 10.0F, 16.0F * scale,
-                                       theme.controlHeight * 0.85F);
+    const float minimumRowHeight =
+        std::max(16.0F * scale, type.Height(TextRole::Body) + 6.0F * scale);
+    const float rowHeight =
+        std::clamp((ui_.ContainerRect().height - fixed) / 10.0F, minimumRowHeight,
+                   std::max(minimumRowHeight, theme.controlHeight * 0.85F));
 
     ui_.Text(localization_.Text("play.controls"), TextRole::Title, theme.text);
     for (const auto& group : groups)
@@ -725,7 +733,20 @@ EmulatorApp::PlayingAction EmulatorApp::DrawPauseMenu(const UITheme& theme, floa
     const float padding = 22.0F * scale;
     const float buttonHeight = theme.controlHeight;
     const float spacing = 10.0F * scale;
-    const float menuWidth = std::min(screen.width * 0.86F, 340.0F * scale);
+    constexpr std::array<std::pair<const char*, PlayingAction>, pauseItemCount> items{
+        {{"play.resume", PlayingAction::Resume},
+         {"play.restart", PlayingAction::Restart},
+         {"play.quit", PlayingAction::Quit}}};
+    // Wide enough for the longest item at large text sizes.
+    float widestItem = type.Width(localization_.Text("play.paused"), TextRole::Heading2);
+    for (const auto& item : items)
+    {
+        widestItem =
+            std::max(widestItem,
+                     type.Width(localization_.Text(item.first), TextRole::Label) + 40.0F * scale);
+    }
+    const float menuWidth =
+        std::min(screen.width * 0.86F, std::max(340.0F * scale, widestItem + 2.0F * padding));
     const float headerHeight = type.Height(TextRole::Heading2) + 10.0F * scale +
                                type.Height(TextRole::Caption) + 20.0F * scale;
     const float menuHeight = 2.0F * padding + headerHeight +
@@ -751,10 +772,6 @@ EmulatorApp::PlayingAction EmulatorApp::DrawPauseMenu(const UITheme& theme, floa
               menuY + padding + type.Height(TextRole::Heading2) + 10.0F * scale, hint,
               TextRole::Caption, theme.text);
 
-    constexpr std::array<std::pair<const char*, PlayingAction>, pauseItemCount> items{
-        {{"play.resume", PlayingAction::Resume},
-         {"play.restart", PlayingAction::Restart},
-         {"play.quit", PlayingAction::Quit}}};
     float itemY = menuY + padding + headerHeight;
     for (int index = 0; index < pauseItemCount; ++index)
     {
@@ -804,10 +821,12 @@ void EmulatorApp::DrawPlayingPage(const UITheme& theme, float scale)
     const float gap = theme.componentSpacing;
     const float availableWidth = ui_.ContainerRect().width;
     const float availableHeight = ui_.RemainingSpace();
-    const float panelWidth =
-        showControls_ && availableWidth >= 760.0F * scale
-            ? std::clamp(availableWidth * 0.26F, 260.0F * scale, 340.0F * scale)
-            : 0.0F;
+    // Larger text needs a wider panel to keep key names readable.
+    const float textGrowth = std::max(1.0F, theme.textScale * 0.75F);
+    const float panelWidth = showControls_ && availableWidth >= 760.0F * scale
+                                 ? std::clamp(availableWidth * 0.26F, 260.0F * scale * textGrowth,
+                                              340.0F * scale * textGrowth)
+                                 : 0.0F;
     const float screenAreaWidth =
         std::max(0.0F, availableWidth - panelWidth - (panelWidth > 0.0F ? gap : 0.0F));
     const float displayScale =
@@ -902,21 +921,11 @@ void EmulatorApp::DrawFrame()
     ui_.BeginFrame(static_cast<float>(mouseX), static_cast<float>(mouseY), mousePressed,
                    static_cast<float>(width), static_cast<float>(height), deltaSeconds,
                    config_.animations);
-    const float viewportScale =
-        std::clamp(std::min(static_cast<float>(width) / config_.uiTheme.baseWindowWidth,
-                            static_cast<float>(height) / config_.uiTheme.baseWindowHeight),
-                   config_.uiTheme.minimumViewportScale, config_.uiTheme.maximumViewportScale);
-    const float scale = std::max(config_.uiTheme.minimumComponentScale,
-                                 viewportScale * config_.uiTheme.componentScale);
+    // Sizes follow the display's pixel density and the chosen text size, never the window's
+    // size: a larger window fits more games and wider controls rather than larger ones.
+    const UITheme theme = ThemeForDisplay(config_.uiTheme, std::min(scaleX, scaleY));
+    const float scale = theme.componentScale;
     activeScrollWheelStep_ = config_.uiTheme.scrollWheelStep * scale;
-    auto theme = config_.uiTheme;
-    theme.componentScale = scale;
-    theme.componentSpacing *= viewportScale;
-    theme.componentPadding *= viewportScale;
-    theme.margin *= viewportScale;
-    theme.radius *= viewportScale;
-    theme.borderWidth *= viewportScale;
-    theme.controlHeight *= scale;
     ui_.SetTheme(theme);
     components::TitleBarResult titleBar;
     if (window_.HasThemedTitleBar())

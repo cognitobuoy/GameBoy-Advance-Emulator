@@ -80,10 +80,10 @@ struct UITheme
     float baseWindowWidth{960.0F};
     float baseWindowHeight{700.0F};
     float margin{24.0F};
-    float radius{16.0F};
+    float radius{8.0F};
     float borderWidth{1.0F};
     float controlHeight{40.0F};
-    float buttonRadius{20.0F};
+    float buttonRadius{8.0F};
     float hoverBrightness{0.05F};
     float scrollWheelStep{48.0F};
     // Space between scrolled content and the scroll bar, at a component scale of 1.

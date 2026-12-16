@@ -403,11 +403,12 @@ void EmulatorApp::DrawPlayingMessage(const UITheme& theme, float scale, const Re
     const float y = screen.y + screen.height - height - 16.0F * scale;
     const float previousOpacity = renderer_.Opacity();
     renderer_.SetOpacity(previousOpacity * opacity);
-    renderer_.DrawShadow(x, y + 4.0F * scale, width, height, height * 0.5F, 12.0F * scale,
+    const float radius = std::min(theme.radius, height * 0.5F);
+    renderer_.DrawShadow(x, y + 4.0F * scale, width, height, radius, 12.0F * scale,
                          {0.0F, 0.0F, 0.0F, 0.45F});
-    renderer_.DrawRoundedQuad(x, y, width, height, height * 0.5F, theme.panel);
-    renderer_.DrawRoundedOutline(x, y, width, height, height * 0.5F,
-                                 std::max(1.0F, theme.borderWidth), theme.accent);
+    renderer_.DrawRoundedQuad(x, y, width, height, radius, theme.panel);
+    renderer_.DrawRoundedOutline(x, y, width, height, radius, std::max(1.0F, theme.borderWidth),
+                                 theme.accent);
     type.DrawCentered(renderer_, x + 16.0F * scale, y, height, text, TextRole::Label, theme.text);
     renderer_.SetOpacity(previousOpacity);
 }
@@ -1095,10 +1096,10 @@ void EmulatorApp::DrawFrame()
     const float rise = (1.0F - transition) * 14.0F * scale;
     const float titleBarHeight = titleBar.height;
     const float contentHeight = std::max(0.0F, static_cast<float>(height) - titleBarHeight);
-    ui_.BeginContainer(theme.margin, titleBarHeight + theme.margin + rise,
-                       std::max(0.0F, static_cast<float>(width) - 2.0F * theme.margin),
-                       std::max(0.0F, contentHeight - 2.0F * theme.margin), FlexDirection::Column,
-                       theme.componentSpacing, theme.componentPadding, theme.panel, theme.radius);
+    // Every page fills the window below the title bar: no surrounding gap and no card.
+    ui_.BeginContainer(0.0F, titleBarHeight + rise, static_cast<float>(width), contentHeight,
+                       FlexDirection::Column, theme.componentSpacing, theme.componentPadding,
+                       theme.panel, 0.0F);
 
     PageAction action = PageAction::None;
     if (page_ == Page::Settings)

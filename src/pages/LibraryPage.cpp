@@ -56,14 +56,14 @@ constexpr Color shadowColor{0.0F, 0.0F, 0.0F, 1.0F};
     return type.Width(text, role) + ChipHeight(type, role);
 }
 
-// Draws a pill-shaped label and returns its width. Chip text is always fully opaque.
+// Draws a slightly rounded label and returns its width. Chip text is always fully opaque.
 [[nodiscard]] float DrawChip(Renderer2D& renderer, const Typography& type, float x, float y,
                              std::string_view text, TextRole role, Color background,
                              Color foreground)
 {
     const float height = ChipHeight(type, role);
     const float width = ChipWidth(type, text, role);
-    renderer.DrawRoundedQuad(x, y, width, height, height * 0.5F, background);
+    renderer.DrawRoundedQuad(x, y, width, height, height * 0.25F, background);
     renderer.DrawText(x + height * 0.5F, y + (height - type.Height(role)) * 0.5F,
                       type.GlyphScale(role), text, foreground, StyleFor(role).weight);
     return width;
@@ -513,7 +513,7 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
 
     // A soft accent glow behind the header gives the page some depth.
     renderer.DrawGradient(page.x - theme.componentPadding, page.y - theme.componentPadding,
-                          page.width + 2.0F * theme.componentPadding, 170.0F * scale, theme.radius,
+                          page.width + 2.0F * theme.componentPadding, 170.0F * scale, 0.0F,
                           animation::WithOpacity(theme.accent, 0.16F),
                           animation::WithOpacity(theme.accent, 0.0F));
 

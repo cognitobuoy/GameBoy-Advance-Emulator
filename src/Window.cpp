@@ -13,6 +13,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <dwmapi.h>
+
 #if defined(GBA_APPLICATION_ICON_AVAILABLE)
 #include "ApplicationResource.h"
 #endif
@@ -736,6 +738,13 @@ Window::Window(int width, int height, std::string_view title, WindowDecoration d
         impl_->Destroy();
         throw;
     }
+
+    // Windows 11 rounds the corners of the window; earlier versions ignore the request. The
+    // values are DWMWA_WINDOW_CORNER_PREFERENCE and DWMWCP_ROUND, spelled out for older SDKs.
+    constexpr DWORD windowCornerPreference = 33;
+    constexpr DWORD roundCorners = 2;
+    [[maybe_unused]] const HRESULT cornerResult = DwmSetWindowAttribute(
+        impl_->handle, windowCornerPreference, &roundCorners, sizeof(roundCorners));
 
     ShowWindow(impl_->handle, SW_SHOW);
     UpdateWindow(impl_->handle);

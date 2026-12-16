@@ -1,0 +1,250 @@
+#include "pages/ControllerPage.hpp"
+
+#include "Components/ControllerDiagram.hpp"
+#include "Components/KeyCap.hpp"
+#include "Components/RadioGroup.hpp"
+#include "pages/PageWidgets.hpp"
+
+#include <algorithm>
+#include <array>
+#include <string_view>
+
+namespace gba::pages
+{
+namespace
+{
+// The localization key naming a controller's family.
+[[nodiscard]] std::string_view FamilyLabelKey(GamepadFamily family)
+{
+    switch (family)
+    {
+    case GamepadFamily::Xbox:
+        return "controller.family_xbox";
+    case GamepadFamily::PlayStation:
+        return "controller.family_playstation";
+    case GamepadFamily::Generic:
+        break;
+    }
+    return "controller.family_generic";
+}
+
+// A card naming the connected controller, with a dot that is lit while one is connected.
+void StatusRow(UI& ui, const Localization& strings, const GamepadState& gamepad, float scale,
+               const UITheme& theme)
+{
+    const Typography type = ui.Type();
+    auto& renderer = ui.Renderer();
+    const float height =
+        std::max(theme.controlHeight * 1.4F,
+                 type.Height(TextRole::Title) + type.Height(TextRole::Caption) + 26.0F * scale);
+    const Rect row = ui.Reserve(ui.ContainerRect().width, height);
+    renderer.DrawRoundedQuad(row.x, row.y, row.width, row.height, theme.radius, theme.card);
+    renderer.DrawRoundedOutline(row.x, row.y, row.width, row.height, theme.radius,
+                                std::max(1.0F, theme.borderWidth),
+                                gamepad.connected ? theme.borderSelected : theme.border);
+    const float dotRadius = 6.0F * scale;
+    const float dotX = row.x + 20.0F * scale;
+    const float dotY = row.y + row.height * 0.5F;
+    const Color dot = gamepad.connected ? theme.accent : theme.mutedText;
+    if (gamepad.connected)
+    {
+        const float glow = 0.25F + 0.2F * animation::Pulse(ui.Time(), 2.0F);
+        renderer.DrawCircle(dotX, dotY, dotRadius * 2.0F, animation::WithOpacity(dot, glow));
+    }
+    renderer.DrawCircle(dotX, dotY, dotRadius, dot);
+
+    const float textX = dotX + 20.0F * scale;
+    const float textWidth = std::max(0.0F, row.x + row.width - textX - 16.0F * scale);
+    const std::string_view title = gamepad.connected ? std::string_view(gamepad.name)
+                                                     : strings.Text("controller.none_connected");
+    const std::string_view detail = gamepad.connected ? strings.Text(FamilyLabelKey(gamepad.family))
+                                                      : strings.Text("controller.connect_hint");
+    const float blockHeight =
+        type.Height(TextRole::Title) + 8.0F * scale + type.Height(TextRole::Caption);
+    const float top = row.y + (row.height - blockHeight) * 0.5F;
+    type.Draw(renderer, textX, top, type.Fit(title, TextRole::Title, textWidth), TextRole::Title,
+              theme.text);
+    type.Draw(renderer, textX, top + type.Height(TextRole::Title) + 8.0F * scale,
+              type.Fit(detail, TextRole::Caption, textWidth), TextRole::Caption, theme.text);
+}
+
+// One row of the mapping grid: the GBA button's name and a cap naming its controller button.
+void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float scale,
+                const AppConfig& config, GamepadLayout layout, std::uint32_t heldGbaButtons,
+                GbaButton button, float width, ControllerPageState& state)
+{
+    const Typography type = ui.Type();
+    const Rect row = ui.Reserve(width, theme.controlHeight);
+    auto& renderer = ui.Renderer();
+    const bool waiting = state.rebinding == button;
+    const std::uint64_t id = ui.WidgetId(GamepadConfigKey(button));
+    const bool hovered = ui.Hovered(row);
+    if (hovered)
+    {
+        state.hovered = button;
+    }
+    const float hover = ui.Animate(id, hovered ? 1.0F : 0.0F, 0.0F);
+    renderer.DrawRoundedQuad(row.x, row.y, row.width, row.height,
+                             theme.buttonRadius * theme.componentScale,
+                             animation::Lerp(theme.card, theme.cardSelected, hover * 0.6F));
+    const float padding = 14.0F * scale;
+    type.DrawCentered(renderer, row.x + padding, row.y, row.height,
+                      strings.Text(ButtonLabelKey(button)), TextRole::Body, theme.text);
+
+    const auto label =
+        waiting
+            ? strings.Text("controller.press_button")
+            : strings.Text(GamepadButtonLabelKey(config.gamepadControls.Button(button), layout));
+    const float capHeight = row.height - 10.0F * scale;
+    const float capWidth =
+        std::min(components::KeyCapWidth(ui, label, capHeight), row.width * 0.55F);
+    const Rect cap{row.x + row.width - capWidth - 5.0F * scale, row.y + 5.0F * scale, capWidth,
+                   capHeight};
+    // The cap lights up while its button is held, so the mapping can be tried out here.
+    const bool held = (heldGbaButtons & ButtonMask(button)) != 0U;
+    const float pressHighlight = ui.Animate(id ^ 0x70616448656C64ULL, held ? 1.0F : 0.0F, 0.0F);
+    const float highlight =
+        waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F) : pressHighlight;
+    components::DrawKeyCap(ui, cap, label, highlight);
+    if (ui.Clicked(row))
+    {
+        state.rebinding = waiting ? std::nullopt : std::optional<GbaButton>(button);
+    }
+}
+
+// An on/off choice that saves the config when it changes.
+template <typename Apply>
+void OnOffSetting(UI& ui, const Localization& strings, AppConfig& config,
+                  const memory::String& configPath, const UITheme& theme, std::string_view label,
+                  bool value, const char* what, Apply&& apply)
+{
+    FieldLabel(ui, label, theme);
+    const std::array<std::string_view, 2> onOff{strings.Text("settings.option_on"),
+                                                strings.Text("settings.option_off")};
+    std::size_t choice = value ? 0U : 1U;
+    if (components::RadioGroup(ui, onOff, choice, theme))
+    {
+        ApplyConfigChange(config, configPath, what,
+                          [&apply, choice](AppConfig& updated) { apply(updated, choice == 0U); });
+    }
+}
+} // namespace
+
+PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& config,
+                              const memory::String& configPath, const GamepadState& gamepad,
+                              float scale, const UITheme& theme, ControllerPageState& state)
+{
+    const Typography type = ui.Type();
+    PageAction action = PageAction::None;
+    if (PageHeader(ui, strings.Text("controller.heading"), strings.Text("controller.subtitle"),
+                   strings.Text("controller.back"), scale, theme))
+    {
+        action = PageAction::Settings;
+    }
+
+    const float scrollHeight = std::max(120.0F * scale, ui.RemainingSpace());
+    [[maybe_unused]] const float contentWidth =
+        ui.BeginScrollArea(scrollHeight, state.contentHeight, state.scrollOffset);
+
+    const GamepadLayout layout = ResolveGamepadLayout(config.controllerStyle, gamepad.family);
+    const GamepadReading reading = config.controllerEnabled ? gamepad.reading : GamepadReading{};
+    const std::uint32_t heldGbaButtons =
+        GbaButtonsForGamepad(config.gamepadControls, reading.buttons, config.stickMovesDpad);
+
+    // The live picture.
+    SectionHeader(ui, strings.Text("controller.section_status"), scale, theme);
+    StatusRow(ui, strings, gamepad, scale, theme);
+    {
+        // The picture keeps one size for the display, wherever the window is resized.
+        const float pictureHeight = 300.0F * scale;
+        const Rect picture = ui.Reserve(ui.ContainerRect().width, pictureHeight);
+        components::ControllerDiagramInput diagram;
+        diagram.layout = layout;
+        diagram.reading = reading;
+        const std::optional<GbaButton> focus =
+            state.rebinding.has_value() ? state.rebinding : state.hovered;
+        if (focus.has_value())
+        {
+            diagram.highlighted = GamepadMask(config.gamepadControls.Button(*focus));
+        }
+        diagram.dimmed = !gamepad.connected || !config.controllerEnabled;
+        components::DrawControllerDiagram(ui, picture, diagram);
+    }
+    ui.Text(strings.Text(config.controllerEnabled ? "controller.test_hint"
+                                                  : "controller.disabled_hint"),
+            TextRole::Caption, theme.text);
+
+    // Mapping.
+    state.hovered.reset();
+    SectionHeader(ui, strings.Text("controller.section_mapping"), scale, theme);
+    {
+        constexpr std::array<GbaButton, gbaButtonCount> order{
+            GbaButton::Up, GbaButton::Down, GbaButton::Left, GbaButton::Right, GbaButton::A,
+            GbaButton::B,  GbaButton::L,    GbaButton::R,    GbaButton::Start, GbaButton::Select};
+        const float gap = theme.componentSpacing * 0.5F;
+        const float available = ui.ContainerRect().width;
+        const std::size_t columns = available >= 560.0F * scale ? 2U : 1U;
+        const float rowWidth =
+            (available - static_cast<float>(columns - 1U) * gap) / static_cast<float>(columns);
+        for (std::size_t first = 0; first < order.size(); first += columns)
+        {
+            ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
+                                  {0, 0, 0, 0}, 0.0F);
+            for (std::size_t index = first; index < std::min(order.size(), first + columns);
+                 ++index)
+            {
+                MappingRow(ui, strings, theme, scale, config, layout, heldGbaButtons, order[index],
+                           rowWidth, state);
+            }
+            ui.EndContainer();
+        }
+        ui.Text(strings.Text("controller.mapping_hint"), TextRole::Caption, theme.text);
+        const auto resetLabel = strings.Text("settings.reset_controls");
+        ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
+                              {0, 0, 0, 0}, 0.0F);
+        if (ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
+                          theme.controlHeight, 0.0F, theme.card, theme.text) &&
+            config.gamepadControls != GamepadBindings{})
+        {
+            state.rebinding.reset();
+            ApplyConfigChange(config, configPath, "controller mapping",
+                              [](AppConfig& updated) { updated.gamepadControls = {}; });
+            GBA_LOG_INFO("Controller mapping reset to defaults");
+        }
+        ui.EndContainer();
+    }
+
+    // Options.
+    SectionHeader(ui, strings.Text("controller.section_options"), scale, theme);
+    OnOffSetting(ui, strings, config, configPath, theme, strings.Text("controller.enabled"),
+                 config.controllerEnabled, "controller setting",
+                 [](AppConfig& updated, bool on) { updated.controllerEnabled = on; });
+    OnOffSetting(ui, strings, config, configPath, theme, strings.Text("controller.stick_dpad"),
+                 config.stickMovesDpad, "stick setting",
+                 [](AppConfig& updated, bool on) { updated.stickMovesDpad = on; });
+
+    FieldLabel(ui, strings.Text("controller.style"), theme);
+    constexpr std::array<GamepadStyle, 3> styles{GamepadStyle::Automatic, GamepadStyle::Xbox,
+                                                 GamepadStyle::PlayStation};
+    const std::array<std::string_view, styles.size()> styleLabels{
+        strings.Text("controller.style_auto"), strings.Text("controller.family_xbox"),
+        strings.Text("controller.family_playstation")};
+    std::size_t styleChoice = 0U;
+    for (std::size_t index = 0; index < styles.size(); ++index)
+    {
+        if (styles[index] == config.controllerStyle)
+        {
+            styleChoice = index;
+        }
+    }
+    if (components::RadioGroup(ui, styleLabels, styleChoice, theme))
+    {
+        const GamepadStyle style = styles[styleChoice];
+        ApplyConfigChange(config, configPath, "controller style",
+                          [style](AppConfig& updated) { updated.controllerStyle = style; });
+    }
+    ui.EndContainer();
+    state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
+    return action;
+}
+} // namespace gba::pages

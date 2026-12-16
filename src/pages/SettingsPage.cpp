@@ -6,6 +6,7 @@
 #include "Components/ThemePicker.hpp"
 #include "Config.hpp"
 #include "Logger.hpp"
+#include "pages/PageWidgets.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,48 +19,6 @@ namespace gba::pages
 {
 namespace
 {
-// Saves a changed copy of the config and adopts it only once it has been written.
-template <typename Change>
-void ApplyConfigChange(AppConfig& config, const memory::String& configPath, const char* what,
-                       Change&& change)
-{
-    try
-    {
-        auto updatedConfig = config;
-        change(updatedConfig);
-        SaveConfig(configPath, updatedConfig);
-        config = std::move(updatedConfig);
-    }
-    catch (const std::exception& error)
-    {
-        GBA_LOG_ERROR("Could not save %s: %s", what, error.what());
-    }
-}
-
-void SectionHeader(UI& ui, std::string_view label, float scale, const UITheme& theme)
-{
-    const Typography type = ui.Type();
-    const Rect row = ui.Reserve(ui.ContainerRect().width, type.LineHeight(TextRole::Heading2),
-                                {10.0F * scale, 0, 2.0F * scale, 0});
-    auto& renderer = ui.Renderer();
-    const float barHeight = type.Height(TextRole::Heading2);
-    renderer.DrawRoundedQuad(row.x, row.y + (row.height - barHeight) * 0.5F, 4.0F * scale,
-                             barHeight, 2.0F * scale, theme.accent);
-    const float textX = row.x + 14.0F * scale;
-    type.DrawCentered(renderer, textX, row.y, row.height, label, TextRole::Heading2, theme.text);
-    const float lineX = textX + type.Width(label, TextRole::Heading2) + 14.0F * scale;
-    if (lineX < row.x + row.width)
-    {
-        renderer.DrawQuad(lineX, row.y + row.height * 0.5F, row.x + row.width - lineX,
-                          std::max(1.0F, scale), theme.border);
-    }
-}
-
-void FieldLabel(UI& ui, std::string_view label, const UITheme& theme)
-{
-    ui.Text(label, TextRole::Label, theme.mutedText);
-}
-
 void PathField(UI& ui, const Localization& strings, const UITheme& theme, float scale,
                std::string_view id, SettingsPathField field, const memory::String& value,
                SettingsState& state)
@@ -142,40 +101,11 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     auto& renderer = ui.Renderer();
     const Typography type = ui.Type();
     PageAction action = PageAction::None;
-    const Rect page = ui.ContainerRect();
-    renderer.DrawGradient(page.x - theme.componentPadding, page.y - theme.componentPadding,
-                          page.width + 2.0F * theme.componentPadding, 150.0F * scale, 0.0F,
-                          animation::WithOpacity(theme.accent, 0.14F),
-                          animation::WithOpacity(theme.accent, 0.0F));
-
-    // Tall enough for the heading, its underline, and the subtitle at any text size.
-    const float headerHeight =
-        std::max({64.0F * scale, theme.controlHeight,
-                  type.Height(TextRole::Heading1) + type.Height(TextRole::Body) + 21.0F * scale});
-    ui.BeginFlexContainer(FlexDirection::Row, 0.0F, headerHeight, theme.componentSpacing, 0.0F,
-                          {0, 0, 0, 0}, 0.0F);
+    if (PageHeader(ui, strings.Text("settings.heading"), strings.Text("settings.subtitle"),
+                   strings.Text("nav.library"), scale, theme))
     {
-        const auto backLabel = strings.Text("nav.library");
-        const float backWidth = type.Width(backLabel, TextRole::Label) + 44.0F * scale;
-        const Rect header = ui.ContainerRect();
-        const Rect title = ui.Reserve(
-            std::max(0.0F, header.width - backWidth - theme.componentSpacing), headerHeight);
-        type.Draw(renderer, title.x, title.y + 2.0F * scale, strings.Text("settings.heading"),
-                  TextRole::Heading1, theme.text);
-        const float underlineY =
-            title.y + 2.0F * scale + type.Height(TextRole::Heading1) + 5.0F * scale;
-        renderer.DrawRoundedQuad(title.x, underlineY, 40.0F * scale, 4.0F * scale, 2.0F * scale,
-                                 theme.accent);
-        type.Draw(renderer, title.x, underlineY + 10.0F * scale,
-                  type.Fit(strings.Text("settings.subtitle"), TextRole::Body, title.width),
-                  TextRole::Body, theme.mutedText);
-        if (ui.FlexButton(backLabel, backWidth, theme.controlHeight, 0.0F, theme.card, theme.text,
-                          {(headerHeight - theme.controlHeight) * 0.5F, 0.0F, 0.0F, 0.0F}))
-        {
-            action = PageAction::Library;
-        }
+        action = PageAction::Library;
     }
-    ui.EndContainer();
 
     const float footerHeight = type.LineHeight(TextRole::Caption);
     const float scrollHeight =
@@ -314,8 +244,15 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         }
         ui.Text(strings.Text("settings.controls_hint"), TextRole::Caption, theme.text);
         const auto resetLabel = strings.Text("settings.reset_controls");
+        const auto controllerLabel = strings.Text("settings.controller_settings");
         ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
                               {0, 0, 0, 0}, 0.0F);
+        if (ui.FlexButton(controllerLabel,
+                          type.Width(controllerLabel, TextRole::Label) + 44.0F * scale,
+                          theme.controlHeight, 0.0F, theme.accent, theme.accentText))
+        {
+            action = PageAction::Controller;
+        }
         if (ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
                           theme.controlHeight, 0.0F, theme.card, theme.text) &&
             config.controls != KeyBindings{})

@@ -51,6 +51,13 @@ See [`config/config.conf.example`](../config/config.conf.example) for a complete
 | `key_l`, `key_r` | Keys for the shoulder buttons. Defaults: `A`, `S`. |
 | `key_start`, `key_select` | Defaults: `Enter`, `Backspace`. |
 | `key_up`, `key_down`, `key_left`, `key_right` | D-pad keys. Defaults: the arrow keys. |
+| `controller` | `on` (default) or `off`. Off ignores every game controller. |
+| `controller_stick_dpad` | `on` (default) lets the left stick press the D-pad as well as the D-pad itself; `off` leaves the stick to its own bindings. |
+| `controller_style` | `auto` (default), `xbox`, or `playstation`: the controller picture and button names. `auto` follows the connected controller and shows Xbox names for other controllers. |
+| `pad_a`, `pad_b` | Controller buttons for the A and B buttons. Defaults: `South`, `East` (Xbox A and B, PlayStation Cross and Circle). |
+| `pad_l`, `pad_r` | Defaults: `LeftShoulder`, `RightShoulder`. |
+| `pad_start`, `pad_select` | Defaults: `Start`, `Back`. |
+| `pad_up`, `pad_down`, `pad_left`, `pad_right` | Defaults: `DPadUp`, `DPadDown`, `DPadLeft`, `DPadRight`. |
 
 Each theme supplies all surface and text colors. Spacing, corner radius, outline width, and control height are the same in every theme. Individual color or size keys such as `canvas` or `radius` are not supported.
 
@@ -65,6 +72,23 @@ Key names are not case-sensitive:
 - `Minus`, `Equals`, `LeftBracket`, `RightBracket`, `Backslash`, `Semicolon`, `Apostrophe`, `Comma`, `Period`, `Slash`, `Grave`.
 
 `Escape` is reserved for the pause menu and cannot be bound. Each key presses one button; when Settings assigns a key that another button uses, the two buttons swap keys.
+
+### Controller button names
+
+Controller buttons are named by position, so one mapping works on Xbox, PlayStation, and other controllers. Names are not case-sensitive:
+
+| Name | Xbox | PlayStation |
+| --- | --- | --- |
+| `South`, `East`, `West`, `North` | A, B, X, Y | Cross, Circle, Square, Triangle |
+| `LeftShoulder`, `RightShoulder` | LB, RB | L1, R1 |
+| `LeftTrigger`, `RightTrigger` | LT, RT | L2, R2 |
+| `Back`, `Start` | View, Menu | Share (Create), Options |
+| `LeftStick`, `RightStick` | Stick clicks (LS, RS) | L3, R3 |
+| `Touchpad` | | Touchpad click |
+| `DPadUp`, `DPadDown`, `DPadLeft`, `DPadRight` | D-pad | D-pad |
+| `LeftStickUp`, `LeftStickDown`, `LeftStickLeft`, `LeftStickRight` | Left stick pushed past halfway | Left stick pushed past halfway |
+
+`Guide` (the Xbox or PS button) is reserved for the pause menu and cannot be bound. As with keys, giving a GBA button a controller button that another GBA button uses swaps the two. Other USB gamepads report numbered buttons, which are read in the order `South`, `East`, `West`, `North`, `LeftShoulder`, `RightShoulder`, `LeftTrigger`, `RightTrigger`, `Back`, `Start`, `LeftStick`, `RightStick`, `Guide`; if that order does not match the labels on your controller, remap the buttons on the controller page.
 
 Bundled files:
 

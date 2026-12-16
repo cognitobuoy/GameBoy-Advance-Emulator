@@ -10,11 +10,13 @@
 | `src/EmulatorApp.*` | Main loop, input routing, page switching, frame pacing, the save-state prompt shown when launching a game, and the playing screen: top bar, controls panel, pause menu, and save-state messages. |
 | `src/SingleInstance.*` | The per-user lock that keeps a second copy of the app from running, and brings the running copy's window forward instead. |
 | `src/KeyCode.*`, `src/KeyBindings.*` | Platform-neutral key codes with config names, and the mapping from keys to GBA buttons. |
+| `src/Gamepad.*` | Platform-neutral controller buttons with config names and Xbox and PlayStation labels, the mapping from controller buttons to GBA buttons, and pure readers for XInput state and DualShock 4, DualSense, and generic HID reports. |
+| `src/GamepadInput.*` | Reads controllers: XInput and Raw Input HID on Windows, the GLFW joystick and gamepad API elsewhere. |
 | `src/EmulatorCore.*` | ROM loading, CPU, memory map, video, sound, DMA, timers, keypad, cartridge saves, and save states. |
 | `src/RomLibrary.*` | ROM scanning, header parsing, display names, search, sorting, and the save and save-state paths for each ROM. |
 | `src/RomThumbnails.*` | Headless preview capture, frame scoring, the PPM thumbnail cache, and the background `ThumbnailLoader`. |
-| `src/pages/` | Library and Settings screens. Each exposes a draw function that returns a `PageAction`. |
-| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `ChoiceDialog`, `AppIconCache`, and `TitleBar`. |
+| `src/pages/` | Library, Settings, and Controller screens, plus `PageWidgets` (section headers, page headers, and saving config changes) shared by the settings screens. Each screen exposes a draw function that returns a `PageAction`. |
+| `src/Components/` | Reusable widgets: `Card`, `PrimaryButton`, `TonalButton`, `SectionLabel`, `Dropdown`, `RadioGroup`, `ThemePicker`, `KeyCap`, `ChoiceDialog`, `ControllerDiagram`, `AppIconCache`, and `TitleBar`. |
 | `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `AppIcon`, `Animation`, `TextEdit`, and `Color`. |
 | `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. On Windows 11 it asks the compositor (`DwmSetWindowAttribute`) for rounded window corners. |
 | `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
@@ -64,6 +66,15 @@ Each window backend turns native key codes into `KeyCode` values. On the playing
 In the library, <kbd>Enter</kbd> or a click on the selected tile launches the game. When it has a save state, the launch prompt opens first: the arrow keys and <kbd>Enter</kbd> choose, <kbd>Esc</kbd> cancels, and the library beneath ignores the pointer and scroll wheel until the prompt closes.
 
 While paused, emulation stops and the frame deadline resets, so the game does not run to catch up when it resumes. The controls panel highlights each key cap while its button is held. The top bar shows the measured emulation rate over each second.
+
+## Controllers
+
+`GamepadInput` samples controllers once per frame, before the page is drawn, and reports the controller used most recently as a `GamepadState`: whether one is connected, its family (Xbox, PlayStation, or generic), its name, and a `GamepadReading` of held buttons, stick positions, and trigger positions. Buttons are named by position (`South` is Xbox A and PlayStation Cross), so one mapping fits every controller. The left stick and the analog triggers also count as digital buttons once pushed past halfway.
+
+- **Windows:** XInput reads Xbox controllers, loaded at run time from `xinput1_4.dll` (or an older version). It calls the unnamed `XInputGetStateEx` export, ordinal 100, so the Xbox button is reported too, and probes empty slots only every two seconds because that query is slow. A message-only window registers for Raw Input from HID gamepads and joysticks, with `RIDEV_INPUTSINK` and `RIDEV_DEVNOTIFY`. It receives `WM_INPUT` reports while the app pumps its window messages. Devices whose path contains `IG_` are XInput controllers and are skipped. Sony's vendor and product IDs pick out the DualShock 4 and DualSense, whose USB and Bluetooth reports are parsed directly. Any other gamepad is read through `HidP_GetUsages` and `HidP_GetUsageValue`, with numbered buttons in a common order, a hat switch, and X/Y (left stick) and Rx/Ry or Z/Rz (right stick) axes.
+- **Linux and other systems:** GLFW reads controllers. Controllers in GLFW's built-in SDL mapping database come through `glfwGetGamepadState`; any other joystick uses its raw buttons, first hat, and first four axes. The controller's family comes from the USB vendor ID in its GUID, or from its name.
+
+While the window is not focused, the state reports no buttons held. On the playing screen, `GamepadBindings` turns held controller buttons into KEYINPUT bits, which are combined with the keyboard's. The Guide button, or Back and Start together, toggles the pause menu, and a button still held from choosing a menu item or launching a game is ignored until it is released. Elsewhere, controller presses become the keys with the same meaning: the D-pad or left stick sends the arrow keys (repeating while held), `South` sends Enter, and `East` sends Escape. In the library, `East` never sends Escape when there is nothing to cancel, so a controller cannot close the app. The controller page (`pages::DrawControllerPage`) draws `components::ControllerDiagram`, a vector picture of an Xbox or PlayStation controller in the theme's colors. Held buttons fill with the accent, the sticks lean with their position, and the button a GBA button is mapped to is ringed while its row is hovered or being rebound. Rebinding waits for the next controller press; the Guide button or Escape cancels.
 
 ## Game library
 

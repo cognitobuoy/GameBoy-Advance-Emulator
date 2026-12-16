@@ -1,5 +1,6 @@
 #include "Components/AppIconCache.hpp"
 #include "Components/Card.hpp"
+#include "Components/ControllerDiagram.hpp"
 #include "Components/Dropdown.hpp"
 #include "Components/PrimaryButton.hpp"
 #include "Components/RadioGroup.hpp"
@@ -298,6 +299,27 @@
             else if (nameEvent == gba::TextInputEvent::Blur)
             {
                 nameFocused = false;
+            }
+            // Controller pictures press a different button every half second.
+            ui.Text(locale.Text("demo.ui.controller_intro"), gba::TextRole::Label, theme.mutedText);
+            {
+                const auto step = static_cast<std::size_t>(ui.Time() * 2.0);
+                const gba::Rect pictures = ui.Reserve(ui.ContainerRect().width, 170.0F * scale);
+                const float half = pictures.width * 0.5F;
+                gba::components::ControllerDiagramInput xbox;
+                xbox.layout = gba::GamepadLayout::Xbox;
+                xbox.reading.buttons =
+                    gba::GamepadMask(static_cast<gba::GamepadButton>(step % 18U));
+                gba::components::ControllerDiagramInput playStation;
+                playStation.layout = gba::GamepadLayout::PlayStation;
+                playStation.reading.buttons =
+                    gba::GamepadMask(static_cast<gba::GamepadButton>((step + 9U) % 18U));
+                playStation.reading.leftX = std::sin(static_cast<float>(ui.Time()));
+                playStation.highlighted = gba::GamepadMask(gba::GamepadButton::South);
+                gba::components::DrawControllerDiagram(
+                    ui, {pictures.x, pictures.y, half, pictures.height}, xbox);
+                gba::components::DrawControllerDiagram(
+                    ui, {pictures.x + half, pictures.y, half, pictures.height}, playStation);
             }
             ui.Text(locale.Text("demo.ui.scroll_fixed"), gba::TextRole::Caption, theme.text);
             ui.Text(locale.Text("demo.ui.scroll_flex"), gba::TextRole::Caption, theme.text);

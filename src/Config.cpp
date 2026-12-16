@@ -10,6 +10,7 @@
 #include <fstream>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -147,6 +148,27 @@ void ValidateConfig(const AppConfig& config)
             throw std::runtime_error("Cannot save a control bound to an unusable key");
         }
     }
+    for (const GamepadButton button : config.gamepadControls.buttons)
+    {
+        if (!IsBindableGamepadButton(button))
+        {
+            throw std::runtime_error("Cannot save a control bound to a reserved controller button");
+        }
+    }
+}
+
+[[nodiscard]] bool ParseOnOff(std::string_view value, std::string_view what, std::size_t line)
+{
+    if (value == "on")
+    {
+        return true;
+    }
+    if (value == "off")
+    {
+        return false;
+    }
+    throw std::runtime_error(std::string(what) + " must be 'on' or 'off' on config line " +
+                             std::to_string(line));
 }
 
 [[nodiscard]] std::optional<memory::String> ExplicitConfigPath(int argc, const char* const argv[])
@@ -367,6 +389,35 @@ AppConfig ParseConfig(std::istream& input, AppConfig config)
             }
             config.controls.keys[static_cast<std::size_t>(*button)] = *boundKey;
         }
+        else if (const auto padButton = GbaButtonFromGamepadConfigKey(key); padButton.has_value())
+        {
+            const auto bound = ParseGamepadButtonName(value);
+            if (!bound.has_value() || !IsBindableGamepadButton(*bound))
+            {
+                throw std::runtime_error("Unknown or reserved controller button on config line " +
+                                         std::to_string(lineNumber));
+            }
+            config.gamepadControls.buttons[static_cast<std::size_t>(*padButton)] = *bound;
+        }
+        else if (key == "controller")
+        {
+            config.controllerEnabled = ParseOnOff(value, "Controller", lineNumber);
+        }
+        else if (key == "controller_stick_dpad")
+        {
+            config.stickMovesDpad = ParseOnOff(value, "Controller stick D-pad", lineNumber);
+        }
+        else if (key == "controller_style")
+        {
+            const auto style = ParseGamepadStyleName(value);
+            if (!style.has_value())
+            {
+                throw std::runtime_error(
+                    "Controller style must be 'auto', 'xbox', or 'playstation' on config line " +
+                    std::to_string(lineNumber));
+            }
+            config.controllerStyle = *style;
+        }
         else if (std::find(retiredLayoutKeys.begin(), retiredLayoutKeys.end(), key) ==
                  retiredLayoutKeys.end())
         {
@@ -417,6 +468,15 @@ void SaveConfig(std::string_view path, const AppConfig& config)
     {
         const auto button = static_cast<GbaButton>(index);
         file << ButtonConfigKey(button) << " = " << KeyName(config.controls.Key(button)) << "\n";
+    }
+    file << "controller = " << (config.controllerEnabled ? "on" : "off") << "\n"
+         << "controller_stick_dpad = " << (config.stickMovesDpad ? "on" : "off") << "\n"
+         << "controller_style = " << GamepadStyleName(config.controllerStyle) << "\n";
+    for (std::size_t index = 0; index < gbaButtonCount; ++index)
+    {
+        const auto button = static_cast<GbaButton>(index);
+        file << GamepadConfigKey(button) << " = "
+             << GamepadButtonName(config.gamepadControls.Button(button)) << "\n";
     }
     file.flush();
     if (!file)

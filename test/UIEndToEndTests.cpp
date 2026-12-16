@@ -6,6 +6,7 @@
 #include "Components/AppIconCache.hpp"
 #include "Components/Card.hpp"
 #include "Components/ChoiceDialog.hpp"
+#include "Components/ControllerDiagram.hpp"
 #include "Components/Dropdown.hpp"
 #include "Components/KeyCap.hpp"
 #include "Components/PrimaryButton.hpp"
@@ -930,6 +931,80 @@ TEST_CASE("Key caps highlight toward the accent and images draw their texels", "
     CHECK(Near(quadrant(1, 0), {0, 1, 0, 1}));
     CHECK(Near(quadrant(0, 1), {0, 0, 1, 1}));
     CHECK(Near(quadrant(1, 1), {1, 1, 1, 1}));
+}
+
+TEST_CASE("Controller diagrams light the held buttons in the accent", "[ui-e2e]")
+{
+    gba::memory::String error;
+    const auto harness = CreateHarness(error);
+    if (!harness)
+    {
+        SKIP("Needs an OpenGL 4.6 window: " << error);
+    }
+    const gba::UITheme theme = harness->Theme();
+    using gba::GamepadButton;
+    using gba::GamepadLayout;
+    gba::components::ControllerDiagramInput xbox;
+    xbox.layout = GamepadLayout::Xbox;
+    xbox.reading.buttons =
+        gba::GamepadMask(GamepadButton::South) | gba::GamepadMask(GamepadButton::DPadUp);
+    gba::components::ControllerDiagramInput playStation;
+    playStation.layout = GamepadLayout::PlayStation;
+    playStation.reading.buttons = gba::GamepadMask(GamepadButton::East);
+    // One grid unit per pixel, so a face button is 12.5 pixels across its radius.
+    gba::Rect left;
+    gba::Rect right;
+    const auto draw = [&](gba::UI& ui)
+    {
+        const gba::Rect row = ui.Reserve(ui.ContainerRect().width, 250.0F);
+        left = {row.x, row.y, 400.0F, 250.0F};
+        right = {row.x + 400.0F, row.y, 360.0F, 250.0F};
+        gba::components::DrawControllerDiagram(ui, left, xbox);
+        gba::components::DrawControllerDiagram(ui, right, playStation);
+    };
+    harness->Frame(draw);
+
+    // The drawing keeps its proportions inside a narrower area.
+    const gba::Rect fitted = gba::components::ControllerDiagramBounds(right);
+    CHECK(fitted.width == Approx(360.0F));
+    CHECK(fitted.height == Approx(225.0F));
+    CHECK(fitted.y == Approx(right.y + 12.5F));
+
+    // Beside the label, held buttons fill with the accent and the rest do not.
+    const auto beside = [](const gba::Rect& center, float dx, float dy)
+    { return gba::Rect{center.x + dx, center.y + dy, 0.0F, 0.0F}; };
+    const auto xboxCenter = [&](GamepadButton button)
+    { return gba::components::ControllerButtonCenter(left, GamepadLayout::Xbox, button); };
+    CHECK(Near(harness->At(beside(xboxCenter(GamepadButton::South), -9.0F, 0.0F)), theme.accent));
+    CHECK(
+        !Near(harness->At(beside(xboxCenter(GamepadButton::East), -9.0F, 0.0F)), theme.accent, 24));
+    CHECK(Near(harness->At(beside(xboxCenter(GamepadButton::DPadUp), 5.0F, 0.0F)), theme.accent));
+    CHECK(!Near(harness->At(beside(xboxCenter(GamepadButton::DPadDown), 5.0F, 0.0F)), theme.accent,
+                24));
+
+    const auto playStationCenter = [&](GamepadButton button)
+    { return gba::components::ControllerButtonCenter(right, GamepadLayout::PlayStation, button); };
+    CHECK(Near(harness->At(beside(playStationCenter(GamepadButton::East), -9.0F, 0.0F)),
+               theme.accent, 8));
+    CHECK(!Near(harness->At(beside(playStationCenter(GamepadButton::South), -9.0F, 0.0F)),
+                theme.accent, 24));
+
+    // A highlighted button gets a ring just outside its edge.
+    xbox.reading = {};
+    xbox.highlighted = gba::GamepadMask(GamepadButton::North);
+    harness->Frame(draw);
+    const gba::Rect north = xboxCenter(GamepadButton::North);
+    int ringPixels = 0;
+    for (int dx = -2; dx <= 2; ++dx)
+    {
+        if (Distance(harness->At(north.x + static_cast<float>(dx), north.y - 15.5F),
+                     theme.accent) <= 90)
+        {
+            ++ringPixels;
+        }
+    }
+    CHECK(ringPixels > 0);
+    CHECK(!Near(harness->At(beside(north, -9.0F, 0.0F)), theme.accent, 24));
 }
 
 TEST_CASE("The title bar reports its buttons, moves, and resizes", "[ui-e2e]")

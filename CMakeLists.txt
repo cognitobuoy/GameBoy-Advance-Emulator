@@ -110,6 +110,7 @@ set(UI_COMPONENT_SOURCES
   src/Components/AppIconCache.cpp
   src/Components/Card.cpp
   src/Components/ChoiceDialog.cpp
+  src/Components/ControllerDiagram.cpp
   src/Components/Dropdown.cpp
   src/Components/KeyCap.cpp
   src/Components/PrimaryButton.cpp
@@ -132,7 +133,10 @@ set(APP_SOURCES
   src/AudioOutput.cpp
   src/EmulatorApp.cpp
   src/EmulatorCore.cpp
+  src/GamepadInput.cpp
+  src/pages/ControllerPage.cpp
   src/pages/LibraryPage.cpp
+  src/pages/PageWidgets.cpp
   src/pages/SettingsPage.cpp
   src/RomLibrary.cpp
   src/RomThumbnails.cpp
@@ -141,6 +145,7 @@ set(APP_SOURCES
   ${UI_LAYER_SOURCES}
   src/Window.cpp
   src/Config.cpp
+  src/Gamepad.cpp
   src/KeyBindings.cpp
   src/KeyCode.cpp
   src/Localization.cpp
@@ -152,6 +157,7 @@ set(UI_DEMO_SOURCES
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Config.cpp
+  src/Gamepad.cpp
   src/KeyBindings.cpp
   src/KeyCode.cpp
   src/Localization.cpp
@@ -187,7 +193,8 @@ target_include_directories(${APP_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_include_directories(${APP_TARGET} PRIVATE ${GENERATED_INCLUDE_DIR})
 target_link_libraries(${APP_TARGET} PRIVATE ${PROJECT_LIBRARIES})
 if(WIN32)
-  target_link_libraries(${APP_TARGET} PRIVATE winmm)
+  # winmm plays audio; hid reads PlayStation and other HID controllers.
+  target_link_libraries(${APP_TARGET} PRIVATE winmm hid)
 elseif(ALSA_FOUND)
   target_link_libraries(${APP_TARGET} PRIVATE ALSA::ALSA)
   target_compile_definitions(${APP_TARGET} PRIVATE GBA_AUDIO_ALSA=1)

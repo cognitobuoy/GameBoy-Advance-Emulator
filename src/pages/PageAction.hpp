@@ -6,6 +6,7 @@ enum class PageAction
 {
     None,
     Library,
-    Settings
+    Settings,
+    Controller
 };
 } // namespace gba

@@ -70,8 +70,8 @@ void StatusRow(UI& ui, const Localization& strings, const GamepadState& gamepad,
 
 // One row of the mapping grid: the GBA button's name and a cap naming its controller button.
 void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float scale,
-                const AppConfig& config, GamepadLayout layout, std::uint32_t heldGbaButtons,
-                GbaButton button, float width, ControllerPageState& state)
+                const AppConfig& config, GamepadLayout layout, GbaButton button, float width,
+                ControllerPageState& state)
 {
     const Typography type = ui.Type();
     const Rect row = ui.Reserve(width, theme.controlHeight);
@@ -101,13 +101,12 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
         std::min(components::KeyCapWidth(ui, label, capHeight), row.width * 0.55F);
     const Rect cap{row.x + row.width - capWidth - 5.0F * scale, row.y + 5.0F * scale, capWidth,
                    capHeight};
-    // The cap lights up while its button is held, so the mapping can be tried out here.
-    const bool held = (heldGbaButtons & ButtonMask(button)) != 0U;
-    const float pressHighlight = ui.Animate(id ^ 0x70616448656C64ULL, held ? 1.0F : 0.0F, 0.0F);
+    // Caps light only while rebinding: pressing buttons to move through the page must not
+    // light the mapping, and trying buttons out belongs to the test page.
     const float progress = candidate.has_value() ? state.rebindHold.progress : 0.0F;
     const float highlight = candidate.has_value() ? 0.4F + 0.6F * progress
                             : waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F)
-                                      : pressHighlight;
+                                      : 0.0F;
     components::DrawKeyCap(ui, cap, label, highlight);
     if (candidate.has_value())
     {
@@ -208,9 +207,6 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     const Rect viewport = ui.LastRect();
 
     const GamepadLayout layout = ResolveGamepadLayout(config.controllerStyle, gamepad.family);
-    const GamepadReading reading = config.controllerEnabled ? gamepad.reading : GamepadReading{};
-    const std::uint32_t heldGbaButtons =
-        GbaButtonsForGamepad(config.gamepadControls, reading.buttons, config.stickMovesDpad);
     const float gap = theme.componentSpacing * 0.5F;
 
     // The connected controller, and the way to the test page.
@@ -250,8 +246,8 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
             for (std::size_t index = first; index < std::min(order.size(), first + columns);
                  ++index)
             {
-                MappingRow(ui, strings, theme, scale, config, layout, heldGbaButtons, order[index],
-                           rowWidth, state);
+                MappingRow(ui, strings, theme, scale, config, layout, order[index], rowWidth,
+                           state);
             }
             ui.EndContainer();
         }

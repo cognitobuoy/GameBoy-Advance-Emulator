@@ -5,6 +5,7 @@
 
 #include "Components/AppIconCache.hpp"
 #include "Components/Card.hpp"
+#include "Components/ChoiceDialog.hpp"
 #include "Components/Dropdown.hpp"
 #include "Components/KeyCap.hpp"
 #include "Components/PrimaryButton.hpp"
@@ -27,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -578,6 +580,91 @@ TEST_CASE("Dropdowns open, pick an item, and close", "[ui-e2e]")
     harness->Click(Center(header), draw);
     CHECK(!expanded);
     CHECK(selected == 2U);
+}
+
+TEST_CASE("Choice dialogs follow the pointer, report clicks, and block the page beneath",
+          "[ui-e2e]")
+{
+    gba::memory::String error;
+    const auto harness = CreateHarness(error);
+    if (!harness)
+    {
+        SKIP("Needs an OpenGL 4.6 window: " << error);
+    }
+    const gba::UITheme theme = harness->Theme();
+    constexpr std::array<std::string_view, 3> labels{"CONTINUE", "START OVER", "CANCEL"};
+    const gba::Rect area{0.0F, 0.0F, static_cast<float>(frameWidth),
+                         static_cast<float>(frameHeight)};
+    std::size_t selection = 0U;
+    std::optional<std::size_t> chosen;
+    int pageClicks = 0;
+    bool dialogOpen = true;
+    gba::Rect pageButton;
+    const auto draw = [&](gba::UI& ui)
+    {
+        if (dialogOpen)
+        {
+            ui.CapturePointer();
+        }
+        if (gba::components::PrimaryButton(ui, "PAGE", theme))
+        {
+            ++pageClicks;
+        }
+        pageButton = ui.LastRect();
+        if (dialogOpen)
+        {
+            ui.ReleasePointer();
+            const auto clicked = gba::components::ChoiceDialog(ui, area, "SAVED STATE", "PICK ONE",
+                                                               labels, selection, 1.0F);
+            if (clicked.has_value())
+            {
+                chosen = clicked;
+            }
+        }
+    };
+    harness->Frame(draw);
+    const auto layout = gba::components::LayoutChoiceDialog(harness->UI(), area, "SAVED STATE",
+                                                            "PICK ONE", labels, 1.0F);
+    // The card is centered, and its buttons sit inside it, one under another.
+    CHECK(layout.card.x + layout.card.width * 0.5F == Approx(frameWidth * 0.5F));
+    CHECK(layout.card.y + layout.card.height * 0.5F == Approx(frameHeight * 0.5F));
+    CHECK(layout.Item(0).y > layout.card.y);
+    CHECK(layout.Item(2).y + layout.Item(2).height < layout.card.y + layout.card.height);
+    CHECK(layout.Item(1).y == Approx(layout.Item(0).y + layout.itemStep));
+    REQUIRE(pageButton.y + pageButton.height < layout.card.y);
+
+    // The highlighted item is filled with the accent, the others with the card color.
+    const auto fillPoint = [](const gba::Rect& rect)
+    { return gba::Rect{rect.x + 6.0F, rect.y + rect.height * 0.5F, 0.0F, 0.0F}; };
+    CHECK(Near(harness->At(fillPoint(layout.Item(0))), theme.accent));
+    CHECK(Near(harness->At(fillPoint(layout.Item(1))), theme.card));
+    // The page beneath is dimmed.
+    CHECK(!Near(harness->At(fillPoint(pageButton)), theme.accent));
+
+    // Pointing at an item selects it.
+    harness->MoveTo(Center(layout.Item(1)));
+    harness->Frame(draw);
+    CHECK(selection == 1U);
+    CHECK(!chosen.has_value());
+    harness->Frame(draw);
+    CHECK(Near(harness->At(fillPoint(layout.Item(1))), theme.accent));
+    CHECK(Near(harness->At(fillPoint(layout.Item(0))), theme.card));
+
+    // Clicking the page beneath does nothing while the dialog is open.
+    harness->Click(Center(pageButton), draw);
+    CHECK(pageClicks == 0);
+    CHECK(!chosen.has_value());
+    CHECK(selection == 1U);
+
+    harness->Click(Center(layout.Item(2)), draw);
+    REQUIRE(chosen.has_value());
+    CHECK(*chosen == 2U);
+    CHECK(selection == 2U);
+
+    // Once the dialog closes, the page gets the pointer back.
+    dialogOpen = false;
+    harness->Click(Center(pageButton), draw);
+    CHECK(pageClicks == 1);
 }
 
 TEST_CASE("Text inputs focus, show typed text inside the field, and blur", "[ui-e2e]")

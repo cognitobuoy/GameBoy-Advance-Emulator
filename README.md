@@ -11,11 +11,13 @@ A desktop Game Boy Advance emulator built around your game collection. Point it 
 - **Search and sort.** Press <kbd>/</kbd> and type to filter by name, internal title, or game code. Sort by name, file size, or most recently modified.
 - **Keyboard first.** Arrow keys move through the grid, <kbd>Enter</kbd> plays, and the selection stays in view as you scroll.
 - **Your keys, your way.** Rebind every GBA button from Settings: click a button and press a key.
-- **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, restart, or quit.
+- **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, save or load a state, restart, or quit.
 - **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, each with its own colors over the same layout, switchable instantly from Settings. The app icon in the title bar and taskbar changes color to match.
 - **Adjustable text size.** Pick 75% to 200% in Settings. Resizing the window shows more games rather than bigger text.
 - **Smooth, optional animations.** Hover, selection, page transitions, and loading shimmer. You can turn them all off.
 - **Saves that survive crashes.** SRAM, Flash, and EEPROM saves go to a separate folder shortly after the game changes them. Each save is written to a new file first and then swapped in, so an interrupted write never corrupts a save.
+- **Save states.** Press <kbd>F5</kbd> to save a checkpoint of the running game at any moment and <kbd>F8</kbd> to jump back to it, even after closing the app. Each game keeps one checkpoint, and launching a game that has one asks whether to continue from it or start from scratch.
+- **One window at a time.** Opening the app while it is already running brings the open window to the front instead of starting a second copy, so two copies never fight over your saves.
 - **English and Spanish.** Switch the language from Settings.
 - **Windows and Linux.** Native Win32 on Windows and GLFW on Linux, both with a themed title bar.
 
@@ -32,6 +34,12 @@ Type to search; the spotlight panel follows the selection.
 The game scales to fill the window. The controls panel shows your keys and highlights each one as you press it; hide it with **Controls** for a larger picture. Press <kbd>Esc</kbd> to pause.
 
 ![A game running in the Nightly Dark theme](docs/screenshots/gameplay.png)
+
+### Save and pick up where you left off
+
+Press <kbd>F5</kbd> to save a checkpoint and <kbd>F8</kbd> to jump back to it. Quit to the library and launch the game again, and the app offers to continue from the checkpoint or start from scratch.
+
+![Saving a state with F5, loading it with F8, and continuing from it after relaunching the game](docs/screenshots/save-state-demo.webp)
 
 ### Make it yours
 
@@ -60,7 +68,7 @@ Settings are saved to your user configuration folder. [docs/CONFIGURATION.md](do
 | In the library | |
 | --- | --- |
 | Arrow keys | Move the selection |
-| <kbd>Enter</kbd> or click the selected tile | Play |
+| <kbd>Enter</kbd> or click the selected tile | Play. When the game has a saved state, choose whether to continue from it or start from scratch |
 | <kbd>/</kbd> or <kbd>Tab</kbd> | Search |
 | <kbd>Esc</kbd> | Clear the search, or quit when it is empty |
 | <kbd>R</kbd> | Rescan the ROM folder |
@@ -73,9 +81,10 @@ Settings are saved to your user configuration folder. [docs/CONFIGURATION.md](do
 | <kbd>A</kbd> / <kbd>S</kbd> | L / R |
 | <kbd>Enter</kbd> | Start |
 | <kbd>Backspace</kbd> | Select |
-| <kbd>Esc</kbd> | Pause menu: resume, restart, or quit to the library |
+| <kbd>Esc</kbd> | Pause menu: resume, save or load a state, restart, or quit to the library |
+| <kbd>F5</kbd> / <kbd>F8</kbd> | Save state / load state |
 
-Change any game key under **Settings → Controls**. While paused, the arrow keys and <kbd>Enter</kbd> pick a menu item.
+Change any game key under **Settings → Controls**. Binding <kbd>F5</kbd> or <kbd>F8</kbd> to a button turns off that save-state shortcut; the pause menu still offers it. While paused, the arrow keys and <kbd>Enter</kbd> pick a menu item.
 
 ## Compatibility
 
@@ -83,9 +92,9 @@ The emulator core is written from scratch and is still in progress. It runs ARM 
 
 - text and affine backgrounds, bitmap modes, and sprites
 - DMA, timers, and the full sound unit
-- every cartridge save type
+- every cartridge save type, plus save states
 
-Windows, mosaic, most color effects, affine bitmap modes, and some BIOS calls are not implemented yet, so many commercial games show glitches or do not run. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#emulator-core) for details.
+Windows, mosaic, most color effects, affine bitmap modes, and some BIOS calls (such as ArcTan and the BIOS sound driver) are not implemented yet, so many commercial games show glitches or do not run. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#emulator-core) for details.
 
 ## Documentation
 

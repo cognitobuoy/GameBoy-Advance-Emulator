@@ -29,6 +29,7 @@ void UI::BeginFrame(float mouseX, float mouseY, bool mousePressed, float viewpor
     time_ += static_cast<double>(deltaSeconds_);
     animations_.BeginFrame(deltaSeconds_, animationsEnabled);
     widgetCounts_.clear();
+    pointerCaptured_ = false;
     mouseX_ = mouseX;
     mouseY_ = mouseY;
     mousePressed_ = mousePressed;
@@ -527,6 +528,37 @@ bool UI::PointerInClip() const
         }
     }
     return true;
+}
+
+void UI::CapturePointer()
+{
+    if (pointerCaptured_)
+    {
+        return;
+    }
+    pointerCaptured_ = true;
+    capturedMouseX_ = mouseX_;
+    capturedMouseY_ = mouseY_;
+    capturedMousePressed_ = mousePressed_;
+    capturedMouseClicked_ = mouseClicked_;
+    // Far outside any widget, and never pressed.
+    mouseX_ = -1.0e9F;
+    mouseY_ = -1.0e9F;
+    mousePressed_ = false;
+    mouseClicked_ = false;
+}
+
+void UI::ReleasePointer()
+{
+    if (!pointerCaptured_)
+    {
+        return;
+    }
+    pointerCaptured_ = false;
+    mouseX_ = capturedMouseX_;
+    mouseY_ = capturedMouseY_;
+    mousePressed_ = capturedMousePressed_;
+    mouseClicked_ = capturedMouseClicked_;
 }
 
 bool UI::Hovered(const Rect& rect) const

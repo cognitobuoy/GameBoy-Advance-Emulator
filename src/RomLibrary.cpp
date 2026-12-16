@@ -296,6 +296,17 @@ bool RomHasSave(std::string_view romPath, std::string_view saveDirectory)
     return std::filesystem::exists(savePath, error);
 }
 
+memory::String RomStatePath(std::string_view romPath, std::string_view saveDirectory)
+{
+    const std::filesystem::path rom(romPath);
+    auto statePath =
+        saveDirectory.empty() ? rom.parent_path() : std::filesystem::path(saveDirectory);
+    statePath /= "states";
+    statePath /= rom.filename();
+    statePath.replace_extension(".state");
+    return memory::String(statePath.string());
+}
+
 memory::Vector<RomEntry> ScanRomDirectory(std::string_view directory,
                                           std::string_view saveDirectory)
 {

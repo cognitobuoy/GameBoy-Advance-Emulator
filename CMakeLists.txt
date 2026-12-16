@@ -49,71 +49,10 @@ option(GBA_EMULATOR_DEVELOPMENT "Enable development diagnostics" ON)
 option(GBA_EMULATOR_SANITIZERS "Enable runtime sanitizers (development builds only)" ${GBA_EMULATOR_DEVELOPMENT})
 option(GBA_EMULATOR_BUILD_EXAMPLES "Build the UI and renderer demo applications" ON)
 
-if(WIN32 AND GBA_EMULATOR_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  execute_process(
-    COMMAND "${CMAKE_CXX_COMPILER}" -print-resource-dir
-    RESULT_VARIABLE CLANG_RESOURCE_DIR_RESULT
-    OUTPUT_VARIABLE CLANG_RESOURCE_DIR
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-  )
-  if(NOT CLANG_RESOURCE_DIR_RESULT EQUAL 0)
-    message(FATAL_ERROR "Could not locate the Clang runtime directory")
-  endif()
-  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(CLANG_ASAN_RUNTIME_NAME clang_rt.asan_dynamic-x86_64.dll)
-  else()
-    set(CLANG_ASAN_RUNTIME_NAME clang_rt.asan_dynamic-i386.dll)
-  endif()
-  set(CLANG_ASAN_RUNTIME "${CLANG_RESOURCE_DIR}/lib/windows/${CLANG_ASAN_RUNTIME_NAME}")
-  if(NOT EXISTS "${CLANG_ASAN_RUNTIME}")
-    message(FATAL_ERROR "Could not find the Clang AddressSanitizer runtime: ${CLANG_ASAN_RUNTIME}")
-  endif()
-  file(MAKE_DIRECTORY "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-  configure_file("${CLANG_ASAN_RUNTIME}"
-                 "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${CLANG_ASAN_RUNTIME_NAME}" COPYONLY)
-endif()
-
-add_library(${PROJECT_OPTIONS_TARGET} INTERFACE)
-if(NOT GBA_EMULATOR_SANITIZERS)
-  target_compile_definitions(${PROJECT_OPTIONS_TARGET} INTERFACE GBA_ARENA_REPLACE_GLOBAL_NEW=1)
-endif()
-if(MSVC)
-  target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE
-    /W4 /WX /permissive- /sdl /guard:cf
-    $<$<CONFIG:Release>:/GS /O2 /GL>
-    $<$<CONFIG:Debug>:/GS /Od /Zi>
-  )
-  target_link_options(${PROJECT_OPTIONS_TARGET} INTERFACE /DYNAMICBASE /NXCOMPAT /CETCOMPAT)
-elseif(WIN32)
-  target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE
-    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow
-    -Werror -Wold-style-cast -Woverloaded-virtual -Wnull-dereference
-    -fstack-protector-strong -fno-common -ftrivial-auto-var-init=zero
-    $<$<CONFIG:Debug>:-O1 -g>
-    $<$<CONFIG:Release>:-O3 -g -DNDEBUG>
-  )
-else()
-  target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE
-    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow
-    -Werror -Wold-style-cast -Woverloaded-virtual -Wnull-dereference
-    -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=3
-    -fPIE -fno-common -ftrivial-auto-var-init=zero
-    $<$<CONFIG:Debug>:-O1 -g3>
-    $<$<CONFIG:Release>:-O3 -g -DNDEBUG>
-  )
-  target_link_options(${PROJECT_OPTIONS_TARGET} INTERFACE -pie -Wl,-z,relro,-z,now,-z,noexecstack)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE -fstack-protector-strong)
-  endif()
-endif()
-
-if(GBA_EMULATOR_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  if(MSVC)
-    message(FATAL_ERROR "GBA_EMULATOR_SANITIZERS currently requires GCC or Clang")
-  endif()
-  target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_link_options(${PROJECT_OPTIONS_TARGET} INTERFACE -fsanitize=address,undefined)
-endif()
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+# Defines the ProjectOptions interface target with per-compiler warning, hardening,
+# optimization, sanitizer, and linker settings.
+include(ProjectOptions)
 
 find_package(OpenGL REQUIRED)
 if(NOT WIN32)
@@ -156,7 +95,7 @@ endif()
 
 set(GRAPHICS_LIBRARIES OpenGL::GL ${GLAD_OPENGL_TARGET})
 if(WIN32)
-  list(APPEND GRAPHICS_LIBRARIES user32 gdi32 shell32)
+  list(APPEND GRAPHICS_LIBRARIES user32 gdi32 shell32 dwmapi)
 else()
   list(APPEND GRAPHICS_LIBRARIES glfw)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -170,6 +109,7 @@ set(PROJECT_LIBRARIES ${PROJECT_OPTIONS_TARGET} ${GRAPHICS_LIBRARIES} Threads::T
 set(UI_COMPONENT_SOURCES
   src/Components/AppIconCache.cpp
   src/Components/Card.cpp
+  src/Components/ChoiceDialog.cpp
   src/Components/Dropdown.cpp
   src/Components/KeyCap.cpp
   src/Components/PrimaryButton.cpp
@@ -196,6 +136,7 @@ set(APP_SOURCES
   src/pages/SettingsPage.cpp
   src/RomLibrary.cpp
   src/RomThumbnails.cpp
+  src/SingleInstance.cpp
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Window.cpp

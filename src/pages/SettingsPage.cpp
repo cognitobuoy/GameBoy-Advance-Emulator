@@ -144,7 +144,7 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     PageAction action = PageAction::None;
     const Rect page = ui.ContainerRect();
     renderer.DrawGradient(page.x - theme.componentPadding, page.y - theme.componentPadding,
-                          page.width + 2.0F * theme.componentPadding, 150.0F * scale, theme.radius,
+                          page.width + 2.0F * theme.componentPadding, 150.0F * scale, 0.0F,
                           animation::WithOpacity(theme.accent, 0.14F),
                           animation::WithOpacity(theme.accent, 0.0F));
 

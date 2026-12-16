@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -63,6 +64,17 @@ class EmulatorCore
                             SaveMode saveMode = SaveMode::Persist);
     [[nodiscard]] bool Unload();
     void FlushSave();
+    // Captures the whole emulated machine, including cartridge save memory, as a checkpoint that
+    // LoadState can return to. Returns an empty buffer when no game is loaded.
+    [[nodiscard]] memory::Vector<std::uint8_t> SaveState() const;
+    // Returns the machine to a checkpoint taken from the same ROM by this version of the
+    // emulator. A damaged state, or one from another ROM or version, leaves the machine unchanged
+    // and returns false.
+    [[nodiscard]] bool LoadState(std::span<const std::uint8_t> state);
+    // File versions of SaveState and LoadState. Saving replaces the file only once the new
+    // state is completely written.
+    [[nodiscard]] bool SaveStateFile(std::string_view path) const;
+    [[nodiscard]] bool LoadStateFile(std::string_view path);
     void RunFrame();
     void RunInstructions(std::uint32_t instructionCount);
     void SetKeys(std::uint32_t keys);
@@ -85,7 +97,7 @@ class EmulatorCore
     [[nodiscard]] std::uint16_t Read16(std::uint32_t address) const;
     [[nodiscard]] std::uint32_t Read32(std::uint32_t address) const;
     [[nodiscard]] std::uint32_t ReadCpuWord(std::uint32_t address) const;
-    [[nodiscard]] std::uint16_t ReadCpuHalfword(std::uint32_t address) const;
+    [[nodiscard]] std::uint32_t ReadCpuHalfword(std::uint32_t address) const;
     [[nodiscard]] std::int32_t ReadCpuSignedHalfword(std::uint32_t address) const;
     void Write8(std::uint32_t address, std::uint8_t value);
     void Write16(std::uint32_t address, std::uint16_t value);
@@ -114,6 +126,7 @@ class EmulatorCore
     [[nodiscard]] bool InterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
+    void DecompressHuffman(std::uint32_t source, std::uint32_t destination);
     void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
     void ReloadAffineReference(std::size_t background, std::size_t coordinate);
     void RenderScanline(std::uint32_t line);
@@ -123,6 +136,13 @@ class EmulatorCore
     [[nodiscard]] std::uint32_t RawIo32(std::uint32_t offset) const;
     [[nodiscard]] bool IsEepromAddress(std::uint32_t address) const;
     void MarkSaveDirty();
+    // Visits every field a checkpoint holds, in file order, so saving and loading share one list.
+    // Core is EmulatorCore when loading and const EmulatorCore when saving.
+    template <typename Archive, typename Core> static void VisitState(Archive& archive, Core& core);
+    // Whether loaded state fits the machine: buffer sizes, save chip, and the indexes it uses.
+    [[nodiscard]] bool StateIsConsistent() const;
+    // Identifies the ROM a checkpoint belongs to. Computed on first use and kept until unload.
+    [[nodiscard]] std::uint64_t RomHash() const;
     [[nodiscard]] std::uint8_t ReadSoundRegister(std::uint32_t offset) const;
     void WriteSoundRegister(std::uint32_t offset, std::uint8_t value);
     [[nodiscard]] bool SoundChannelDacEnabled(std::size_t channel) const;
@@ -157,6 +177,7 @@ class EmulatorCore
     std::uint64_t videoCycles_{0};
     std::uint64_t instructionsExecuted_{0};
     mutable std::size_t eepromReadPosition_{0};
+    mutable std::uint64_t romHash_{0};
 
     std::uint32_t registers_[16]{};
     // Registers of inactive processor modes. Banks are indexed by BankIndex(): user/system,
@@ -222,5 +243,6 @@ class EmulatorCore
     bool loggedUnsupportedSoftwareInterrupt_{false};
     bool loaded_{false};
     bool persistSave_{true};
+    mutable bool romHashValid_{false};
 };
 } // namespace gba

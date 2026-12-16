@@ -8,7 +8,10 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
+#include <span>
 #include <string>
+#include <type_traits>
 
 namespace gba
 {
@@ -145,12 +148,16 @@ constexpr std::uint32_t thumbMultipleTransferMask = 0xF000U;
 constexpr std::uint32_t thumbMultipleTransferPattern = 0xC000U;
 
 // BIOS calls supported by this core (GBA BIOS SWI numbers).
+// RCNT, the serial port mode register, relative to the I/O base.
+constexpr std::uint32_t serialModeControlOffset = 0x134U;
+
 constexpr std::uint32_t softwareInterruptRegisterRamReset = 0x01U;
 constexpr std::uint32_t softwareInterruptHalt = 0x02U;
 constexpr std::uint32_t softwareInterruptDiv = 0x06U;
 constexpr std::uint32_t softwareInterruptDivArm = 0x07U;
 constexpr std::uint32_t softwareInterruptSqrt = 0x08U;
 constexpr std::uint32_t softwareInterruptLz77Wram = 0x11U;
+constexpr std::uint32_t softwareInterruptHuffman = 0x13U;
 constexpr std::uint32_t softwareInterruptLz77Vram = 0x12U;
 constexpr std::uint32_t softwareInterruptBitUnpack = 0x10U;
 constexpr std::uint32_t softwareInterruptRunLengthWram = 0x14U;
@@ -159,6 +166,10 @@ constexpr std::uint32_t softwareInterruptIntrWait = 0x04U;
 constexpr std::uint32_t softwareInterruptVBlankIntrWait = 0x05U;
 constexpr std::uint32_t softwareInterruptCpuSet = 0x0BU;
 constexpr std::uint32_t softwareInterruptCpuFastSet = 0x0CU;
+constexpr std::uint32_t softwareInterruptBgAffineSet = 0x0EU;
+constexpr std::uint32_t softwareInterruptObjAffineSet = 0x0FU;
+// Affine-set calls are bounded so a corrupt count cannot stall the emulator.
+constexpr std::uint32_t maximumAffineSetEntries = 0x10000U;
 
 // ARM data-processing opcode numbers from the ARM instruction encoding.
 enum ArmDataOpcode : std::uint32_t
@@ -370,6 +381,50 @@ void WriteBiosWord(memory::Vector<std::uint8_t>& bios, std::size_t offset, std::
     return bios;
 }
 
+// The BIOS affine services rotate by the angle's upper eight bits (256 steps per turn) and look
+// the sine up in a table of signed 1.14 fixed-point values, as described in GBATEK.
+[[nodiscard]] std::int32_t BiosSine(std::uint32_t angle)
+{
+    static const auto table = []
+    {
+        std::array<std::int16_t, 256U> values{};
+        for (std::size_t index = 0U; index < values.size(); ++index)
+        {
+            const auto radians = static_cast<double>(index) * 2.0 * std::numbers::pi /
+                                 static_cast<double>(values.size());
+            values[index] = static_cast<std::int16_t>(std::lround(std::sin(radians) * 16384.0));
+        }
+        return values;
+    }();
+    return table[(angle >> 8U) & 0xFFU];
+}
+
+[[nodiscard]] std::int32_t BiosCosine(std::uint32_t angle)
+{
+    return BiosSine(angle + 0x4000U);
+}
+
+struct AffineParameters
+{
+    std::int32_t pa = 0;
+    std::int32_t pb = 0;
+    std::int32_t pc = 0;
+    std::int32_t pd = 0;
+};
+
+// Builds the 8.8 fixed-point rotation/scaling matrix shared by BgAffineSet and ObjAffineSet:
+// PA = Sx*cos, PB = -Sx*sin, PC = Sy*sin, PD = Sy*cos.
+[[nodiscard]] AffineParameters BiosAffineMatrix(std::int32_t scaleX, std::int32_t scaleY,
+                                                std::uint32_t angle)
+{
+    const auto sine = BiosSine(angle);
+    const auto cosine = BiosCosine(angle);
+    return AffineParameters{.pa = (scaleX * cosine) >> 14,
+                            .pb = (-scaleX * sine) >> 14,
+                            .pc = (scaleY * sine) >> 14,
+                            .pd = (scaleY * cosine) >> 14};
+}
+
 [[nodiscard]] std::uint32_t ExpandColor(std::uint16_t color)
 {
     const auto red = static_cast<std::uint32_t>(color & 31U);
@@ -377,6 +432,225 @@ void WriteBiosWord(memory::Vector<std::uint8_t>& bios, std::size_t offset, std::
     const auto blue = static_cast<std::uint32_t>((color >> 10U) & 31U);
     return ((red << 3U | red >> 2U) << 16U) | ((green << 3U | green >> 2U) << 8U) |
            (blue << 3U | blue >> 2U) | 0xFF000000U;
+}
+} // namespace
+
+namespace
+{
+// A checkpoint is the magic text, format version, ROM size and hash, every field VisitState
+// lists, and a hash of all of that. Bump the version whenever VisitState changes.
+constexpr std::array<char, 8U> stateMagic{'G', 'B', 'A', 'S', 'T', 'A', 'T', 'E'};
+constexpr std::uint32_t stateVersion = 1U;
+constexpr std::size_t stateChecksumSize = sizeof(std::uint64_t);
+constexpr std::size_t stateHeaderSize =
+    stateMagic.size() + sizeof(std::uint32_t) * 2U + sizeof(std::uint64_t);
+// Generous: a state holds about 0.6 MiB of memory and screen plus at most 128 KiB of save data.
+constexpr std::uintmax_t maximumStateFileSize = 4U * 1024U * 1024U;
+constexpr std::size_t maximumSaveDataSize = 128U * 1024U;
+constexpr std::size_t maximumEepromCommandBits = 82U;
+constexpr std::size_t eepromReadResponseBits = 68U;
+
+// FNV-1a: quick, and plenty to tell ROMs apart and catch damaged files.
+[[nodiscard]] std::uint64_t HashBytes(std::span<const std::uint8_t> bytes)
+{
+    std::uint64_t hash = 0xCBF29CE484222325ULL;
+    for (const auto byte : bytes)
+    {
+        hash = (hash ^ byte) * 0x100000001B3ULL;
+    }
+    return hash;
+}
+
+// Integers are stored little-endian at their in-memory width; bools take one byte.
+template <typename T>
+using StoredInteger = std::conditional_t<
+    std::is_same_v<T, bool>, std::uint8_t,
+    std::make_unsigned_t<std::conditional_t<std::is_same_v<T, bool>, std::uint8_t, T>>>;
+
+class StateWriter
+{
+  public:
+    explicit StateWriter(memory::Vector<std::uint8_t>& output) : output_(output) {}
+
+    template <typename T>
+        requires std::is_integral_v<T>
+    void Field(const T& value)
+    {
+        const auto stored = static_cast<StoredInteger<T>>(value);
+        for (std::size_t byte = 0U; byte < sizeof(stored); ++byte)
+        {
+            output_.push_back(static_cast<std::uint8_t>(stored >> (byte * 8U)));
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(const std::array<T, Count>& values)
+    {
+        for (const auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(const T (&values)[Count])
+    {
+        for (const auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T>
+    void Buffer(const memory::Vector<T>& values, [[maybe_unused]] std::size_t maximumCount)
+    {
+        Field(static_cast<std::uint32_t>(values.size()));
+        if constexpr (sizeof(T) == 1U)
+        {
+            const auto* bytes = reinterpret_cast<const std::uint8_t*>(values.data());
+            output_.insert(output_.end(), bytes, bytes + values.size());
+        }
+        else
+        {
+            for (const auto& value : values)
+            {
+                Field(value);
+            }
+        }
+    }
+
+  private:
+    memory::Vector<std::uint8_t>& output_;
+};
+
+class StateReader
+{
+  public:
+    explicit StateReader(std::span<const std::uint8_t> input) : input_(input) {}
+
+    template <typename T>
+        requires std::is_integral_v<T>
+    void Field(T& value)
+    {
+        using Stored = StoredInteger<T>;
+        if (!Available(sizeof(Stored)))
+        {
+            return;
+        }
+        Stored stored = 0U;
+        for (std::size_t byte = 0U; byte < sizeof(Stored); ++byte)
+        {
+            stored = static_cast<Stored>(
+                stored | (static_cast<Stored>(input_[position_ + byte]) << (byte * 8U)));
+        }
+        position_ += sizeof(Stored);
+        if constexpr (std::is_same_v<T, bool>)
+        {
+            ok_ = ok_ && stored <= 1U;
+            value = stored != 0U;
+        }
+        else
+        {
+            value = static_cast<T>(stored);
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(std::array<T, Count>& values)
+    {
+        for (auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T, std::size_t Count> void Field(T (&values)[Count])
+    {
+        for (auto& value : values)
+        {
+            Field(value);
+        }
+    }
+
+    template <typename T> void Buffer(memory::Vector<T>& values, std::size_t maximumCount)
+    {
+        std::uint32_t count = 0U;
+        Field(count);
+        if (!ok_ || count > maximumCount || !Available(static_cast<std::size_t>(count) * sizeof(T)))
+        {
+            ok_ = false;
+            return;
+        }
+        values.resize(count);
+        if constexpr (sizeof(T) == 1U)
+        {
+            std::copy_n(input_.begin() + static_cast<std::ptrdiff_t>(position_), count,
+                        reinterpret_cast<std::uint8_t*>(values.data()));
+            position_ += count;
+        }
+        else
+        {
+            for (auto& value : values)
+            {
+                Field(value);
+            }
+        }
+    }
+
+    // True when every field was read and nothing is left over.
+    [[nodiscard]] bool Finished() const
+    {
+        return ok_ && position_ == input_.size();
+    }
+
+  private:
+    [[nodiscard]] bool Available(std::size_t size)
+    {
+        ok_ = ok_ && input_.size() - position_ >= size;
+        return ok_;
+    }
+
+    std::span<const std::uint8_t> input_;
+    std::size_t position_{0U};
+    bool ok_{true};
+};
+
+// Writes a complete temporary file and then replaces the target with it, so an interrupted write
+// never leaves a truncated or half-updated file behind.
+[[nodiscard]] bool WriteFileReplacing(const std::filesystem::path& path,
+                                      std::span<const std::uint8_t> bytes)
+{
+    std::error_code directoryError;
+    if (path.has_parent_path())
+    {
+        std::filesystem::create_directories(path.parent_path(), directoryError);
+    }
+    if (directoryError)
+    {
+        return false;
+    }
+    auto temporaryPath = path;
+    temporaryPath += ".tmp";
+    bool written = false;
+    {
+        std::ofstream file(temporaryPath, std::ios::binary | std::ios::trunc);
+        if (file)
+        {
+            file.write(reinterpret_cast<const char*>(bytes.data()),
+                       static_cast<std::streamsize>(bytes.size()));
+            file.flush();
+            written = file.good();
+        }
+    }
+    std::error_code renameError;
+    if (written)
+    {
+        std::filesystem::rename(temporaryPath, path, renameError);
+    }
+    if (written && !renameError)
+    {
+        return true;
+    }
+    std::error_code removeError;
+    std::filesystem::remove(temporaryPath, removeError);
+    return false;
 }
 } // namespace
 
@@ -537,6 +811,10 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory, S
     io_.assign(ioSize, 0);
     // The BIOS leaves SOUNDBIAS at its 0x200 midpoint.
     io_[soundBiasOffset + 1U] = 0x02U;
+    // The BIOS boot leaves RCNT at 0x8000 (serial port in general-purpose mode). Games read
+    // this to tell a normal cartridge boot from a link-cable boot: Sonic Advance 2 checks
+    // (RCNT & 0xC000) == 0x8000 and otherwise starts as a single-cartridge multiplayer guest.
+    io_[serialModeControlOffset + 1U] = 0x80U;
     pixels_.assign(static_cast<std::size_t>(screenWidth) * screenHeight, 0xFF000000U);
     bios_ = BuildBios();
     biosLatch_ = biosStartupLatch;
@@ -573,6 +851,7 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory, S
     unsupportedSoftwareInterruptAddress_ = 0U;
     unsupportedSoftwareInterruptNumber_ = 0U;
     loggedUnsupportedSoftwareInterrupt_ = false;
+    romHashValid_ = false;
     loaded_ = true;
     return true;
 }
@@ -659,6 +938,7 @@ bool EmulatorCore::Unload()
     unsupportedSoftwareInterruptAddress_ = 0U;
     unsupportedSoftwareInterruptNumber_ = 0U;
     loggedUnsupportedSoftwareInterrupt_ = false;
+    romHashValid_ = false;
     loaded_ = false;
     return true;
 }
@@ -677,48 +957,13 @@ void EmulatorCore::FlushSave()
     {
         return;
     }
-    const std::filesystem::path saveFilePath(savePath_);
-    std::error_code directoryError;
-    if (saveFilePath.has_parent_path())
-    {
-        std::filesystem::create_directories(saveFilePath.parent_path(), directoryError);
-    }
-    if (directoryError)
-    {
-        GBA_LOG_WARNING("Could not create cartridge save directory: %s",
-                        saveFilePath.parent_path().string().c_str());
-        saveIdleFrames_ = 0U;
-        return;
-    }
-    // Write a complete temporary file and then replace the save, so an interrupted write never
-    // leaves a truncated or half-updated save behind.
-    auto temporaryPath = saveFilePath;
-    temporaryPath += ".tmp";
-    bool written = false;
-    {
-        std::ofstream saveFile(temporaryPath, std::ios::binary | std::ios::trunc);
-        if (saveFile)
-        {
-            saveFile.write(reinterpret_cast<const char*>(saveData_.data()),
-                           static_cast<std::streamsize>(saveData_.size()));
-            saveFile.flush();
-            written = saveFile.good();
-        }
-    }
-    std::error_code renameError;
-    if (written)
-    {
-        std::filesystem::rename(temporaryPath, saveFilePath, renameError);
-    }
-    if (written && !renameError)
+    if (WriteFileReplacing(std::filesystem::path(savePath_), saveData_))
     {
         saveDirty_ = false;
         saveIdleFrames_ = 0U;
         saveDirtyFrames_ = 0U;
         return;
     }
-    std::error_code removeError;
-    std::filesystem::remove(temporaryPath, removeError);
     // Retry after another idle period instead of on every frame.
     saveIdleFrames_ = 0U;
     saveDirtyFrames_ = 0U;
@@ -729,6 +974,205 @@ void EmulatorCore::MarkSaveDirty()
 {
     saveDirty_ = true;
     saveIdleFrames_ = 0U;
+}
+
+template <typename Archive, typename Core>
+void EmulatorCore::VisitState(Archive& archive, Core& core)
+{
+    // The ROM, BIOS, and save path come from Load; audio samples and diagnostics are per frame.
+    archive.Buffer(core.pixels_, static_cast<std::size_t>(screenWidth) * screenHeight);
+    archive.Buffer(core.ewram_, externalWorkRamSize);
+    archive.Buffer(core.iwram_, internalWorkRamSize);
+    archive.Buffer(core.vram_, videoRamSize);
+    archive.Buffer(core.palette_, paletteRamSize);
+    archive.Buffer(core.oam_, objectRamSize);
+    archive.Buffer(core.io_, ioSize);
+    archive.Buffer(core.saveData_, maximumSaveDataSize);
+    archive.Buffer(core.eepromCommand_, maximumEepromCommandBits);
+    archive.Buffer(core.eepromReadBits_, eepromReadResponseBits);
+    archive.Field(core.soundFifoRead_);
+    archive.Field(core.soundFifoWrite_);
+    archive.Field(core.soundFifoCount_);
+    archive.Field(core.audioSampleRemainder_);
+    archive.Field(core.videoCycles_);
+    archive.Field(core.instructionsExecuted_);
+    archive.Field(core.eepromReadPosition_);
+    archive.Field(core.registers_);
+    archive.Field(core.bankedStackPointer_);
+    archive.Field(core.bankedLinkRegister_);
+    archive.Field(core.savedStatus_);
+    archive.Field(core.userHighRegisters_);
+    archive.Field(core.fiqHighRegisters_);
+    archive.Field(core.cpsr_);
+    archive.Field(core.biosLatch_);
+    archive.Field(core.pendingCycles_);
+    archive.Field(core.dmaStallCycles_);
+    archive.Field(core.intrWaitReturnAddress_);
+    archive.Field(core.intrWaitMode_);
+    archive.Field(core.affineReference_);
+    archive.Field(core.dmaSource_);
+    archive.Field(core.dmaDestination_);
+    archive.Field(core.soundLength_);
+    archive.Field(core.soundTimer_);
+    archive.Field(core.soundPosition_);
+    archive.Field(core.sweepShadowFrequency_);
+    archive.Field(core.frameSequencerCycles_);
+    archive.Field(core.timerCounter_);
+    archive.Field(core.timerPrescalerPhase_);
+    archive.Field(core.saveProbeOffsets_);
+    archive.Field(core.noiseLfsr_);
+    archive.Field(core.displayControl_);
+    archive.Field(core.keyInput_);
+    archive.Field(core.intrWaitMask_);
+    archive.Field(core.soundVolume_);
+    archive.Field(core.soundEnvelopeTimer_);
+    archive.Field(core.waveRam_);
+    archive.Field(core.soundFifo_);
+    archive.Field(core.directSoundSample_);
+    archive.Field(core.soundChannelEnabled_);
+    archive.Field(core.saveProbeValues_);
+    archive.Field(core.sweepTimer_);
+    archive.Field(core.frameSequencerStep_);
+    archive.Field(core.saveType_);
+    archive.Field(core.flashCommandState_);
+    archive.Field(core.flashCommand_);
+    archive.Field(core.flashBank_);
+    archive.Field(core.eepromAddressBits_);
+    archive.Field(core.noiseOutputHigh_);
+    archive.Field(core.saveTypeInferred_);
+    archive.Field(core.intrWaitActive_);
+    archive.Field(core.halted_);
+    archive.Field(core.frameComplete_);
+}
+
+bool EmulatorCore::StateIsConsistent() const
+{
+    const std::size_t expectedSaveSize = saveType_ == saveTypeSram       ? 32U * 1024U
+                                         : saveType_ == saveTypeFlash64  ? 64U * 1024U
+                                         : saveType_ == saveTypeFlash128 ? 128U * 1024U
+                                         : saveType_ == saveTypeEeprom
+                                             ? eepromAddressBits_ == 6U ? 512U : 8U * 1024U
+                                             : 0U;
+    const auto fifoIndexValid = [this](std::size_t fifo)
+    {
+        const auto size = soundFifo_[fifo].size();
+        return soundFifoRead_[fifo] < size && soundFifoWrite_[fifo] < size &&
+               soundFifoCount_[fifo] <= size;
+    };
+    return pixels_.size() == static_cast<std::size_t>(screenWidth) * screenHeight &&
+           ewram_.size() == externalWorkRamSize && iwram_.size() == internalWorkRamSize &&
+           vram_.size() == videoRamSize && palette_.size() == paletteRamSize &&
+           oam_.size() == objectRamSize && io_.size() == ioSize && saveType_ <= saveTypeEeprom &&
+           (eepromAddressBits_ == 6U || eepromAddressBits_ == 14U) &&
+           saveData_.size() == expectedSaveSize && flashBank_ <= 1U &&
+           eepromReadPosition_ <= eepromReadBits_.size() && fifoIndexValid(0U) &&
+           fifoIndexValid(1U);
+}
+
+std::uint64_t EmulatorCore::RomHash() const
+{
+    if (!romHashValid_)
+    {
+        romHash_ = HashBytes(rom_);
+        romHashValid_ = true;
+    }
+    return romHash_;
+}
+
+memory::Vector<std::uint8_t> EmulatorCore::SaveState() const
+{
+    memory::Vector<std::uint8_t> state;
+    if (!loaded_)
+    {
+        return state;
+    }
+    state.reserve(1024U * 1024U);
+    StateWriter writer(state);
+    writer.Field(stateMagic);
+    writer.Field(stateVersion);
+    writer.Field(static_cast<std::uint32_t>(rom_.size()));
+    writer.Field(RomHash());
+    VisitState(writer, *this);
+    const auto checksum = HashBytes(state);
+    writer.Field(checksum);
+    return state;
+}
+
+bool EmulatorCore::LoadState(std::span<const std::uint8_t> state)
+{
+    if (!loaded_ || state.size() < stateHeaderSize + stateChecksumSize)
+    {
+        return false;
+    }
+    const auto body = state.first(state.size() - stateChecksumSize);
+    StateReader checksumReader(state.last(stateChecksumSize));
+    std::uint64_t checksum = 0U;
+    checksumReader.Field(checksum);
+    if (checksum != HashBytes(body))
+    {
+        return false;
+    }
+    StateReader reader(body);
+    std::array<char, stateMagic.size()> magic{};
+    std::uint32_t version = 0U;
+    std::uint32_t romSize = 0U;
+    std::uint64_t romHash = 0U;
+    reader.Field(magic);
+    reader.Field(version);
+    reader.Field(romSize);
+    reader.Field(romHash);
+    if (magic != stateMagic || version != stateVersion || romSize != rom_.size() ||
+        romHash != RomHash())
+    {
+        return false;
+    }
+
+    // Keep the current machine so a state that does not fit can be undone.
+    const auto previousState = SaveState();
+    const auto previousSaveData = saveData_;
+    VisitState(reader, *this);
+    if (!reader.Finished() || !StateIsConsistent())
+    {
+        StateReader restore(std::span<const std::uint8_t>(previousState)
+                                .subspan(stateHeaderSize, previousState.size() - stateHeaderSize -
+                                                              stateChecksumSize));
+        VisitState(restore, *this);
+        return false;
+    }
+    audioSamples_.clear();
+    // The checkpoint's save memory replaces the cartridge's, so write it out like a game save.
+    if (saveData_ != previousSaveData)
+    {
+        MarkSaveDirty();
+    }
+    return true;
+}
+
+bool EmulatorCore::SaveStateFile(std::string_view path) const
+{
+    const auto state = SaveState();
+    return !state.empty() && WriteFileReplacing(std::filesystem::path(std::string(path)), state);
+}
+
+bool EmulatorCore::LoadStateFile(std::string_view path)
+{
+    std::ifstream file(std::string(path), std::ios::binary | std::ios::ate);
+    if (!file)
+    {
+        return false;
+    }
+    const auto length = static_cast<std::streamoff>(file.tellg());
+    if (length <= 0 || static_cast<std::uintmax_t>(length) > maximumStateFileSize)
+    {
+        return false;
+    }
+    memory::Vector<std::uint8_t> state(static_cast<std::size_t>(length));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(state.data()), length))
+    {
+        return false;
+    }
+    return LoadState(state);
 }
 
 std::uint16_t EmulatorCore::RawIo16(std::uint32_t offset) const
@@ -895,11 +1339,12 @@ std::uint32_t EmulatorCore::ReadCpuWord(std::uint32_t address) const
     return std::rotr(Read32(address), static_cast<int>((address & 3U) * 8U));
 }
 
-std::uint16_t EmulatorCore::ReadCpuHalfword(std::uint32_t address) const
+std::uint32_t EmulatorCore::ReadCpuHalfword(std::uint32_t address) const
 {
-    // ARM7TDMI LDRH discards address bit zero and rotates an odd read by eight bits.
-    const auto value = Read16(address & ~1U);
-    return (address & 1U) == 0U ? value : static_cast<std::uint16_t>((value >> 8U) | (value << 8U));
+    // ARM7TDMI LDRH discards address bit zero and rotates an odd read right by eight bits
+    // across the whole 32-bit register, so the low byte lands in bits 24-31.
+    const auto value = static_cast<std::uint32_t>(Read16(address & ~1U));
+    return (address & 1U) == 0U ? value : std::rotr(value, 8);
 }
 
 std::int32_t EmulatorCore::ReadCpuSignedHalfword(std::uint32_t address) const
@@ -1110,6 +1555,9 @@ void EmulatorCore::Write32(std::uint32_t address, std::uint32_t value)
         Write8(address, static_cast<std::uint8_t>(value >> ((address & 3U) * 8U)));
         return;
     }
+    // Word bus accesses ignore address bits 0-1; without this a store to base + 3 would split
+    // into halfwords at base + 2 and base + 4 and overwrite part of the following word.
+    address &= ~3U;
     Write16(address, static_cast<std::uint16_t>(value));
     Write16(address + 2U, static_cast<std::uint16_t>(value >> 16U));
 }
@@ -1314,16 +1762,13 @@ void EmulatorCore::WriteEepromBit(std::uint16_t value)
         return;
     }
     // The EEPROM request is two command bits, then address bits, data (for writes), and a stop bit.
+    // The chip ignores the stop bit's value: Nintendo's EEPROM library leaves the last halfword of
+    // its request buffer unset, so it holds whatever was on the stack and is often 1.
     const auto addressLength = 2U + eepromAddressBits_;
     const bool writeCommand = eepromCommand_[1] == 0U;
     const auto expectedLength = addressLength + (writeCommand ? 64U : 0U) + 1U;
     if (eepromCommand_.size() < expectedLength)
     {
-        return;
-    }
-    if (eepromCommand_[expectedLength - 1U] != 0U)
-    {
-        eepromCommand_.clear();
         return;
     }
 
@@ -1561,7 +2006,9 @@ void EmulatorCore::StepArm()
         {
             Write16(transferAddress, static_cast<std::uint16_t>(registers_[destination]));
         }
-        if ((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U)
+        // As with LDR, a loaded value wins over write-back to the same register.
+        if (((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U) &&
+            !(load && baseRegister == destination))
         {
             registers_[baseRegister] = adjusted;
         }
@@ -1607,7 +2054,11 @@ void EmulatorCore::StepArm()
             // ARM7 stores PC as instruction address + 12, one word ahead of its normal read value.
             Write32(transferAddress, registers_[rd] + (rd == 15U ? 8U : 0U));
         }
-        if ((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U)
+        // When a load's base register is also its destination, the loaded value wins over
+        // the write-back.
+        const bool load = (instruction & (1U << 20U)) != 0U;
+        if (((instruction & (1U << 21U)) != 0U || (instruction & (1U << 24U)) == 0U) &&
+            !(load && rn == rd))
         {
             registers_[rn] = adjusted;
         }
@@ -1617,8 +2068,12 @@ void EmulatorCore::StepArm()
     if ((instruction & armBlockTransferMask) == armBlockTransferPattern)
     {
         const auto baseRegister = (instruction >> 16U) & 15U;
-        const auto registerList = instruction & 0xFFFFU;
-        const auto count = static_cast<std::uint32_t>(std::popcount(registerList));
+        // An empty register list transfers only R15 but moves the base by 0x40, as if all
+        // sixteen registers were listed (ARMv4 behavior, GBATEK).
+        const bool emptyList = (instruction & 0xFFFFU) == 0U;
+        const auto registerList = emptyList ? (1U << 15U) : instruction & 0xFFFFU;
+        const auto count =
+            emptyList ? 16U : static_cast<std::uint32_t>(std::popcount(registerList));
         const bool preIndex = (instruction & (1U << 24U)) != 0U;
         const bool up = (instruction & (1U << 23U)) != 0U;
         const bool writeBack = (instruction & (1U << 21U)) != 0U;
@@ -1661,7 +2116,14 @@ void EmulatorCore::StepArm()
             }
             else
             {
+                // With write-back, a base register that is not the lowest listed register is
+                // stored after the base update has already happened (ARM7TDMI behavior).
+                const bool storesUpdatedBase =
+                    writeBack && registerIndex == baseRegister &&
+                    static_cast<std::uint32_t>(std::countr_zero(registerList)) != baseRegister;
+                const auto updatedBase = up ? base + count * 4U : base - count * 4U;
                 const auto value = registerIndex == 15U ? registers_[15] + 8U
+                                   : storesUpdatedBase  ? updatedBase
                                    : userBankTransfer   ? UserRegister(registerIndex)
                                                         : registers_[registerIndex];
                 Write32(transferAddress, value);
@@ -1694,6 +2156,11 @@ void EmulatorCore::StepArm()
     const auto rd = (instruction >> 12U) & 15U;
     const bool oldCarry = (cpsr_ & flagCarry) != 0U;
     ShiftedOperand shiftedOperand{0U, oldCarry};
+    // A register-specified shift takes an extra internal cycle, during which the pipeline
+    // advances: PC then reads as the instruction address + 12 instead of + 8 (GBATEK).
+    const bool shiftByRegister =
+        (instruction & (1U << 25U)) == 0U && (instruction & (1U << 4U)) != 0U;
+    const auto programCounterOffset = shiftByRegister ? 8U : 4U;
     if ((instruction & (1U << 25U)) != 0U)
     {
         const auto rotation = ((instruction >> 8U) & 15U) * 2U;
@@ -1706,8 +2173,7 @@ void EmulatorCore::StepArm()
     else
     {
         const auto rm = instruction & 15U;
-        const auto registerValue = registers_[rm] + (rm == 15U ? 4U : 0U);
-        const bool shiftByRegister = (instruction & (1U << 4U)) != 0U;
+        const auto registerValue = registers_[rm] + (rm == 15U ? programCounterOffset : 0U);
         const auto shiftAmount = shiftByRegister ? registers_[(instruction >> 8U) & 15U] & 0xFFU
                                                  : (instruction >> 7U) & 31U;
         if (shiftByRegister)
@@ -1718,7 +2184,7 @@ void EmulatorCore::StepArm()
                                       shiftByRegister, oldCarry);
     }
     const auto operand = shiftedOperand.value;
-    const auto left = registers_[rn] + (rn == 15U ? 4U : 0U);
+    const auto left = registers_[rn] + (rn == 15U ? programCounterOffset : 0U);
     std::uint32_t result = 0;
     bool writeResult = true;
     bool setFlags = (instruction & (1U << 20U)) != 0U;
@@ -1794,6 +2260,13 @@ void EmulatorCore::StepArm()
     if (writeResult)
     {
         registers_[rd] = rd == 15U ? result & ~3U : result;
+    }
+    if (!writeResult && rd == 15U && BankIndex(cpsr_) != 0U)
+    {
+        // TST/TEQ/CMP/CMN with Rd = PC are the ARMv3 "P" forms: in a privileged mode they copy
+        // SPSR to CPSR instead of setting flags from the result (GBATEK ARM opcodes).
+        SwitchProcessorMode(SavedStatus());
+        return;
     }
     if (setFlags)
     {
@@ -2351,6 +2824,76 @@ void EmulatorCore::LogUnimplementedInstruction(std::uint32_t address, std::uint3
                     static_cast<unsigned int>(instruction), static_cast<unsigned int>(address));
 }
 
+void EmulatorCore::DecompressHuffman(std::uint32_t source, std::uint32_t destination)
+{
+    // HuffUnComp, as described in GBATEK. The header holds the data unit width (bits 0-3, 4 or
+    // 8), the compression type (bits 4-7, 2 for Huffman), and the output size (bits 8-31).
+    // The tree table follows: its first byte is (table size / 2) - 1 and the root node comes
+    // next. Each node's bits 0-5 give the offset to its pair of children at
+    // (node address & ~1) + offset * 2 + 2 (child 0) and the byte after it (child 1); bit 7
+    // marks child 0 as a data byte and bit 6 marks child 1. The bitstream starts after the
+    // table and is read in 32-bit units, most significant bit first. Output is assembled from
+    // the lowest bits up and written as 32-bit words, which keeps VRAM destinations intact.
+    const auto header = Read32(source);
+    const auto dataBits = header & 15U;
+    const auto outputSize = (header >> 8U) & 0x00FFFFFFU;
+    constexpr std::uint32_t huffmanType = 2U;
+    constexpr std::uint32_t maximumDecompressedSize = 16U * 1024U * 1024U;
+    if ((dataBits != 4U && dataBits != 8U) || ((header >> 4U) & 15U) != huffmanType ||
+        outputSize > maximumDecompressedSize)
+    {
+        return;
+    }
+
+    const auto treeAddress = source + 4U;
+    const auto rootAddress = treeAddress + 1U;
+    auto streamAddress = treeAddress + (static_cast<std::uint32_t>(Read8(treeAddress)) + 1U) * 2U;
+    const auto dataMask = (1U << dataBits) - 1U;
+    // A malformed tree may never reach a data node; stop once no valid tree could need more
+    // input (each data unit takes at most one bit per tree level, and the table has at most
+    // 512 bytes, so a path is under 256 nodes deep).
+    const auto maximumStreamWords =
+        static_cast<std::uint64_t>(outputSize) * 8U / dataBits * 256U / 32U + 1U;
+    // The BIOS walks the tree one bit at a time: roughly 24 cycles per output byte.
+    pendingCycles_ += outputSize * 24U;
+
+    auto nodeAddress = rootAddress;
+    auto node = Read8(rootAddress);
+    std::uint32_t outputWord = 0U;
+    std::uint32_t outputShift = 0U;
+    std::uint32_t written = 0U;
+    for (std::uint64_t streamWord = 0U; written < outputSize && streamWord < maximumStreamWords;
+         ++streamWord)
+    {
+        const auto bits = Read32(streamAddress);
+        streamAddress += 4U;
+        for (std::uint32_t bit = 0U; bit < 32U && written < outputSize; ++bit)
+        {
+            const bool takeChildOne = (bits & (0x80000000U >> bit)) != 0U;
+            const auto childPair = (nodeAddress & ~1U) + (node & 0x3FU) * 2U + 2U;
+            const auto childAddress = takeChildOne ? childPair + 1U : childPair;
+            const bool childIsData = (node & (takeChildOne ? 0x40U : 0x80U)) != 0U;
+            if (!childIsData)
+            {
+                nodeAddress = childAddress;
+                node = Read8(childAddress);
+                continue;
+            }
+            outputWord |= (Read8(childAddress) & dataMask) << outputShift;
+            outputShift += dataBits;
+            if (outputShift == 32U)
+            {
+                Write32(destination + written, outputWord);
+                written += 4U;
+                outputWord = 0U;
+                outputShift = 0U;
+            }
+            nodeAddress = rootAddress;
+            node = Read8(rootAddress);
+        }
+    }
+}
+
 void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 {
     // BIOS calls are serviced in C++, so charge estimates of the real BIOS's entry, dispatch, and
@@ -2405,6 +2948,11 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
                 packedWord = 0U;
             }
         }
+        return;
+    }
+    if (number == softwareInterruptHuffman)
+    {
+        DecompressHuffman(registers_[0], registers_[1]);
         return;
     }
     if (number == softwareInterruptLz77Wram || number == softwareInterruptLz77Vram ||
@@ -2603,6 +3151,64 @@ void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
             }
         }
     }
+    else if (number == softwareInterruptBgAffineSet)
+    {
+        // BgAffineSet reads 20-byte entries: 19.8 texture center X/Y (s32), screen center X/Y
+        // (s16), 8.8 scale X/Y (s16), angle (u16), and padding. It writes 16-byte BG2/BG3
+        // parameter blocks: PA, PB, PC, PD (s16) and the 19.8 reference point X/Y (s32).
+        auto source = registers_[0];
+        auto destination = registers_[1];
+        const auto count = std::min(registers_[2], maximumAffineSetEntries);
+        pendingCycles_ += count * 80U;
+        for (std::uint32_t entry = 0U; entry < count; ++entry)
+        {
+            const auto textureX = static_cast<std::int32_t>(Read32(source));
+            const auto textureY = static_cast<std::int32_t>(Read32(source + 4U));
+            const auto screenX =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 8U)));
+            const auto screenY =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 10U)));
+            const auto scaleX =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 12U)));
+            const auto scaleY =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 14U)));
+            const auto matrix = BiosAffineMatrix(scaleX, scaleY, Read16(source + 16U));
+            const auto referenceX = textureX - (matrix.pa * screenX + matrix.pb * screenY);
+            const auto referenceY = textureY - (matrix.pc * screenX + matrix.pd * screenY);
+            Write16(destination, static_cast<std::uint16_t>(matrix.pa));
+            Write16(destination + 2U, static_cast<std::uint16_t>(matrix.pb));
+            Write16(destination + 4U, static_cast<std::uint16_t>(matrix.pc));
+            Write16(destination + 6U, static_cast<std::uint16_t>(matrix.pd));
+            Write32(destination + 8U, static_cast<std::uint32_t>(referenceX));
+            Write32(destination + 12U, static_cast<std::uint32_t>(referenceY));
+            source += 20U;
+            destination += 16U;
+        }
+    }
+    else if (number == softwareInterruptObjAffineSet)
+    {
+        // ObjAffineSet reads 8-byte entries: 8.8 scale X/Y (s16), angle (u16), and padding. It
+        // writes PA, PB, PC, and PD r3 bytes apart: 2 for a packed table, 8 for OAM.
+        auto source = registers_[0];
+        auto destination = registers_[1];
+        const auto count = std::min(registers_[2], maximumAffineSetEntries);
+        const auto stride = registers_[3];
+        pendingCycles_ += count * 60U;
+        for (std::uint32_t entry = 0U; entry < count; ++entry)
+        {
+            const auto scaleX =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source)));
+            const auto scaleY =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(Read16(source + 2U)));
+            const auto matrix = BiosAffineMatrix(scaleX, scaleY, Read16(source + 4U));
+            Write16(destination, static_cast<std::uint16_t>(matrix.pa));
+            Write16(destination + stride, static_cast<std::uint16_t>(matrix.pb));
+            Write16(destination + stride * 2U, static_cast<std::uint16_t>(matrix.pc));
+            Write16(destination + stride * 3U, static_cast<std::uint16_t>(matrix.pd));
+            source += 8U;
+            destination += stride * 4U;
+        }
+    }
     else if (number == softwareInterruptRegisterRamReset)
     {
         const auto flags = registers_[0];
@@ -2694,8 +3300,16 @@ void EmulatorCore::TriggerDma(std::uint32_t channel, DmaEvent event)
     }
     if (saveType_ == saveTypeEeprom && eepromDestination)
     {
-        eepromAddressBits_ =
-            count == 17U || count == 18U || count == 81U || count == 82U ? 14U : 6U;
+        // Request lengths give the chip's address width. Keep the current width for any other
+        // length, so an unusual transfer cannot shrink an 8 KiB save to 512 bytes.
+        if (count == 17U || count == 18U || count == 81U || count == 82U)
+        {
+            eepromAddressBits_ = 14U;
+        }
+        else if (count == 9U || count == 10U || count == 73U || count == 74U)
+        {
+            eepromAddressBits_ = 6U;
+        }
         eepromCommand_.clear();
     }
     if (saveType_ == saveTypeEeprom && (eepromDestination || eepromSource))
@@ -4001,7 +4615,9 @@ void EmulatorCore::RenderScanline(std::uint32_t line)
                     const auto packed =
                         vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
                     const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
-                    colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 8U) & 15U) * 16U;
+                    // Map entry bits 12-15 select the 16-color palette bank; bits 10-11 are
+                    // the flip flags and bits 0-9 the tile number.
+                    colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 12U) & 15U) * 16U;
                 }
                 // Palette index zero is transparent for a tile layer, exposing layers below.
                 if (colorIndex != 0U)

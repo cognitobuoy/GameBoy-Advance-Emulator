@@ -56,12 +56,21 @@ The Release preset builds the optimized application and tests without developmen
 .\build\windows-msvc-release\bin\Release\GameBoyAdvanceEmulator.exe
 ```
 
+Only one copy of the app runs at a time, and Debug and Release builds count as the same app because they share the save folder. Launching another copy brings the running window to the front, so close the app before starting a different build. The linker cannot replace an executable that is still running, so close the app before rebuilding it too.
+
 ## Build options
 
 - `GBA_EMULATOR_BUILD_EXAMPLES`
   - Controls whether `UIDemo`, `Renderer2DDemo`, and the ROM tools are generated.
   - Defaults to `ON`; the Release preset turns it off.
   - Pass `-DGBA_EMULATOR_BUILD_EXAMPLES=ON` to include the examples in a Release build.
+- `GBA_EMULATOR_SANITIZERS`
+  - Builds with AddressSanitizer and UndefinedBehaviorSanitizer.
+  - Defaults to `GBA_EMULATOR_DEVELOPMENT`; the `dev-clang-sanitizers` preset turns it on and the other presets turn it off.
+  - Needs GCC or Clang with GNU-style options. With MSVC or clang-cl, CMake prints a warning and builds without sanitizers.
+- `GBA_EMULATOR_IPO`
+  - Uses link-time optimization in Release, RelWithDebInfo, and MinSizeRel builds. Sanitizer builds never use it.
+  - Defaults to `ON` for MSVC (`cl.exe`) and `OFF` for other compilers. Clang's ThinLTO on Windows currently crashes the test suite at startup, so check the tests pass before turning it on for Clang or GCC.
 - `GBA_EMULATOR_VERSION`
   - Embeds a numeric version (`major.minor`, optionally followed by patch and tweak numbers) and shows it in the app.
   - The default is `1.0.0`.
@@ -77,7 +86,19 @@ cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
   -DGBA_EMULATOR_VERSION="${GITHUB_REF_NAME#v}"
 ```
 
-The CMake executable targets are `GameBoyAdvanceEmulator`, `UIDemo`, and `Renderer2DDemo`. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary. Windows adds the `.exe` suffix.
+### Compiler and linker settings
+
+`cmake/ProjectOptions.cmake` sets the warning, hardening, and linker options for every project executable. It picks them by the compiler's command-line style:
+
+| Compiler | Compile options | Link options |
+| --- | --- | --- |
+| MSVC (`cl.exe`) | `/W4 /WX /permissive- /utf-8 /sdl /GS /guard:cf`, standard-conformance `/Zc` switches, `/MP` with Visual Studio generators, and `/Gy /Gw` in optimized builds | `/DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /GUARD:CF /INCREMENTAL:NO`, `/CETCOMPAT` on x86 and x64, and `/OPT:REF /OPT:ICF` in optimized builds |
+| clang-cl | The MSVC options except `/sdl` and the `/Zc` switches, plus the stricter Clang warnings used by the GNU-style build | Same as MSVC |
+| GCC and Clang | `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror` and related warnings, `-O1` in Debug, and section splitting in optimized builds. Hardening flags are added only when the compiler accepts them: `-fstack-protector-strong` and `-ftrivial-auto-var-init=zero` everywhere, `-fstack-clash-protection` and `-fcf-protection=full` outside Windows, and `-D_FORTIFY_SOURCE=3` on Linux without sanitizers | On Linux: position-independent executables, `-z relro -z now -z noexecstack`, `--as-needed`, and `--gc-sections -O1` in optimized builds. On macOS: `-dead_strip`. With Clang on Windows: lld-link with `/DYNAMICBASE /NXCOMPAT /CETCOMPAT`, and `/OPT:REF /OPT:ICF` in optimized builds |
+
+CMake supplies each build type's optimization and debug-information flags, such as `-O3 -DNDEBUG` or `/O2`. Release builds carry no debug information; use `RelWithDebInfo` to profile an optimized build.
+
+The CMake executable targets are `GameBoyAdvanceEmulator`, plus `UIDemo`, `Renderer2DDemo`, `EmulatorRomDemo`, and `EmulatorRomTester` when examples are enabled. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary and the `UIEndToEndTests` target produces `ui-e2e-tests`. Windows adds the `.exe` suffix.
 
 ## Icons and installation
 
@@ -108,13 +129,18 @@ There are two test executables.
 - **Configuration:** config parsing, path resolution, the bundled themes, control bindings, the font scale, and ignored legacy layout keys.
 - **Emulator core:** synthetic ROM execution for the implemented ARM and Thumb operations, plus:
   - processor-mode register banks and IRQ exceptions
-  - memory wait-state timing, immediate and timed DMA, BIOS calls, and keypad input
+  - ARM edge cases: PC reads with register shifts, `CMP` to `PC`, misaligned loads and stores, base write-back, and empty `LDM`/`STM` register lists
+  - memory wait-state timing, immediate and timed DMA, and keypad input
+  - BIOS calls, including the affine setup calls and Huffman decompression
+  - the startup register state, such as `RCNT`
   - the sound unit
-  - save media
-  - scanline effects, text backgrounds, bitmap modes, and basic objects
-- **Library:** ROM header parsing, display names, search, sorting, and directory scans, plus thumbnail scoring, caching, and background capture.
+  - save media: SRAM, Flash, and EEPROM, including 8 KiB EEPROM requests whose stop bit is set
+  - save states: replaying from a checkpoint reaches the same machine state byte for byte, damaged or foreign states are refused without changing anything, and state files round-trip and restore the cartridge save
+  - scanline effects, text backgrounds (including palette banks), bitmap modes, and basic objects
+- **Library:** ROM header parsing, display names, search, sorting, directory scans, and save and save-state paths, plus thumbnail scoring, caching, and background capture.
 - **UI state:** animation helpers, text editing, text roles, the layout every theme shares, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
-- **Bundled test ROMs:** startup and graphics checks on three ROMs in `test/roms/`.
+- **Bundled test ROMs:** startup, key-interrupt, object, and blending checks on three conformance ROMs in `test/roms/`, from mGBA's test suite under the Mozilla Public License 2.0 (see [`test/roms/README.md`](../test/roms/README.md)).
+- **Single instance:** only the first lock with a name is primary, later copies learn its process ID, the lock frees once its holder is gone, and different names do not interfere.
 - **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
 
 `ui-e2e-tests` (the `UIEndToEndTests` target, CTest label `ui-e2e`) tests the UI toolkit end to end. Each case opens a real OpenGL 4.6 window and draws into an offscreen framebuffer, so the window is minimized and never needs to be visible. A simulated pointer drives the widgets frame by frame. The tests check what each widget reports and the pixels it draws:
@@ -123,6 +149,7 @@ There are two test executables.
 - **Layout:** cards draw their fill and outline and pad their children. Flex rows share space by basis and grow, and spacers move the next widget down.
 - **Text:** body text wraps to its column. Each text role has its own size and opacity, and section labels draw their accent bar. Button text keeps its pixel height whether its row is narrow or wide, and a larger text size draws taller glyphs in taller controls.
 - **Choices:** radio groups, dropdowns (open, pick, close), and the theme picker (palette previews and selection).
+- **Dialogs:** a choice dialog centers its card, highlights the selected item, selects the item under the pointer, reports the clicked item, and keeps the page beneath from reacting until it closes.
 - **Text input:** a field takes focus when clicked and draws typed text inside its edges, even past its width. Clicking elsewhere removes focus.
 - **Scroll areas:** they hide and ignore content outside their visible region, leave a gap before the scroll bar, keep the offset in range, and scroll by clicking or dragging the scroll bar.
 - **Other drawing:** key caps blend toward the accent color when highlighted, and images draw their pixels. The app icon is drawn in the theme's colors and rebuilt when the theme changes. The title bar reports its buttons, window moves, and resize edges.

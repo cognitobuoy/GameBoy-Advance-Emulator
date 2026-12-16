@@ -46,7 +46,7 @@
       "binaryDir": "${sourceDir}/build/windows-msvc",
       "cacheVariables": {
         "GBA_EMULATOR_DEVELOPMENT": "ON",
-        "GBA_EMULATOR_SANITIZERS": "ON",
+        "GBA_EMULATOR_SANITIZERS": "OFF",
         "BUILD_TESTING": "ON"
       }
     },

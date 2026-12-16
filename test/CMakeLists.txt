@@ -8,9 +8,19 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
-if(GBA_EMULATOR_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(Catch2 PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-  target_compile_options(Catch2WithMain PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+# Instrument Catch2 like the project code so sanitizer runtimes see consistent allocations.
+if(GBA_SANITIZERS_ACTIVE)
+  target_compile_options(Catch2 PRIVATE ${GBA_SANITIZER_FLAGS})
+  target_compile_options(Catch2WithMain PRIVATE ${GBA_SANITIZER_FLAGS})
+endif()
+
+# Clang diagnoses Catch2's __COUNTER__ macro as a C2y extension, and the project options make
+# warnings errors. Older Clang releases and GCC lack this warning group, so probe for it.
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-Wc2y-extensions GBA_HAS_C2Y_EXTENSIONS_WARNING)
+set(CATCH2_WARNING_EXCEPTIONS)
+if(GBA_HAS_C2Y_EXTENSIONS_WARNING)
+  set(CATCH2_WARNING_EXCEPTIONS -Wno-error=c2y-extensions)
 endif()
 
 set(TEST_SOURCES
@@ -20,6 +30,7 @@ set(TEST_SOURCES
   RomLibraryTests.cpp
   UIStateTests.cpp
   MemoryArenaTests.cpp
+  SingleInstanceTests.cpp
   ../src/Config.cpp
   ../src/KeyBindings.cpp
   ../src/KeyCode.cpp
@@ -28,6 +39,7 @@ set(TEST_SOURCES
   ../src/MemoryArena.cpp
   ../src/RomLibrary.cpp
   ../src/RomThumbnails.cpp
+  ../src/SingleInstance.cpp
   ../src/UI/Animation.cpp
   ../src/UI/Renderer2D.cpp
   ../src/UI/TextEdit.cpp
@@ -50,18 +62,11 @@ target_link_libraries(${TEST_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET} ${GLAD_OP
 # Catch2's headers are third-party code; keep the project's strict warning
 # policy on our test source without treating vendor headers as project code.
 target_link_libraries(${TEST_TARGET} PRIVATE Catch2::Catch2WithMain)
-# Catch2 uses __COUNTER__ to generate unique test names. Recent Clang versions
-# warn about this extension in C++20 mode; keep that vendor macro warning from
-# failing the project test target under -Werror.
 target_include_directories(${TEST_TARGET} SYSTEM PRIVATE ${Catch2_SOURCE_DIR}/src)
 target_include_directories(${TEST_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_compile_definitions(${TEST_TARGET} PRIVATE GBA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_definitions(${TEST_TARGET} PRIVATE GBA_TEST_ROM_DIR="${TEST_ROM_DIR}")
-# Clang diagnoses Catch2's __COUNTER__ macro as a C2y extension. The project
-# options target adds -Werror, so make this exception a later option.
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  target_compile_options(${TEST_TARGET} PRIVATE -Wno-error=c2y-extensions)
-endif()
+target_compile_options(${TEST_TARGET} PRIVATE ${CATCH2_WARNING_EXCEPTIONS})
 if(MSVC)
   add_test(NAME ${TEST_TARGET} COMMAND ${TEST_TARGET})
 else()
@@ -89,8 +94,6 @@ set_target_properties(${UI_E2E_TEST_TARGET} PROPERTIES OUTPUT_NAME ui-e2e-tests)
 target_link_libraries(${UI_E2E_TEST_TARGET} PRIVATE ${PROJECT_LIBRARIES} Catch2::Catch2WithMain)
 target_include_directories(${UI_E2E_TEST_TARGET} SYSTEM PRIVATE ${Catch2_SOURCE_DIR}/src)
 target_include_directories(${UI_E2E_TEST_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  target_compile_options(${UI_E2E_TEST_TARGET} PRIVATE -Wno-error=c2y-extensions)
-endif()
+target_compile_options(${UI_E2E_TEST_TARGET} PRIVATE ${CATCH2_WARNING_EXCEPTIONS})
 add_test(NAME ${UI_E2E_TEST_TARGET} COMMAND ${UI_E2E_TEST_TARGET})
 set_tests_properties(${UI_E2E_TEST_TARGET} PROPERTIES SKIP_RETURN_CODE 4 LABELS ui-e2e)

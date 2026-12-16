@@ -119,6 +119,41 @@ constexpr float pressThreshold = 0.5F;
 }
 } // namespace
 
+bool UpdateButtonHold(ButtonHold& hold, bool pressed, bool held,
+                      std::chrono::steady_clock::time_point now)
+{
+    if (pressed)
+    {
+        hold.start = now;
+    }
+    else if (!held)
+    {
+        hold.start.reset();
+    }
+    if (!hold.start.has_value())
+    {
+        hold.progress = 0.0F;
+        return false;
+    }
+    const float elapsed = hold.duration.count() <= 0
+                              ? 1.0F
+                              : std::chrono::duration<float>(now - *hold.start).count() /
+                                    std::chrono::duration<float>(hold.duration).count();
+    if (elapsed < 1.0F)
+    {
+        hold.progress = std::max(0.0F, elapsed);
+        return false;
+    }
+    ResetButtonHold(hold);
+    return true;
+}
+
+void ResetButtonHold(ButtonHold& hold)
+{
+    hold.start.reset();
+    hold.progress = 0.0F;
+}
+
 std::string_view GamepadButtonName(GamepadButton button)
 {
     const auto index = static_cast<std::size_t>(button);

@@ -96,7 +96,7 @@ Change any game key under **Settings → Controls**. Binding <kbd>F5</kbd> or <k
 | Pause menu | Xbox button | PS button |
 | In menus: choose / back | A / B | Cross / Circle |
 
-Controllers without a guide button open the pause menu with Start and Select together. Remap buttons under **Settings → Controller settings**: click a GBA button, then press the controller button you want.
+Controllers without a guide button open the pause menu with Start and Select together. Remap buttons under **Settings → Controller settings**: click a GBA button, then press the controller button you want. Every press on that page is a button test, so to leave it with the controller, hold B (Circle) for a second; <kbd>Esc</kbd> leaves at once.
 
 ## Compatibility
 

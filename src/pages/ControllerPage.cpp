@@ -112,6 +112,42 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
     }
 }
 
+// While the controller's back button is held, a card at the bottom of the page fills a bar
+// toward leaving it.
+void DrawBackHold(UI& ui, const Rect& page, std::string_view message, float progress, float scale,
+                  const UITheme& theme)
+{
+    if (progress <= 0.0F)
+    {
+        return;
+    }
+    const Typography type = ui.Type();
+    auto& renderer = ui.Renderer();
+    const float padding = 16.0F * scale;
+    const float barHeight = 6.0F * scale;
+    const auto text =
+        type.Fit(message, TextRole::Label, std::max(0.0F, page.width - 4.0F * padding));
+    const float width =
+        std::max(260.0F * scale, type.Width(text, TextRole::Label) + 2.0F * padding);
+    const float height = type.Height(TextRole::Label) + barHeight + 2.5F * padding;
+    const float x = page.x + (page.width - width) * 0.5F;
+    const float y = page.y + page.height - height - padding;
+    const float radius = std::min(theme.radius, height * 0.5F);
+    renderer.DrawShadow(x, y + 4.0F * scale, width, height, radius, 12.0F * scale,
+                        {0.0F, 0.0F, 0.0F, 0.45F});
+    renderer.DrawRoundedQuad(x, y, width, height, radius, theme.panel);
+    renderer.DrawRoundedOutline(x, y, width, height, radius, std::max(1.0F, theme.borderWidth),
+                                theme.accent);
+    type.Draw(renderer, x + (width - type.Width(text, TextRole::Label)) * 0.5F, y + padding, text,
+              TextRole::Label, theme.text);
+    const float barX = x + padding;
+    const float barY = y + height - padding - barHeight;
+    const float barWidth = width - 2.0F * padding;
+    renderer.DrawRoundedQuad(barX, barY, barWidth, barHeight, barHeight * 0.5F, theme.cardSelected);
+    renderer.DrawRoundedQuad(barX, barY, barWidth * std::min(1.0F, progress), barHeight,
+                             barHeight * 0.5F, theme.accent);
+}
+
 // An on/off choice that saves the config when it changes.
 template <typename Apply>
 void OnOffSetting(UI& ui, const Localization& strings, AppConfig& config,
@@ -136,6 +172,7 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
 {
     const Typography type = ui.Type();
     PageAction action = PageAction::None;
+    const Rect page = ui.ContainerRect();
     if (PageHeader(ui, strings.Text("controller.heading"), strings.Text("controller.subtitle"),
                    strings.Text("controller.back"), scale, theme))
     {
@@ -154,6 +191,13 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     // The live picture.
     SectionHeader(ui, strings.Text("controller.section_status"), scale, theme);
     StatusRow(ui, strings, gamepad, scale, theme);
+    // Single presses are for trying buttons, so the controller leaves the page with a hold.
+    const memory::String backButton(
+        strings.Text(GamepadButtonLabelKey(GamepadButton::East, layout)));
+    const memory::String holdHint = memory::String(strings.Text("controller.hold_back_prefix")) +
+                                    " " + backButton + " " +
+                                    memory::String(strings.Text("controller.hold_back_suffix"));
+    ui.Text(holdHint, TextRole::Caption, theme.text);
     {
         // The picture keeps one size for the display, wherever the window is resized.
         const float pictureHeight = 300.0F * scale;
@@ -245,6 +289,10 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     }
     ui.EndContainer();
     state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
+    DrawBackHold(ui, page,
+                 memory::String(strings.Text("controller.keep_holding_prefix")) + " " + backButton +
+                     " " + memory::String(strings.Text("controller.keep_holding_suffix")),
+                 state.backHoldProgress, scale, theme);
     return action;
 }
 } // namespace gba::pages

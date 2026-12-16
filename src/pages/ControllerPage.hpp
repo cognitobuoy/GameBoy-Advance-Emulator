@@ -17,6 +17,8 @@ struct ControllerPageState
     std::optional<GbaButton> rebinding;
     // The mapping row under the pointer on the previous frame, ringed on the picture.
     std::optional<GbaButton> hovered;
+    // How far the controller's back button has been held toward leaving the page, from 0 to 1.
+    float backHoldProgress{0.0F};
     float scrollOffset{0.0F};
     // Measured on the previous frame so the scroll area fits whatever the sections need.
     float contentHeight{1600.0F};

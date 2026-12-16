@@ -157,3 +157,7 @@ pad.stick_up=STICK ARRIBA
 pad.stick_down=STICK ABAJO
 pad.stick_left=STICK IZQUIERDA
 pad.stick_right=STICK DERECHA
+controller.hold_back_prefix=MANTEN
+controller.hold_back_suffix=UN SEGUNDO PARA SALIR DE ESTA PAGINA CON EL MANDO. ESC SALE AL INSTANTE.
+controller.keep_holding_prefix=SIGUE MANTENIENDO
+controller.keep_holding_suffix=PARA VOLVER

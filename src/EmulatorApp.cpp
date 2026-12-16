@@ -190,6 +190,8 @@ void EmulatorApp::ShowPage(Page page)
     settings_.localeDropdownOpen = false;
     settings_.rebinding.reset();
     controllerPage_.rebinding.reset();
+    controllerPage_.backHoldProgress = 0.0F;
+    ResetButtonHold(controllerPageBackHold_);
     ui_.Animations().Reset(pageTransitionId, 0.0F);
 }
 
@@ -285,6 +287,9 @@ void EmulatorApp::PollGamepad()
 
     if (page_ == Page::Controller && controllerPage_.rebinding.has_value())
     {
+        // Pressing the back button to bind it must not start leaving the page.
+        ResetButtonHold(controllerPageBackHold_);
+        controllerPage_.backHoldProgress = 0.0F;
         if (const auto button = FirstGamepadButton(pressed); button.has_value())
         {
             ApplyGamepadBinding(*button);
@@ -345,6 +350,19 @@ void EmulatorApp::NavigateWithGamepad(std::uint32_t buttons, std::uint32_t press
          {GamepadButton::DPadLeft, KeyCode::Left},
          {GamepadButton::DPadRight, KeyCode::Right}}};
     const auto now = std::chrono::steady_clock::now();
+    if (page_ == Page::Controller)
+    {
+        // Every press here is a button test, so only a held back button leaves the page.
+        const bool leave =
+            UpdateButtonHold(controllerPageBackHold_, Has(pressed, GamepadButton::East),
+                             Has(buttons, GamepadButton::East), now);
+        controllerPage_.backHoldProgress = controllerPageBackHold_.progress;
+        if (leave)
+        {
+            ShowPage(Page::Settings);
+        }
+        return;
+    }
     for (const auto& [button, key] : directions)
     {
         if (Has(pressed, button))

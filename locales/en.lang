@@ -157,3 +157,7 @@ pad.stick_up=STICK UP
 pad.stick_down=STICK DOWN
 pad.stick_left=STICK LEFT
 pad.stick_right=STICK RIGHT
+controller.hold_back_prefix=HOLD
+controller.hold_back_suffix=FOR A SECOND TO LEAVE THIS PAGE WITH THE CONTROLLER. ESC LEAVES AT ONCE.
+controller.keep_holding_prefix=KEEP HOLDING
+controller.keep_holding_suffix=TO GO BACK

@@ -143,6 +143,9 @@ class EmulatorApp
     std::optional<AppIconColors> windowIconColors_;
     // When a held controller direction next repeats its menu move.
     std::chrono::steady_clock::time_point gamepadRepeatTime_{};
+    // On the controller page, the controller's back button must be held to leave, so trying
+    // it out does not close the page.
+    ButtonHold controllerPageBackHold_{};
     GLuint gameFrameTexture_{0};
     // GBA buttons held on the keyboard and on the controller.
     std::uint32_t gameKeys_{0};

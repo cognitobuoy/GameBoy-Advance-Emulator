@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <sstream>
@@ -274,4 +275,37 @@ TEST_CASE("Controller settings survive a save and reload")
     REQUIRE(reloaded.stickMovesDpad);
     REQUIRE(reloaded.controllerStyle == gba::GamepadStyle::Xbox);
     REQUIRE(reloaded.gamepadControls == original.gamepadControls);
+}
+
+TEST_CASE("A held button acts only after its full duration, and only once per press")
+{
+    using namespace std::chrono_literals;
+    const auto start = std::chrono::steady_clock::time_point{} + 10s;
+    gba::ButtonHold hold;
+    hold.duration = 1000ms;
+
+    // Holding a button that was already down when tracking began does nothing.
+    CHECK(!gba::UpdateButtonHold(hold, false, true, start));
+    CHECK(hold.progress == Approx(0.0F));
+
+    // A new press starts the hold, and the bar fills as it is held.
+    CHECK(!gba::UpdateButtonHold(hold, true, true, start));
+    CHECK(!gba::UpdateButtonHold(hold, false, true, start + 500ms));
+    CHECK(hold.progress == Approx(0.5F));
+
+    // Letting go early cancels it, and the next press starts over.
+    CHECK(!gba::UpdateButtonHold(hold, false, false, start + 600ms));
+    CHECK(hold.progress == Approx(0.0F));
+    CHECK(!gba::UpdateButtonHold(hold, true, true, start + 700ms));
+    CHECK(!gba::UpdateButtonHold(hold, false, true, start + 1600ms));
+    REQUIRE(gba::UpdateButtonHold(hold, false, true, start + 1700ms));
+    CHECK(hold.progress == Approx(0.0F));
+
+    // Still holding after it acted does not act again.
+    CHECK(!gba::UpdateButtonHold(hold, false, true, start + 3000ms));
+
+    CHECK(!gba::UpdateButtonHold(hold, true, true, start + 4000ms));
+    gba::ResetButtonHold(hold);
+    CHECK(!hold.start.has_value());
+    CHECK(!gba::UpdateButtonHold(hold, false, true, start + 6000ms));
 }

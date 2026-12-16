@@ -4,6 +4,7 @@
 #include "MemoryArena.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -117,6 +118,23 @@ struct GamepadBindings
     }
     [[nodiscard]] bool operator==(const GamepadBindings&) const = default;
 };
+
+// A button that acts only once it has been held for a while, such as leaving the controller
+// page, where single presses are for trying buttons out.
+struct ButtonHold
+{
+    std::chrono::milliseconds duration{1000};
+    // When the current hold began; empty while the button is up.
+    std::optional<std::chrono::steady_clock::time_point> start;
+    // How much of duration the current hold has lasted, from 0 to 1.
+    float progress{0.0F};
+};
+// Advances a hold. A hold starts only on a new press, so a button already down when tracking
+// begins never counts. Returns true once, when the hold reaches its duration; the hold then
+// resets until the button is pressed again.
+[[nodiscard]] bool UpdateButtonHold(ButtonHold& hold, bool pressed, bool held,
+                                    std::chrono::steady_clock::time_point now);
+void ResetButtonHold(ButtonHold& hold);
 
 // The stable name used in config files, such as "South" or "DPadUp".
 [[nodiscard]] std::string_view GamepadButtonName(GamepadButton button);

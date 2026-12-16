@@ -3,6 +3,7 @@
 #include "KeyCode.hpp"
 #include "UI/Animation.hpp"
 #include "UI/AppIcon.hpp"
+#include "UI/Focus.hpp"
 #include "UI/TextEdit.hpp"
 #include "UI/Typography.hpp"
 #include "UI/UI.hpp"
@@ -120,6 +121,111 @@ TEST_CASE("Animation store remembers, resets, and forgets values")
     store.BeginFrame(1.0F / 60.0F, true);
     REQUIRE_FALSE(store.Active());
     REQUIRE(store.Animate(1U, 1.0F, 10.0F, 0.0F) < 0.5F);
+}
+
+TEST_CASE("Focus navigation shows the highlight first, then moves within the controls")
+{
+    gba::FocusNavigation focus;
+    const auto drawFrame = [&focus](std::size_t controls)
+    {
+        gba::BeginFocusFrame(focus);
+        focus.next = controls;
+        gba::EndFocusFrame(focus);
+    };
+    drawFrame(3U);
+    CHECK(!focus.visible);
+    CHECK(focus.count == 3U);
+
+    // The first press only shows where the highlight is.
+    focus.move = 1;
+    gba::BeginFocusFrame(focus);
+    CHECK(focus.visible);
+    CHECK(focus.focused == 0U);
+    CHECK(focus.reveal);
+    CHECK(focus.frameAdjust == 0);
+    focus.next = 3U;
+    gba::EndFocusFrame(focus);
+
+    focus.move = 1;
+    drawFrame(3U);
+    CHECK(focus.focused == 1U);
+    // Moves stop at either end instead of wrapping.
+    focus.move = 1;
+    drawFrame(3U);
+    focus.move = 1;
+    drawFrame(3U);
+    CHECK(focus.focused == 2U);
+    focus.move = -1;
+    drawFrame(3U);
+    CHECK(focus.focused == 1U);
+
+    // Adjust and activate reach the focused control for one frame only.
+    focus.adjust = -1;
+    focus.activate = true;
+    gba::BeginFocusFrame(focus);
+    CHECK(focus.frameAdjust == -1);
+    CHECK(focus.frameActivate);
+    CHECK(focus.adjust == 0);
+    CHECK(!focus.activate);
+    focus.next = 3U;
+    gba::EndFocusFrame(focus);
+    CHECK(focus.frameAdjust == 0);
+    CHECK(!focus.frameActivate);
+
+    // A page that loses controls keeps the highlight on its last one.
+    drawFrame(1U);
+    drawFrame(1U);
+    CHECK(focus.focused == 0U);
+
+    gba::ResetFocus(focus);
+    CHECK(!focus.visible);
+    CHECK(focus.focused == 0U);
+}
+
+TEST_CASE("Focus navigation scrolls the focused control into view")
+{
+    gba::FocusNavigation focus;
+    const gba::Rect viewport{0.0F, 100.0F, 400.0F, 300.0F};
+    float scrollOffset = 50.0F;
+
+    // Nothing scrolls without a move to reveal.
+    focus.focusedRect = gba::Rect{0.0F, 500.0F, 100.0F, 40.0F};
+    gba::RevealFocus(focus, viewport, scrollOffset, 10.0F);
+    CHECK(scrollOffset == Catch::Approx(50.0F));
+
+    focus.reveal = true;
+    gba::RevealFocus(focus, viewport, scrollOffset, 10.0F);
+    CHECK(scrollOffset == Catch::Approx(50.0F + 500.0F + 40.0F - (100.0F + 300.0F - 10.0F)));
+    CHECK(!focus.reveal);
+
+    focus.reveal = true;
+    focus.focusedRect = gba::Rect{0.0F, 80.0F, 100.0F, 40.0F};
+    scrollOffset = 200.0F;
+    gba::RevealFocus(focus, viewport, scrollOffset, 10.0F);
+    CHECK(scrollOffset == Catch::Approx(200.0F - 30.0F));
+
+    // A control above the content's start scrolls to the top and no further.
+    focus.reveal = true;
+    focus.focusedRect = gba::Rect{0.0F, -500.0F, 100.0F, 40.0F};
+    gba::RevealFocus(focus, viewport, scrollOffset, 10.0F);
+    CHECK(scrollOffset == Catch::Approx(0.0F));
+}
+
+TEST_CASE("Focused choice groups step with left and right and cycle when chosen")
+{
+    std::size_t selected = 1U;
+    CHECK(!gba::StepChoice({}, 3U, selected));
+    CHECK(gba::StepChoice({true, false, -1}, 3U, selected));
+    CHECK(selected == 0U);
+    CHECK(!gba::StepChoice({true, false, -1}, 3U, selected));
+    CHECK(selected == 0U);
+    CHECK(gba::StepChoice({true, false, 1}, 3U, selected));
+    CHECK(gba::StepChoice({true, false, 1}, 3U, selected));
+    CHECK(selected == 2U);
+    CHECK(!gba::StepChoice({true, false, 1}, 3U, selected));
+    CHECK(gba::StepChoice({true, true, 0}, 3U, selected));
+    CHECK(selected == 0U);
+    CHECK(!gba::StepChoice({true, true, 0}, 0U, selected));
 }
 
 TEST_CASE("Text edits insert and delete at the cursor")

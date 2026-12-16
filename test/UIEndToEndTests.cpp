@@ -17,6 +17,7 @@
 #include "Components/TonalButton.hpp"
 #include "Config.hpp"
 #include "MemoryArena.hpp"
+#include "UI/Focus.hpp"
 #include "UI/TextEdit.hpp"
 #include "UI/UI.hpp"
 #include "Window.hpp"
@@ -1005,6 +1006,78 @@ TEST_CASE("Controller diagrams light the held buttons in the accent", "[ui-e2e]"
     }
     CHECK(ringPixels > 0);
     CHECK(!Near(harness->At(beside(north, -9.0F, 0.0F)), theme.accent, 24));
+}
+
+TEST_CASE("Focused controls show a ring and receive key and controller choices", "[ui-e2e]")
+{
+    gba::memory::String error;
+    const auto harness = CreateHarness(error);
+    if (!harness)
+    {
+        SKIP("Needs an OpenGL 4.6 window: " << error);
+    }
+    const gba::UITheme theme = harness->Theme();
+    gba::FocusNavigation focus;
+    std::array<gba::Rect, 3> rects{};
+    std::array<gba::FocusItem, 3> items{};
+    std::size_t choice = 0U;
+    const auto draw = [&](gba::UI& ui)
+    {
+        gba::BeginFocusFrame(focus);
+        for (std::size_t index = 0; index < rects.size(); ++index)
+        {
+            rects[index] = ui.Reserve(200.0F, 40.0F);
+            items[index] = gba::FocusControl(ui, focus, rects[index]);
+        }
+        [[maybe_unused]] const bool changed = gba::StepChoice(items[1], 3U, choice);
+        gba::EndFocusFrame(focus);
+    };
+    // A strip just left of a control, where its ring is drawn.
+    const auto ringInk = [&](std::size_t index)
+    {
+        const gba::Rect& rect = rects[index];
+        // Whole pixels, so the strip holds exactly 50 of them.
+        const gba::Rect strip{std::floor(rect.x) - 6.0F,
+                              std::floor(rect.y + rect.height * 0.5F) - 5.0F, 5.0F, 10.0F};
+        return 50 - harness->CountNear(strip, theme.canvas, 12);
+    };
+
+    harness->MoveTo(-100.0F, -100.0F);
+    harness->Frame(draw);
+    CHECK(focus.count == 3U);
+    CHECK(ringInk(0) == 0);
+    CHECK(!items[0].focused);
+
+    // The first request shows the ring without moving or acting.
+    focus.move = 1;
+    harness->Frame(draw);
+    CHECK(items[0].focused);
+    CHECK(!items[0].activated);
+    CHECK(ringInk(0) > 5);
+    CHECK(ringInk(1) == 0);
+
+    focus.move = 1;
+    harness->Frame(draw);
+    CHECK(items[1].focused);
+    CHECK(!items[0].focused);
+    CHECK(ringInk(1) > 5);
+    CHECK(ringInk(0) == 0);
+
+    focus.adjust = 1;
+    harness->Frame(draw);
+    CHECK(choice == 1U);
+    focus.activate = true;
+    harness->Frame(draw);
+    CHECK(items[1].activated);
+    CHECK(choice == 2U);
+    harness->Frame(draw);
+    CHECK(!items[1].activated);
+    CHECK(choice == 2U);
+
+    focus.visible = false;
+    harness->Frame(draw);
+    CHECK(ringInk(1) == 0);
+    CHECK(!items[1].focused);
 }
 
 TEST_CASE("The title bar reports its buttons, moves, and resizes", "[ui-e2e]")

@@ -78,8 +78,9 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
     auto& renderer = ui.Renderer();
     const bool waiting = state.rebinding == button;
     const std::uint64_t id = ui.WidgetId(GamepadConfigKey(button));
+    const FocusItem focus = FocusControl(ui, state.focus, row);
     const bool hovered = ui.Hovered(row);
-    if (hovered)
+    if (hovered || focus.focused)
     {
         state.hovered = button;
     }
@@ -106,7 +107,7 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
     const float highlight =
         waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F) : pressHighlight;
     components::DrawKeyCap(ui, cap, label, highlight);
-    if (ui.Clicked(row))
+    if (ui.Clicked(row) || focus.activated)
     {
         state.rebinding = waiting ? std::nullopt : std::optional<GbaButton>(button);
     }
@@ -151,14 +152,16 @@ void DrawBackHold(UI& ui, const Rect& page, std::string_view message, float prog
 // An on/off choice that saves the config when it changes.
 template <typename Apply>
 void OnOffSetting(UI& ui, const Localization& strings, AppConfig& config,
-                  const memory::String& configPath, const UITheme& theme, std::string_view label,
-                  bool value, const char* what, Apply&& apply)
+                  const memory::String& configPath, const UITheme& theme, FocusNavigation& focus,
+                  std::string_view label, bool value, const char* what, Apply&& apply)
 {
     FieldLabel(ui, label, theme);
     const std::array<std::string_view, 2> onOff{strings.Text("settings.option_on"),
                                                 strings.Text("settings.option_off")};
     std::size_t choice = value ? 0U : 1U;
-    if (components::RadioGroup(ui, onOff, choice, theme))
+    const float top = ui.CursorY();
+    const bool picked = components::RadioGroup(ui, onOff, choice, theme);
+    if (StepChoice(FocusControl(ui, focus, ui.RectSince(top)), onOff.size(), choice) || picked)
     {
         ApplyConfigChange(config, configPath, what,
                           [&apply, choice](AppConfig& updated) { apply(updated, choice == 0U); });
@@ -173,8 +176,9 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     const Typography type = ui.Type();
     PageAction action = PageAction::None;
     const Rect page = ui.ContainerRect();
+    BeginFocusFrame(state.focus);
     if (PageHeader(ui, strings.Text("controller.heading"), strings.Text("controller.subtitle"),
-                   strings.Text("controller.back"), scale, theme))
+                   strings.Text("controller.back"), scale, theme, state.focus))
     {
         action = PageAction::Settings;
     }
@@ -182,6 +186,7 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     const float scrollHeight = std::max(120.0F * scale, ui.RemainingSpace());
     [[maybe_unused]] const float contentWidth =
         ui.BeginScrollArea(scrollHeight, state.contentHeight, state.scrollOffset);
+    const Rect viewport = ui.LastRect();
 
     const GamepadLayout layout = ResolveGamepadLayout(config.controllerStyle, gamepad.family);
     const GamepadReading reading = config.controllerEnabled ? gamepad.reading : GamepadReading{};
@@ -246,8 +251,10 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
         const auto resetLabel = strings.Text("settings.reset_controls");
         ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
                               {0, 0, 0, 0}, 0.0F);
-        if (ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
-                          theme.controlHeight, 0.0F, theme.card, theme.text) &&
+        const bool resetClicked =
+            ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
+                          theme.controlHeight, 0.0F, theme.card, theme.text);
+        if ((FocusControl(ui, state.focus, ui.LastRect()).activated || resetClicked) &&
             config.gamepadControls != GamepadBindings{})
         {
             state.rebinding.reset();
@@ -260,11 +267,11 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
 
     // Options.
     SectionHeader(ui, strings.Text("controller.section_options"), scale, theme);
-    OnOffSetting(ui, strings, config, configPath, theme, strings.Text("controller.enabled"),
-                 config.controllerEnabled, "controller setting",
+    OnOffSetting(ui, strings, config, configPath, theme, state.focus,
+                 strings.Text("controller.enabled"), config.controllerEnabled, "controller setting",
                  [](AppConfig& updated, bool on) { updated.controllerEnabled = on; });
-    OnOffSetting(ui, strings, config, configPath, theme, strings.Text("controller.stick_dpad"),
-                 config.stickMovesDpad, "stick setting",
+    OnOffSetting(ui, strings, config, configPath, theme, state.focus,
+                 strings.Text("controller.stick_dpad"), config.stickMovesDpad, "stick setting",
                  [](AppConfig& updated, bool on) { updated.stickMovesDpad = on; });
 
     FieldLabel(ui, strings.Text("controller.style"), theme);
@@ -281,7 +288,11 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
             styleChoice = index;
         }
     }
-    if (components::RadioGroup(ui, styleLabels, styleChoice, theme))
+    const float styleTop = ui.CursorY();
+    const bool stylePicked = components::RadioGroup(ui, styleLabels, styleChoice, theme);
+    if (StepChoice(FocusControl(ui, state.focus, ui.RectSince(styleTop)), styles.size(),
+                   styleChoice) ||
+        stylePicked)
     {
         const GamepadStyle style = styles[styleChoice];
         ApplyConfigChange(config, configPath, "controller style",
@@ -289,6 +300,8 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     }
     ui.EndContainer();
     state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
+    EndFocusFrame(state.focus);
+    RevealFocus(state.focus, viewport, state.scrollOffset, 16.0F * scale);
     DrawBackHold(ui, page,
                  memory::String(strings.Text("controller.keep_holding_prefix")) + " " + backButton +
                      " " + memory::String(strings.Text("controller.keep_holding_suffix")),

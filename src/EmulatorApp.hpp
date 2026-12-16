@@ -55,6 +55,10 @@ class EmulatorApp
     void NavigateWithGamepad(std::uint32_t buttons, std::uint32_t pressed);
     // Gives the emulator the buttons held on the keyboard and the controller.
     void UpdateEmulatorKeys();
+    // Names the connected controller's buttons in the page footers.
+    void UpdateGamepadHints();
+    // Hides the keyboard and controller highlight once the pointer moves or clicks.
+    void HideFocusOnPointer(float mouseX, float mouseY, bool mouseClicked);
     void DrawFrame();
     // Matches the title bar, library, and window icons to the current theme.
     void UpdateAppIcon();
@@ -173,8 +177,18 @@ class EmulatorApp
     const char* playingMessageKey_{nullptr};
     std::chrono::steady_clock::time_point playingMessageTime_{};
     float activeScrollWheelStep_{48.0F};
+    // Where the pointer was on the previous frame, to notice when it moves.
+    float previousMouseX_{0.0F};
+    float previousMouseY_{0.0F};
     Page page_{Page::Library};
     bool previousMousePressed_{false};
+    // True after a key or controller press, false after the pointer moves: pages opened by
+    // keys start with their highlight showing.
+    bool navigatingWithKeys_{false};
+    // The controller layout and language the footer hints were written for.
+    bool hintsConnected_{false};
+    GamepadLayout hintsLayout_{GamepadLayout::Xbox};
+    memory::String hintsLanguage_;
     // The held controller direction that repeats menu moves.
     std::optional<GamepadButton> gamepadRepeatButton_;
     // Declared last so its worker threads stop before anything else is torn down.

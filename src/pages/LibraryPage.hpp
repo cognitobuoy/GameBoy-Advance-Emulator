@@ -43,6 +43,8 @@ struct LibraryState
     int columns{1};
     bool launchRequested{false};
     bool rescanRequested{false};
+    // Shown in the footer while a controller is connected, naming its buttons.
+    memory::String controllerHint;
 };
 
 // Recomputes the visible games after the ROM list, search text, or sort order changes and

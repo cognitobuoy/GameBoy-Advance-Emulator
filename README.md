@@ -11,7 +11,7 @@ A desktop Game Boy Advance emulator built around your game collection. Point it 
 - **Search and sort.** Press <kbd>/</kbd> and type to filter by name, internal title, or game code. Sort by name, file size, or most recently modified.
 - **Keyboard first.** Arrow keys move through the grid, <kbd>Enter</kbd> plays, and the selection stays in view as you scroll.
 - **Your keys, your way.** Rebind every GBA button from Settings: click a button and press a key.
-- **Play with a controller.** Xbox and PlayStation (DualShock 4 and DualSense) controllers work over USB or Bluetooth, and most other USB gamepads work too. The controller page shows a picture of your controller that lights up each button as you press it, and lets you remap every GBA button to any controller button. The D-pad and left stick also move through the library and menus.
+- **Play with a controller.** Xbox and PlayStation (DualShock 4 and DualSense) controllers work over USB or Bluetooth, and most other USB gamepads work too. The controller page shows a picture of your controller that lights up each button as you press it, and lets you remap every GBA button to any controller button. You can run the whole app from the controller: browse, sort, and launch games in the library, and move through every setting on the Settings and controller pages.
 - **A clean play screen.** The game fills the window beside a live controls panel that lights up as you press keys. <kbd>Esc</kbd> pauses with a menu to resume, save or load a state, restart, or quit.
 - **Five themes.** Light, Catppuccin Mocha, Matrix, Nightly Dark, and Xbox, each with its own colors over the same layout, switchable instantly from Settings. The app icon in the title bar and taskbar changes color to match.
 - **Adjustable text size.** Pick 75% to 200% in Settings. Resizing the window shows more games rather than bigger text.
@@ -94,9 +94,11 @@ Change any game key under **Settings → Controls**. Binding <kbd>F5</kbd> or <k
 | GBA L / R | LB / RB | L1 / R1 |
 | GBA Start / Select | Menu / View | Options / Share |
 | Pause menu | Xbox button | PS button |
+| In menus: move / change a setting | D-pad up and down / left and right | D-pad up and down / left and right |
 | In menus: choose / back | A / B | Cross / Circle |
+| Library: sort order / rescan / Settings | LB and RB / X / Y | L1 and R1 / Square / Triangle |
 
-Controllers without a guide button open the pause menu with Start and Select together. Remap buttons under **Settings → Controller settings**: click a GBA button, then press the controller button you want. Every press on that page is a button test, so to leave it with the controller, hold B (Circle) for a second; <kbd>Esc</kbd> leaves at once.
+Controllers without a guide button open the pause menu with Start and Select together. On the Settings and controller pages, the arrow keys (or the D-pad) highlight each setting in turn, left and right change it, and <kbd>Enter</kbd> (or A / Cross) chooses it. Moving the mouse hides the highlight. While a controller is connected, the footer names its buttons. Remap buttons under **Settings → Controller settings**: choose a GBA button, then press the controller button you want. Every press on that page is a button test, so to leave it with the controller, hold B (Circle) for a second; <kbd>Esc</kbd> leaves at once.
 
 ## Compatibility
 

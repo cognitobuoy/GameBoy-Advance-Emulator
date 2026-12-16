@@ -43,6 +43,7 @@ set(TEST_SOURCES
   ../src/RomThumbnails.cpp
   ../src/SingleInstance.cpp
   ../src/UI/Animation.cpp
+  ../src/UI/Focus.cpp
   ../src/UI/Renderer2D.cpp
   ../src/UI/TextEdit.cpp
   ../src/UI/Typography.cpp

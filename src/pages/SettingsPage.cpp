@@ -84,7 +84,7 @@ void ControlRow(UI& ui, const Localization& strings, const UITheme& theme, float
                    capHeight};
     const float highlight = waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F) : 0.0F;
     components::DrawKeyCap(ui, cap, keyLabel, highlight);
-    if (ui.Clicked(row))
+    if (ui.Clicked(row) || FocusControl(ui, state.focus, row).activated)
     {
         state.rebinding = waiting ? std::nullopt : std::optional<GbaButton>(button);
         state.editingPathField = SettingsPathField::None;
@@ -101,8 +101,9 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     auto& renderer = ui.Renderer();
     const Typography type = ui.Type();
     PageAction action = PageAction::None;
+    BeginFocusFrame(state.focus);
     if (PageHeader(ui, strings.Text("settings.heading"), strings.Text("settings.subtitle"),
-                   strings.Text("nav.library"), scale, theme))
+                   strings.Text("nav.library"), scale, theme, state.focus))
     {
         action = PageAction::Library;
     }
@@ -112,15 +113,32 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
         std::max(120.0F * scale, ui.RemainingSpace() - footerHeight - theme.componentSpacing);
     [[maybe_unused]] const float contentWidth =
         ui.BeginScrollArea(scrollHeight, state.contentHeight, state.scrollOffset);
+    const Rect viewport = ui.LastRect();
+    // Registers the widgets drawn since top as one control and returns what it should do.
+    const auto focusGroup = [&ui, &state](float top)
+    { return FocusControl(ui, state.focus, ui.RectSince(top)); };
 
     // Library folders.
     SectionHeader(ui, strings.Text("settings.section_library"), scale, theme);
     FieldLabel(ui, strings.Text("settings.rom_directory"), theme);
-    PathField(ui, strings, theme, scale, "settings-rom-directory", SettingsPathField::RomDirectory,
-              config.romDirectory, state);
+    // Choosing a folder with the keyboard or a controller starts editing it, as a click does.
+    const auto pathField =
+        [&](std::string_view id, SettingsPathField field, const memory::String& value)
+    {
+        const float top = ui.CursorY();
+        PathField(ui, strings, theme, scale, id, field, value, state);
+        if (focusGroup(top).activated && state.editingPathField != field)
+        {
+            state.editingPathField = field;
+            state.pathEdit.SetText(value);
+            state.localeDropdownOpen = false;
+            state.rebinding.reset();
+        }
+    };
+    pathField("settings-rom-directory", SettingsPathField::RomDirectory, config.romDirectory);
     FieldLabel(ui, strings.Text("settings.save_directory"), theme);
-    PathField(ui, strings, theme, scale, "settings-save-directory",
-              SettingsPathField::SaveDataDirectory, config.saveDataDirectory, state);
+    pathField("settings-save-directory", SettingsPathField::SaveDataDirectory,
+              config.saveDataDirectory);
     ui.Text(strings.Text("settings.path_hint"), TextRole::Caption, theme.text);
 
     // Appearance.
@@ -150,7 +168,9 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
             selectedTheme = index;
         }
     }
-    if (components::ThemePicker(ui, themeChoices, selectedTheme, theme))
+    const float themeTop = ui.CursorY();
+    const bool themePicked = components::ThemePicker(ui, themeChoices, selectedTheme, theme);
+    if (StepChoice(focusGroup(themeTop), themeChoices.size(), selectedTheme) || themePicked)
     {
         const auto& option = themeOptions[selectedTheme];
         ApplyConfigChange(config, configPath, "theme", [&option](AppConfig& updated)
@@ -172,7 +192,10 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
             textScaleChoice = index;
         }
     }
-    if (components::RadioGroup(ui, textScaleLabels, textScaleChoice, theme))
+    const float textScaleTop = ui.CursorY();
+    const bool textScalePicked =
+        components::RadioGroup(ui, textScaleLabels, textScaleChoice, theme);
+    if (StepChoice(focusGroup(textScaleTop), textScales.size(), textScaleChoice) || textScalePicked)
     {
         const float textScale = textScales[textScaleChoice];
         ApplyConfigChange(config, configPath, "text size", [textScale](AppConfig& updated)
@@ -184,7 +207,9 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     const std::array<std::string_view, 2> onOff{strings.Text("settings.option_on"),
                                                 strings.Text("settings.option_off")};
     std::size_t animationChoice = config.animations ? 0U : 1U;
-    if (components::RadioGroup(ui, onOff, animationChoice, theme))
+    const float animationTop = ui.CursorY();
+    const bool animationPicked = components::RadioGroup(ui, onOff, animationChoice, theme);
+    if (StepChoice(focusGroup(animationTop), onOff.size(), animationChoice) || animationPicked)
     {
         ApplyConfigChange(config, configPath, "animation setting",
                           [animationChoice](AppConfig& updated)
@@ -200,7 +225,10 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     {
         localeLabels[index] = strings.Text(locales[index].first);
     }
-    if (components::Dropdown(ui, localeLabels, selectedLocale, state.localeDropdownOpen, theme))
+    const float localeTop = ui.CursorY();
+    const bool localePicked =
+        components::Dropdown(ui, localeLabels, selectedLocale, state.localeDropdownOpen, theme);
+    if (StepChoice(focusGroup(localeTop), localeLabels.size(), selectedLocale) || localePicked)
     {
         const auto& option = locales[selectedLocale];
         try
@@ -249,12 +277,15 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
                               {0, 0, 0, 0}, 0.0F);
         if (ui.FlexButton(controllerLabel,
                           type.Width(controllerLabel, TextRole::Label) + 44.0F * scale,
-                          theme.controlHeight, 0.0F, theme.accent, theme.accentText))
+                          theme.controlHeight, 0.0F, theme.accent, theme.accentText) ||
+            FocusControl(ui, state.focus, ui.LastRect()).activated)
         {
             action = PageAction::Controller;
         }
-        if (ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
-                          theme.controlHeight, 0.0F, theme.card, theme.text) &&
+        const bool resetClicked =
+            ui.FlexButton(resetLabel, type.Width(resetLabel, TextRole::Label) + 44.0F * scale,
+                          theme.controlHeight, 0.0F, theme.card, theme.text);
+        if ((FocusControl(ui, state.focus, ui.LastRect()).activated || resetClicked) &&
             config.controls != KeyBindings{})
         {
             state.rebinding.reset();
@@ -269,7 +300,10 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     SectionHeader(ui, strings.Text("settings.section_display"), scale, theme);
     FieldLabel(ui, strings.Text("settings.vsync"), theme);
     std::size_t verticalSyncChoice = config.verticalSync ? 0U : 1U;
-    if (components::RadioGroup(ui, onOff, verticalSyncChoice, theme))
+    const float verticalSyncTop = ui.CursorY();
+    const bool verticalSyncPicked = components::RadioGroup(ui, onOff, verticalSyncChoice, theme);
+    if (StepChoice(focusGroup(verticalSyncTop), onOff.size(), verticalSyncChoice) ||
+        verticalSyncPicked)
     {
         ApplyConfigChange(config, configPath, "vertical sync setting",
                           [verticalSyncChoice](AppConfig& updated)
@@ -278,15 +312,19 @@ PageAction DrawSettingsPage(UI& ui, Localization& strings, AppConfig& config,
     }
     ui.EndContainer();
     state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
+    EndFocusFrame(state.focus);
+    RevealFocus(state.focus, viewport, state.scrollOffset, 16.0F * scale);
 
     const Rect footer = ui.Reserve(ui.ContainerRect().width, footerHeight);
     const memory::String version =
         memory::String(strings.Text("app.version")) + " " + memory::String(appVersion);
     const float versionWidth = type.Width(version, TextRole::Caption);
-    type.DrawCentered(renderer, footer.x, footer.y, footer.height,
-                      type.Fit(strings.Text("settings.session_note"), TextRole::Caption,
-                               std::max(0.0F, footer.width - versionWidth - 20.0F * scale)),
-                      TextRole::Caption, theme.text);
+    type.DrawCentered(
+        renderer, footer.x, footer.y, footer.height,
+        type.Fit(state.controllerHint.empty() ? strings.Text("settings.session_note")
+                                              : std::string_view(state.controllerHint),
+                 TextRole::Caption, std::max(0.0F, footer.width - versionWidth - 20.0F * scale)),
+        TextRole::Caption, theme.text);
     type.DrawCentered(renderer, footer.x + footer.width - versionWidth, footer.y, footer.height,
                       version, TextRole::Caption, theme.text);
     return action;

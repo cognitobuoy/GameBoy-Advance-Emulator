@@ -29,7 +29,8 @@ void FieldLabel(UI& ui, std::string_view label, const UITheme& theme)
 }
 
 bool PageHeader(UI& ui, std::string_view heading, std::string_view subtitle,
-                std::string_view backLabel, float scale, const UITheme& theme)
+                std::string_view backLabel, float scale, const UITheme& theme,
+                FocusNavigation& focus)
 {
     auto& renderer = ui.Renderer();
     const Typography type = ui.Type();
@@ -62,6 +63,7 @@ bool PageHeader(UI& ui, std::string_view heading, std::string_view subtitle,
         back =
             ui.FlexButton(backLabel, backWidth, theme.controlHeight, 0.0F, theme.card, theme.text,
                           {(headerHeight - theme.controlHeight) * 0.5F, 0.0F, 0.0F, 0.0F});
+        back = FocusControl(ui, focus, ui.LastRect()).activated || back;
     }
     ui.EndContainer();
     return back;

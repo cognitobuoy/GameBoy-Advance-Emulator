@@ -123,6 +123,7 @@ set(UI_COMPONENT_SOURCES
 set(UI_LAYER_SOURCES
   src/UI/Animation.cpp
   src/UI/AppIcon.cpp
+  src/UI/Focus.cpp
   src/UI/Renderer2D.cpp
   src/UI/TextEdit.cpp
   src/UI/Typography.cpp

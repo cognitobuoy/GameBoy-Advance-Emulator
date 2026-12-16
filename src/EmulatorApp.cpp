@@ -219,14 +219,16 @@ void EmulatorApp::ShowPage(Page page)
     settings_.editingPathField = pages::SettingsPathField::None;
     settings_.localeDropdownOpen = false;
     settings_.rebinding.reset();
-    controllerPage_.rebinding.reset();
-    controllerPage_.backHoldProgress = 0.0F;
-    ResetButtonHold(controllerPageBackHold_);
+    pages::StopRebinding(controllerPage_);
+    controllerTest_.backHoldProgress = 0.0F;
+    ResetButtonHold(controllerTestBackHold_);
     // A page opened with keys or a controller shows its highlight on the first control.
     ResetFocus(settings_.focus);
     ResetFocus(controllerPage_.focus);
+    ResetFocus(controllerTest_.focus);
     settings_.focus.visible = navigatingWithKeys_;
     controllerPage_.focus.visible = navigatingWithKeys_;
+    controllerTest_.focus.visible = navigatingWithKeys_;
     ui_.Animations().Reset(pageTransitionId, 0.0F);
 }
 
@@ -242,6 +244,7 @@ void EmulatorApp::HideFocusOnPointer(float mouseX, float mouseY, bool mouseClick
         navigatingWithKeys_ = false;
         settings_.focus.visible = false;
         controllerPage_.focus.visible = false;
+        controllerTest_.focus.visible = false;
     }
 }
 
@@ -294,6 +297,10 @@ void EmulatorApp::OnScroll(double yOffset)
     else if (page_ == Page::Controller)
     {
         controllerPage_.scrollOffset = std::max(0.0F, controllerPage_.scrollOffset - delta);
+    }
+    else if (page_ == Page::ControllerTest)
+    {
+        controllerTest_.scrollOffset = std::max(0.0F, controllerTest_.scrollOffset - delta);
     }
 }
 
@@ -370,15 +377,8 @@ void EmulatorApp::PollGamepad()
     const std::uint32_t pressed = buttons & ~previousGamepadButtons_;
     previousGamepadButtons_ = buttons;
 
-    if (page_ == Page::Controller && controllerPage_.rebinding.has_value())
+    if (UpdateGamepadRebinding(buttons, pressed))
     {
-        // Pressing the back button to bind it must not start leaving the page.
-        ResetButtonHold(controllerPageBackHold_);
-        controllerPage_.backHoldProgress = 0.0F;
-        if (const auto button = FirstGamepadButton(pressed); button.has_value())
-        {
-            ApplyGamepadBinding(*button);
-        }
         return;
     }
     if (page_ == Page::Playing)
@@ -431,6 +431,51 @@ void EmulatorApp::PollGamepad()
     NavigateWithGamepad(menuButtons, menuButtons & ~heldBefore);
 }
 
+bool EmulatorApp::UpdateGamepadRebinding(std::uint32_t buttons, std::uint32_t pressed)
+{
+    auto& state = controllerPage_;
+    if (page_ != Page::Controller || !state.rebinding.has_value())
+    {
+        return false;
+    }
+    // The Guide button cancels, as Escape does on the keyboard.
+    if (Has(pressed, GamepadButton::Guide))
+    {
+        pages::StopRebinding(state);
+        return true;
+    }
+    // The newest press becomes the button held toward binding; letting it go starts over.
+    // Buttons already held when the wait began, such as the one that chose the row, never
+    // count until pressed again.
+    if (const auto button = FirstGamepadButton(pressed); button.has_value())
+    {
+        state.rebindCandidate = *button;
+    }
+    if (!state.rebindCandidate.has_value())
+    {
+        return true;
+    }
+    const GamepadButton candidate = *state.rebindCandidate;
+    const bool held = Has(buttons, candidate);
+    const bool bound = UpdateButtonHold(state.rebindHold, Has(pressed, candidate), held,
+                                        std::chrono::steady_clock::now());
+    if (bound)
+    {
+        ApplyGamepadBinding(candidate);
+    }
+    else if (!held && candidate == GamepadButton::East)
+    {
+        // Tapping the back button cancels; holding it binds it like any other button.
+        pages::StopRebinding(state);
+    }
+    else if (!held)
+    {
+        state.rebindCandidate.reset();
+        ResetButtonHold(state.rebindHold);
+    }
+    return true;
+}
+
 void EmulatorApp::NavigateWithGamepad(std::uint32_t buttons, std::uint32_t pressed)
 {
     constexpr std::array<std::pair<GamepadButton, KeyCode>, 4> directions{
@@ -439,19 +484,19 @@ void EmulatorApp::NavigateWithGamepad(std::uint32_t buttons, std::uint32_t press
          {GamepadButton::DPadLeft, KeyCode::Left},
          {GamepadButton::DPadRight, KeyCode::Right}}};
     const auto now = std::chrono::steady_clock::now();
-    if (page_ == Page::Controller)
+    if (page_ == Page::ControllerTest)
     {
         // Every press here is a button test, so only a held back button leaves the page.
         const bool leave =
-            UpdateButtonHold(controllerPageBackHold_, Has(pressed, GamepadButton::East),
+            UpdateButtonHold(controllerTestBackHold_, Has(pressed, GamepadButton::East),
                              Has(buttons, GamepadButton::East), now);
-        controllerPage_.backHoldProgress = controllerPageBackHold_.progress;
+        controllerTest_.backHoldProgress = controllerTestBackHold_.progress;
         if (leave)
         {
             navigatingWithKeys_ = true;
-            ShowPage(Page::Settings);
-            return;
+            ShowPage(Page::Controller);
         }
+        return;
     }
     for (const auto& [button, key] : directions)
     {
@@ -477,11 +522,6 @@ void EmulatorApp::NavigateWithGamepad(std::uint32_t buttons, std::uint32_t press
     if (Has(pressed, GamepadButton::South) || (Has(pressed, GamepadButton::Start) && !paused_))
     {
         OnKey(KeyCode::Enter, KeyAction::Press);
-        return;
-    }
-    if (page_ == Page::Controller)
-    {
-        // A single press of the back button is a button test here; leaving takes a hold.
         return;
     }
     const bool back = Has(pressed, GamepadButton::East) ||
@@ -731,7 +771,7 @@ void EmulatorApp::ApplyGamepadBinding(GamepadButton button)
         return;
     }
     const GbaButton target = *controllerPage_.rebinding;
-    controllerPage_.rebinding.reset();
+    pages::StopRebinding(controllerPage_);
     // The Guide button cancels, as Escape does on the keyboard.
     if (!IsBindableGamepadButton(button))
     {
@@ -834,15 +874,31 @@ void EmulatorApp::OnKey(KeyCode key, KeyAction action)
     {
         return;
     }
+    if (page_ == Page::ControllerTest)
+    {
+        if (key == KeyCode::Escape || key == KeyCode::F1 || key == KeyCode::T)
+        {
+            ShowPage(Page::Controller);
+        }
+        else
+        {
+            [[maybe_unused]] const bool handled = FocusKey(controllerTest_.focus, key, action);
+        }
+        return;
+    }
     if (page_ == Page::Controller)
     {
         if (key == KeyCode::Escape && controllerPage_.rebinding.has_value())
         {
-            controllerPage_.rebinding.reset();
+            pages::StopRebinding(controllerPage_);
         }
         else if (key == KeyCode::Escape || key == KeyCode::F1)
         {
             ShowPage(Page::Settings);
+        }
+        else if (key == KeyCode::T && !controllerPage_.rebinding.has_value())
+        {
+            ShowPage(Page::ControllerTest);
         }
         else if (!controllerPage_.rebinding.has_value())
         {
@@ -1404,7 +1460,12 @@ void EmulatorApp::DrawFrame()
     const bool mousePressed = cursorAvailable && window_.LeftMousePressed();
     const bool mouseClicked = mousePressed && !previousMousePressed_;
     previousMousePressed_ = mousePressed;
-    if (cursorAvailable)
+    // Only the pointer moving over the focused window hides the highlight, not the mouse moving
+    // elsewhere on the screen.
+    const bool pointerInWindow = cursorAvailable && mouseX >= 0.0 && mouseY >= 0.0 &&
+                                 mouseX < static_cast<double>(width) &&
+                                 mouseY < static_cast<double>(height);
+    if (pointerInWindow && window_.IsFocused())
     {
         HideFocusOnPointer(static_cast<float>(mouseX), static_cast<float>(mouseY), mouseClicked);
     }
@@ -1498,6 +1559,11 @@ void EmulatorApp::DrawFrame()
         action = pages::DrawControllerPage(ui_, localization_, config_, configPath_,
                                            gamepads_.State(), scale, theme, controllerPage_);
     }
+    else if (page_ == Page::ControllerTest)
+    {
+        action = pages::DrawControllerTestPage(ui_, localization_, config_, gamepads_.State(),
+                                               scale, theme, controllerTest_);
+    }
     else if (page_ == Page::Playing)
     {
         DrawPlayingPage(theme, scale);
@@ -1536,6 +1602,10 @@ void EmulatorApp::DrawFrame()
     else if (action == PageAction::Controller)
     {
         ShowPage(Page::Controller);
+    }
+    else if (action == PageAction::ControllerTest)
+    {
+        ShowPage(Page::ControllerTest);
     }
     else if (action == PageAction::Library)
     {

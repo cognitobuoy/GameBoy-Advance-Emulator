@@ -40,6 +40,7 @@ class EmulatorApp
         Library,
         Settings,
         Controller,
+        ControllerTest,
         Playing
     };
 
@@ -113,6 +114,9 @@ class EmulatorApp
     void DrawPlayingMessage(const UITheme& theme, float scale, const Rect& screen);
     // Binds key to the button being rebound on the Settings page and saves the config.
     void ApplyKeyBinding(KeyCode key);
+    // Waits for a controller button held for a second, then binds it to the button being
+    // rebound on the controller page. Returns true while a rebinding is waiting.
+    [[nodiscard]] bool UpdateGamepadRebinding(std::uint32_t buttons, std::uint32_t pressed);
     // Binds a controller button to the button being rebound on the controller page.
     void ApplyGamepadBinding(GamepadButton button);
     [[nodiscard]] bool StartSelectedGame();
@@ -129,6 +133,7 @@ class EmulatorApp
     pages::LibraryState library_;
     pages::SettingsState settings_;
     pages::ControllerPageState controllerPage_;
+    pages::ControllerTestState controllerTest_;
     Window window_;
     // Created after the window: on GLFW platforms the window initializes the joystick API.
     GamepadInput gamepads_;
@@ -147,9 +152,9 @@ class EmulatorApp
     std::optional<AppIconColors> windowIconColors_;
     // When a held controller direction next repeats its menu move.
     std::chrono::steady_clock::time_point gamepadRepeatTime_{};
-    // On the controller page, the controller's back button must be held to leave, so trying
-    // it out does not close the page.
-    ButtonHold controllerPageBackHold_{};
+    // On the controller test page, the controller's back button must be held to leave, so
+    // trying it out does not close the page.
+    ButtonHold controllerTestBackHold_{};
     GLuint gameFrameTexture_{0};
     // GBA buttons held on the keyboard and on the controller.
     std::uint32_t gameKeys_{0};

@@ -80,10 +80,6 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
     const std::uint64_t id = ui.WidgetId(GamepadConfigKey(button));
     const FocusItem focus = FocusControl(ui, state.focus, row);
     const bool hovered = ui.Hovered(row);
-    if (hovered || focus.focused)
-    {
-        state.hovered = button;
-    }
     const float hover = ui.Animate(id, hovered ? 1.0F : 0.0F, 0.0F);
     renderer.DrawRoundedQuad(row.x, row.y, row.width, row.height,
                              theme.buttonRadius * theme.componentScale,
@@ -92,10 +88,14 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
     type.DrawCentered(renderer, row.x + padding, row.y, row.height,
                       strings.Text(ButtonLabelKey(button)), TextRole::Body, theme.text);
 
+    // While waiting, the cap names the button being held toward binding, if any.
+    const std::optional<GamepadButton> candidate =
+        waiting ? state.rebindCandidate : std::optional<GamepadButton>();
     const auto label =
-        waiting
-            ? strings.Text("controller.press_button")
-            : strings.Text(GamepadButtonLabelKey(config.gamepadControls.Button(button), layout));
+        waiting && !candidate.has_value()
+            ? strings.Text("controller.hold_button")
+            : strings.Text(GamepadButtonLabelKey(
+                  candidate.value_or(config.gamepadControls.Button(button)), layout));
     const float capHeight = row.height - 10.0F * scale;
     const float capWidth =
         std::min(components::KeyCapWidth(ui, label, capHeight), row.width * 0.55F);
@@ -104,12 +104,25 @@ void MappingRow(UI& ui, const Localization& strings, const UITheme& theme, float
     // The cap lights up while its button is held, so the mapping can be tried out here.
     const bool held = (heldGbaButtons & ButtonMask(button)) != 0U;
     const float pressHighlight = ui.Animate(id ^ 0x70616448656C64ULL, held ? 1.0F : 0.0F, 0.0F);
-    const float highlight =
-        waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F) : pressHighlight;
+    const float progress = candidate.has_value() ? state.rebindHold.progress : 0.0F;
+    const float highlight = candidate.has_value() ? 0.4F + 0.6F * progress
+                            : waiting ? 0.55F + 0.45F * animation::Pulse(ui.Time(), 1.2F)
+                                      : pressHighlight;
     components::DrawKeyCap(ui, cap, label, highlight);
+    if (candidate.has_value())
+    {
+        // A bar along the row fills while the new button is held.
+        const float barHeight = 3.0F * scale;
+        renderer.DrawRoundedQuad(row.x, row.y + row.height - barHeight, row.width * progress,
+                                 barHeight, barHeight * 0.5F, theme.accent);
+    }
     if (ui.Clicked(row) || focus.activated)
     {
-        state.rebinding = waiting ? std::nullopt : std::optional<GbaButton>(button);
+        StopRebinding(state);
+        if (!waiting)
+        {
+            state.rebinding = button;
+        }
     }
 }
 
@@ -169,13 +182,19 @@ void OnOffSetting(UI& ui, const Localization& strings, AppConfig& config,
 }
 } // namespace
 
+void StopRebinding(ControllerPageState& state)
+{
+    state.rebinding.reset();
+    state.rebindCandidate.reset();
+    ResetButtonHold(state.rebindHold);
+}
+
 PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& config,
                               const memory::String& configPath, const GamepadState& gamepad,
                               float scale, const UITheme& theme, ControllerPageState& state)
 {
     const Typography type = ui.Type();
     PageAction action = PageAction::None;
-    const Rect page = ui.ContainerRect();
     BeginFocusFrame(state.focus);
     if (PageHeader(ui, strings.Text("controller.heading"), strings.Text("controller.subtitle"),
                    strings.Text("controller.back"), scale, theme, state.focus))
@@ -192,45 +211,34 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     const GamepadReading reading = config.controllerEnabled ? gamepad.reading : GamepadReading{};
     const std::uint32_t heldGbaButtons =
         GbaButtonsForGamepad(config.gamepadControls, reading.buttons, config.stickMovesDpad);
+    const float gap = theme.componentSpacing * 0.5F;
 
-    // The live picture.
+    // The connected controller, and the way to the test page.
     SectionHeader(ui, strings.Text("controller.section_status"), scale, theme);
     StatusRow(ui, strings, gamepad, scale, theme);
-    // Single presses are for trying buttons, so the controller leaves the page with a hold.
-    const memory::String backButton(
-        strings.Text(GamepadButtonLabelKey(GamepadButton::East, layout)));
-    const memory::String holdHint = memory::String(strings.Text("controller.hold_back_prefix")) +
-                                    " " + backButton + " " +
-                                    memory::String(strings.Text("controller.hold_back_suffix"));
-    ui.Text(holdHint, TextRole::Caption, theme.text);
     {
-        // The picture keeps one size for the display, wherever the window is resized.
-        const float pictureHeight = 300.0F * scale;
-        const Rect picture = ui.Reserve(ui.ContainerRect().width, pictureHeight);
-        components::ControllerDiagramInput diagram;
-        diagram.layout = layout;
-        diagram.reading = reading;
-        const std::optional<GbaButton> focus =
-            state.rebinding.has_value() ? state.rebinding : state.hovered;
-        if (focus.has_value())
+        const auto testLabel = strings.Text("controller.test_button");
+        ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
+                              {0, 0, 0, 0}, 0.0F);
+        if (ui.FlexButton(testLabel, type.Width(testLabel, TextRole::Label) + 44.0F * scale,
+                          theme.controlHeight, 0.0F, theme.accent, theme.accentText) ||
+            FocusControl(ui, state.focus, ui.LastRect()).activated)
         {
-            diagram.highlighted = GamepadMask(config.gamepadControls.Button(*focus));
+            StopRebinding(state);
+            action = PageAction::ControllerTest;
         }
-        diagram.dimmed = !gamepad.connected || !config.controllerEnabled;
-        components::DrawControllerDiagram(ui, picture, diagram);
+        ui.EndContainer();
     }
-    ui.Text(strings.Text(config.controllerEnabled ? "controller.test_hint"
+    ui.Text(strings.Text(config.controllerEnabled ? "controller.test_page_hint"
                                                   : "controller.disabled_hint"),
             TextRole::Caption, theme.text);
 
     // Mapping.
-    state.hovered.reset();
     SectionHeader(ui, strings.Text("controller.section_mapping"), scale, theme);
     {
         constexpr std::array<GbaButton, gbaButtonCount> order{
             GbaButton::Up, GbaButton::Down, GbaButton::Left, GbaButton::Right, GbaButton::A,
             GbaButton::B,  GbaButton::L,    GbaButton::R,    GbaButton::Start, GbaButton::Select};
-        const float gap = theme.componentSpacing * 0.5F;
         const float available = ui.ContainerRect().width;
         const std::size_t columns = available >= 560.0F * scale ? 2U : 1U;
         const float rowWidth =
@@ -247,7 +255,11 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
             }
             ui.EndContainer();
         }
-        ui.Text(strings.Text("controller.mapping_hint"), TextRole::Caption, theme.text);
+        const memory::String mappingHint =
+            memory::String(strings.Text("controller.mapping_hint_prefix")) + " " +
+            memory::String(strings.Text(GamepadButtonLabelKey(GamepadButton::East, layout))) + " " +
+            memory::String(strings.Text("controller.mapping_hint_suffix"));
+        ui.Text(mappingHint, TextRole::Caption, theme.text);
         const auto resetLabel = strings.Text("settings.reset_controls");
         ui.BeginFlexContainer(FlexDirection::Row, 0.0F, theme.controlHeight, gap, 0.0F,
                               {0, 0, 0, 0}, 0.0F);
@@ -257,7 +269,7 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
         if ((FocusControl(ui, state.focus, ui.LastRect()).activated || resetClicked) &&
             config.gamepadControls != GamepadBindings{})
         {
-            state.rebinding.reset();
+            StopRebinding(state);
             ApplyConfigChange(config, configPath, "controller mapping",
                               [](AppConfig& updated) { updated.gamepadControls = {}; });
             GBA_LOG_INFO("Controller mapping reset to defaults");
@@ -302,6 +314,112 @@ PageAction DrawControllerPage(UI& ui, const Localization& strings, AppConfig& co
     state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
     EndFocusFrame(state.focus);
     RevealFocus(state.focus, viewport, state.scrollOffset, 16.0F * scale);
+    return action;
+}
+
+PageAction DrawControllerTestPage(UI& ui, const Localization& strings, const AppConfig& config,
+                                  const GamepadState& gamepad, float scale, const UITheme& theme,
+                                  ControllerTestState& state)
+{
+    PageAction action = PageAction::None;
+    const Rect page = ui.ContainerRect();
+    BeginFocusFrame(state.focus);
+    if (PageHeader(ui, strings.Text("controller_test.heading"),
+                   strings.Text("controller_test.subtitle"), strings.Text("controller_test.back"),
+                   scale, theme, state.focus))
+    {
+        action = PageAction::Controller;
+    }
+    EndFocusFrame(state.focus);
+
+    const float scrollHeight = std::max(120.0F * scale, ui.RemainingSpace());
+    [[maybe_unused]] const float contentWidth =
+        ui.BeginScrollArea(scrollHeight, state.contentHeight, state.scrollOffset);
+
+    const GamepadLayout layout = ResolveGamepadLayout(config.controllerStyle, gamepad.family);
+    const GamepadReading reading = config.controllerEnabled ? gamepad.reading : GamepadReading{};
+    const std::uint32_t heldGbaButtons =
+        GbaButtonsForGamepad(config.gamepadControls, reading.buttons, config.stickMovesDpad);
+
+    StatusRow(ui, strings, gamepad, scale, theme);
+    // Single presses are for trying buttons, so the controller leaves the page with a hold.
+    const memory::String backButton(
+        strings.Text(GamepadButtonLabelKey(GamepadButton::East, layout)));
+    const memory::String holdHint = memory::String(strings.Text("controller.hold_back_prefix")) +
+                                    " " + backButton + " " +
+                                    memory::String(strings.Text("controller.hold_back_suffix"));
+    ui.Text(holdHint, TextRole::Caption, theme.text);
+    {
+        // The picture keeps one size for the display, wherever the window is resized.
+        const float pictureHeight = 340.0F * scale;
+        const Rect picture = ui.Reserve(ui.ContainerRect().width, pictureHeight);
+        components::ControllerDiagramInput diagram;
+        diagram.layout = layout;
+        diagram.reading = reading;
+        diagram.dimmed = !gamepad.connected || !config.controllerEnabled;
+        components::DrawControllerDiagram(ui, picture, diagram);
+    }
+    ui.Text(strings.Text(config.controllerEnabled ? "controller.test_hint"
+                                                  : "controller.disabled_hint"),
+            TextRole::Caption, theme.text);
+
+    // The GBA buttons the held controller buttons press, with the controller button bound to
+    // each, so the mapping can be checked at a glance.
+    SectionHeader(ui, strings.Text("controller_test.section_gba"), scale, theme);
+    {
+        constexpr std::array<GbaButton, gbaButtonCount> order{
+            GbaButton::Up, GbaButton::Down, GbaButton::Left, GbaButton::Right, GbaButton::A,
+            GbaButton::B,  GbaButton::L,    GbaButton::R,    GbaButton::Start, GbaButton::Select};
+        const float gap = theme.componentSpacing * 0.5F;
+        const float available = ui.ContainerRect().width;
+        const std::size_t columns = available >= 900.0F * scale ? 5U : 2U;
+        const float capWidth =
+            (available - static_cast<float>(columns - 1U) * gap) / static_cast<float>(columns);
+        const float capHeight = theme.controlHeight * 1.5F;
+        const Typography type = ui.Type();
+        for (std::size_t first = 0; first < order.size(); first += columns)
+        {
+            ui.BeginFlexContainer(FlexDirection::Row, 0.0F, capHeight, gap, 0.0F, {0, 0, 0, 0},
+                                  0.0F);
+            for (std::size_t index = first; index < std::min(order.size(), first + columns);
+                 ++index)
+            {
+                const GbaButton button = order[index];
+                const Rect cap = ui.Reserve(capWidth, capHeight);
+                const bool held = (heldGbaButtons & ButtonMask(button)) != 0U;
+                const float highlight =
+                    ui.Animate(ui.WidgetId(GamepadConfigKey(button)) ^ 0x7465737443617073ULL,
+                               held ? 1.0F : 0.0F, 0.0F);
+                // At rest the tile is a plain card; a held button fills it with the accent.
+                auto& renderer = ui.Renderer();
+                renderer.DrawRoundedQuad(cap.x, cap.y, cap.width, cap.height, theme.buttonRadius,
+                                         animation::Lerp(theme.card, theme.accent, highlight));
+                renderer.DrawRoundedOutline(cap.x, cap.y, cap.width, cap.height, theme.buttonRadius,
+                                            std::max(1.0F, theme.borderWidth),
+                                            animation::Lerp(theme.border, theme.accent, highlight));
+                // The GBA button's name above the controller button bound to it.
+                const Color ink = animation::Lerp(theme.text, theme.accentText, highlight);
+                const auto name = type.Fit(strings.Text(ButtonLabelKey(button)), TextRole::Label,
+                                           cap.width - 12.0F * scale);
+                const auto bound = type.Fit(strings.Text(GamepadButtonLabelKey(
+                                                config.gamepadControls.Button(button), layout)),
+                                            TextRole::Caption, cap.width - 12.0F * scale);
+                const float blockHeight =
+                    type.Height(TextRole::Label) + 6.0F * scale + type.Height(TextRole::Caption);
+                const float top = cap.y + (cap.height - blockHeight) * 0.5F;
+                type.Draw(ui.Renderer(),
+                          cap.x + (cap.width - type.Width(name, TextRole::Label)) * 0.5F, top, name,
+                          TextRole::Label, ink);
+                type.Draw(ui.Renderer(),
+                          cap.x + (cap.width - type.Width(bound, TextRole::Caption)) * 0.5F,
+                          top + type.Height(TextRole::Label) + 6.0F * scale, bound,
+                          TextRole::Caption, ink);
+            }
+            ui.EndContainer();
+        }
+    }
+    ui.EndContainer();
+    state.contentHeight = ui.LastScrollContentHeight() + 12.0F * scale;
     DrawBackHold(ui, page,
                  memory::String(strings.Text("controller.keep_holding_prefix")) + " " + backButton +
                      " " + memory::String(strings.Text("controller.keep_holding_suffix")),

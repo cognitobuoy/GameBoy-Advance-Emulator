@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Gamepad.hpp"
 #include "KeyBindings.hpp"
 #include "UI/UI.hpp"
 
@@ -23,6 +24,14 @@ struct AppConfig
     bool animations{true};
     // Which keyboard key presses each GBA button.
     KeyBindings controls{};
+    // Off ignores every controller.
+    bool controllerEnabled{true};
+    // On lets the left stick press the D-pad's bindings as well as its own.
+    bool stickMovesDpad{true};
+    // Which controller picture and button names to show.
+    GamepadStyle controllerStyle{GamepadStyle::Automatic};
+    // Which controller button presses each GBA button.
+    GamepadBindings gamepadControls{};
 };
 
 struct LoadedConfig

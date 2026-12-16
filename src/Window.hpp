@@ -78,6 +78,8 @@ class Window
     void Minimize();
     void ToggleMaximize();
     [[nodiscard]] bool IsMaximized() const;
+    // True while this window is the one receiving keyboard input.
+    [[nodiscard]] bool IsFocused() const;
     [[nodiscard]] bool IsWindows() const;
     [[nodiscard]] bool HasThemedTitleBar() const;
     void BeginMove();

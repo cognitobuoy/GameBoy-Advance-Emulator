@@ -21,3 +21,22 @@ key_up = Up
 key_down = Down
 key_left = Left
 key_right = Right
+
+# Game controllers: Xbox, PlayStation (DualShock 4 and DualSense), and most USB gamepads.
+controller = on
+# Let the left stick press the D-pad too.
+controller_stick_dpad = on
+# Controller picture and button names: auto, xbox, or playstation.
+controller_style = auto
+# Each value is a controller button named by position, such as South (Xbox A, PlayStation
+# Cross), East, LeftShoulder, Start, Back, or DPadUp. Guide is reserved for the pause menu.
+pad_a = South
+pad_b = East
+pad_l = LeftShoulder
+pad_r = RightShoulder
+pad_start = Start
+pad_select = Back
+pad_up = DPadUp
+pad_down = DPadDown
+pad_left = DPadLeft
+pad_right = DPadRight

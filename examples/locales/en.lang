@@ -55,5 +55,6 @@ demo.ui.density_comfortable=COMFY
 demo.ui.density_spacious=SPACIOUS
 demo.ui.radio_changed=RADIO SELECTION CHANGED
 demo.ui.text_input_intro=CLICK THE FIELD AND TYPE; ENTER OR A CLICK OUTSIDE ENDS EDITING
+demo.ui.controller_intro=CONTROLLER PICTURES LIGHT THE BUTTONS HELD AND RING THE ONE BEING MAPPED
 demo.ui.text_input_placeholder=YOUR NAME
 demo.ui.text_input_focused=TEXT FIELD FOCUSED

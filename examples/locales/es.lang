@@ -55,5 +55,6 @@ demo.ui.density_comfortable=COMODO
 demo.ui.density_spacious=AMPLIO
 demo.ui.radio_changed=OPCION CAMBIADA
 demo.ui.text_input_intro=HAZ CLIC EN EL CAMPO Y ESCRIBE; ENTER O UN CLIC FUERA TERMINA
+demo.ui.controller_intro=LAS IMAGENES DEL MANDO ILUMINAN LOS BOTONES PULSADOS Y MARCAN EL QUE SE ASIGNA
 demo.ui.text_input_placeholder=TU NOMBRE
 demo.ui.text_input_focused=CAMPO DE TEXTO ACTIVO

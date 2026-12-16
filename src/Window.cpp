@@ -1070,6 +1070,15 @@ bool Window::IsMaximized() const
 #endif
 }
 
+bool Window::IsFocused() const
+{
+#if defined(_WIN32)
+    return GetForegroundWindow() == impl_->handle;
+#else
+    return glfwGetWindowAttrib(impl_->handle, GLFW_FOCUSED) == GLFW_TRUE;
+#endif
+}
+
 bool Window::IsWindows() const
 {
 #if defined(_WIN32)

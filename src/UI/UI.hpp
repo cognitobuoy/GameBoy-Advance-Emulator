@@ -209,6 +209,11 @@ class UI
     [[nodiscard]] Rect Reserve(float width, float height, Insets margin = {});
     // Space left along the innermost container's main axis.
     [[nodiscard]] float RemainingSpace() const;
+    // Where the next widget goes along a column container.
+    [[nodiscard]] float CursorY() const;
+    // The full-width band of a column container that widgets have filled since its cursor was
+    // at startY, for treating several widgets, such as a radio group, as one.
+    [[nodiscard]] Rect RectSince(float startY) const;
     void BeginRoot(FlexDirection direction, float padding, float gap, Color background,
                    float margin = 0.0F, float radius = 0.0F);
     void BeginContainer(float x, float y, float width, float height, FlexDirection direction,

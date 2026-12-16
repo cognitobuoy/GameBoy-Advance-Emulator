@@ -10,7 +10,7 @@
 - Ninja, for the Clang presets
 - On Linux, X11 development headers and libraries for the native window controls, and optionally the ALSA development package for audio
 
-Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub. Windows builds use native Win32 windowing and WGL and do not use GLFW.
+Non-Windows builds use an installed GLFW 3.4 when available and otherwise fetch GLFW 3.4 from GitHub; GLFW also reads game controllers there. Windows builds use native Win32 windowing and WGL and do not use GLFW. They read controllers through XInput, loaded at run time, and Raw Input with the Windows SDK's `hid` library, which the app links.
 
 ## Linux and Clang
 
@@ -138,7 +138,8 @@ There are two test executables.
   - save states: replaying from a checkpoint reaches the same machine state byte for byte, damaged or foreign states are refused without changing anything, and state files round-trip and restore the cartridge save
   - scanline effects, text backgrounds (including palette banks), bitmap modes, and basic objects
 - **Library:** ROM header parsing, display names, search, sorting, directory scans, and save and save-state paths, plus thumbnail scoring, caching, and background capture.
-- **UI state:** animation helpers, text editing, text roles, the layout every theme shares, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
+- **UI state:** animation helpers, text editing, text roles, keyboard and controller focus (the first press only shows the highlight, moves stop at the ends, adjustments last one frame, focused controls scroll into view, and choice groups step and cycle), the layout every theme shares, display-theme sizing (pixel density and text size, never window size), key names, key binding, and the app icon's colors and drawing.
+- **Controllers:** controller button names and labels, controller bindings (swapping on conflict, the reserved Guide button, and the left stick as a D-pad), hat and stick directions, XInput state, DualShock 4 and DualSense reports over USB and Bluetooth, vendor and GUID detection, the generic button order, hold-to-act buttons (a hold counts only from a fresh press, cancels on release, and acts once), and the controller config keys, which must parse, reject bad values, and survive a save and reload.
 - **Bundled test ROMs:** startup, key-interrupt, object, and blending checks on three conformance ROMs in `test/roms/`, from mGBA's test suite under the Mozilla Public License 2.0 (see [`test/roms/README.md`](../test/roms/README.md)).
 - **Single instance:** only the first lock with a name is primary, later copies learn its process ID, the lock frees once its holder is gone, and different names do not interfere.
 - **Memory arena:** freed memory is reused, freed neighbors are merged, free trailing pages are released, large alignments are honored, and committed memory stays flat under frame-like allocation patterns.
@@ -152,7 +153,8 @@ There are two test executables.
 - **Dialogs:** a choice dialog centers its card, highlights the selected item, selects the item under the pointer, reports the clicked item, and keeps the page beneath from reacting until it closes.
 - **Text input:** a field takes focus when clicked and draws typed text inside its edges, even past its width. Clicking elsewhere removes focus.
 - **Scroll areas:** they hide and ignore content outside their visible region, leave a gap before the scroll bar, keep the offset in range, and scroll by clicking or dragging the scroll bar.
-- **Other drawing:** key caps blend toward the accent color when highlighted, and images draw their pixels. The app icon is drawn in the theme's colors and rebuilt when the theme changes. The title bar reports its buttons, window moves, and resize edges.
+- **Other drawing:** key caps blend toward the accent color when highlighted, and images draw their pixels. Controller pictures keep their proportions, fill held Xbox and PlayStation buttons with the accent, and ring a highlighted button. The app icon is drawn in the theme's colors and rebuilt when the theme changes. The title bar reports its buttons, window moves, and resize edges.
+- **Focus:** a focused control is ringed in the accent, the ring follows moves, and the focused control alone receives adjustments and activation for one frame.
 - **Animation:** hover feedback eases in over several frames and then settles.
 - **Memory:** drawing the same screen for 3,000 frames does not grow live or committed memory.
 
@@ -166,6 +168,7 @@ Without an OpenGL 4.6 driver, for example on headless CI runners, every case is 
 - text wrapping, theme scaling, and button states
 - radio buttons and text input
 - image placement, mouse input, and scroll-area clipping
+- Xbox and PlayStation controller pictures that cycle through held buttons, at the bottom of the scroll area
 
 It accepts `--config` and `--locale` and lets you switch theme and language while it runs.
 

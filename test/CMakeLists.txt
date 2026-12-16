@@ -29,9 +29,11 @@ set(TEST_SOURCES
   EmulatorRomIntegrationTests.cpp
   RomLibraryTests.cpp
   UIStateTests.cpp
+  GamepadTests.cpp
   MemoryArenaTests.cpp
   SingleInstanceTests.cpp
   ../src/Config.cpp
+  ../src/Gamepad.cpp
   ../src/KeyBindings.cpp
   ../src/KeyCode.cpp
   ../src/EmulatorCore.cpp
@@ -41,6 +43,7 @@ set(TEST_SOURCES
   ../src/RomThumbnails.cpp
   ../src/SingleInstance.cpp
   ../src/UI/Animation.cpp
+  ../src/UI/Focus.cpp
   ../src/UI/Renderer2D.cpp
   ../src/UI/TextEdit.cpp
   ../src/UI/Typography.cpp
@@ -82,6 +85,7 @@ set(UI_E2E_TEST_SOURCES
   ${UI_COMPONENT_SOURCES}
   ${UI_LAYER_SOURCES}
   src/Config.cpp
+  src/Gamepad.cpp
   src/KeyBindings.cpp
   src/KeyCode.cpp
   src/Logger.cpp

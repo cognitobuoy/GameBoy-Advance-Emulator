@@ -689,10 +689,12 @@ PageAction DrawLibraryPage(UI& ui, const Localization& strings, const UITheme& t
     const memory::String version =
         memory::String(strings.Text("app.version")) + " " + memory::String(appVersion);
     const float versionWidth = type.Width(version, TextRole::Caption);
-    type.DrawCentered(renderer, footer.x, footer.y, footer.height,
-                      type.Fit(strings.Text("library.footer"), TextRole::Caption,
-                               std::max(0.0F, footer.width - versionWidth - 20.0F * scale)),
-                      TextRole::Caption, theme.text);
+    type.DrawCentered(
+        renderer, footer.x, footer.y, footer.height,
+        type.Fit(state.controllerHint.empty() ? strings.Text("library.footer")
+                                              : std::string_view(state.controllerHint),
+                 TextRole::Caption, std::max(0.0F, footer.width - versionWidth - 20.0F * scale)),
+        TextRole::Caption, theme.text);
     type.DrawCentered(renderer, footer.x + footer.width - versionWidth, footer.y, footer.height,
                       version, TextRole::Caption, theme.text);
     return action;

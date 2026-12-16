@@ -598,6 +598,22 @@ Rect UI::Reserve(float width, float height, Insets margin)
     return {x, y, width, height};
 }
 
+float UI::CursorY() const
+{
+    return stack_.empty() ? 0.0F : stack_.back().cursorY;
+}
+
+Rect UI::RectSince(float startY) const
+{
+    if (stack_.empty())
+    {
+        return {};
+    }
+    const auto& container = stack_.back();
+    return {container.x, startY, container.width,
+            std::max(0.0F, container.cursorY - container.gap - startY)};
+}
+
 float UI::RemainingSpace() const
 {
     if (stack_.empty())

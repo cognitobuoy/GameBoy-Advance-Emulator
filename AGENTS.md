@@ -24,9 +24,8 @@ Requirements are CMake 3.24+, a C compiler, a C++20 compiler, OpenGL development
 - `cmake --preset windows-msvc` configures the Windows MSVC build using Visual Studio 2026.
 - `cmake --build --preset windows-msvc` builds the application, demos, and tests.
 - `ctest --preset windows-msvc` runs the Windows test suite.
-- `cmake --preset windows-msvc-release` configures an optimized Windows Release build with tests enabled, examples disabled, and development diagnostics/sanitizers disabled.
-- `cmake --build --preset windows-msvc-release` builds the release application and tests.
-- `ctest --preset windows-msvc-release` runs the release test suite.
+- `cmake --preset windows-msvc-release` configures an optimized Windows Release build with tests, examples, and development diagnostics/sanitizers disabled.
+- `cmake --build --preset windows-msvc-release` builds the release application.
 
 Install Visual Studio 2026 with the **Desktop development with C++** workload and a Windows SDK for the `windows-msvc` and `windows-msvc-release` presets. MSVC presets disable sanitizers; the Clang sanitizer preset uses Clang's Windows sanitizer runtime.
 

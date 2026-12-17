@@ -4422,6 +4422,61 @@ void EmulatorCore::ReloadAffineReference(std::size_t background, std::size_t coo
     affineReference_[background][coordinate] = std::bit_cast<std::int32_t>(value);
 }
 
+namespace
+{
+// Line buffers hold 15-bit BGR colors; bit 15 marks a pixel no layer covers.
+constexpr std::uint16_t transparentPixel = 0x8000U;
+// Layer numbers match the bit positions of WININ, WINOUT, and BLDCNT's target fields.
+constexpr std::uint32_t objectLayer = 4U;
+constexpr std::uint32_t backdropLayer = 5U;
+constexpr std::uint32_t noLayer = 6U;
+constexpr std::uint32_t effectsEnableBit = 1U << 5U;
+constexpr std::uint32_t mosaicOffset = 0x4CU;
+
+[[nodiscard]] std::uint16_t BlendColors(std::uint16_t top, std::uint16_t bottom,
+                                        std::uint32_t topWeight, std::uint32_t bottomWeight)
+{
+    std::uint32_t result = 0U;
+    for (std::uint32_t shift = 0U; shift < 15U; shift += 5U)
+    {
+        const auto topChannel = static_cast<std::uint32_t>(top >> shift) & 31U;
+        const auto bottomChannel = static_cast<std::uint32_t>(bottom >> shift) & 31U;
+        result |= std::min<std::uint32_t>(
+                      (topChannel * topWeight + bottomChannel * bottomWeight) / 16U, 31U)
+                  << shift;
+    }
+    return static_cast<std::uint16_t>(result);
+}
+
+[[nodiscard]] std::uint16_t BrightenColor(std::uint16_t color, std::uint32_t factor)
+{
+    std::uint32_t result = 0U;
+    for (std::uint32_t shift = 0U; shift < 15U; shift += 5U)
+    {
+        const auto channel = static_cast<std::uint32_t>(color >> shift) & 31U;
+        result |= (channel + (31U - channel) * factor / 16U) << shift;
+    }
+    return static_cast<std::uint16_t>(result);
+}
+
+[[nodiscard]] std::uint16_t DarkenColor(std::uint16_t color, std::uint32_t factor)
+{
+    std::uint32_t result = 0U;
+    for (std::uint32_t shift = 0U; shift < 15U; shift += 5U)
+    {
+        const auto channel = static_cast<std::uint32_t>(color >> shift) & 31U;
+        result |= (channel - channel * factor / 16U) << shift;
+    }
+    return static_cast<std::uint16_t>(result);
+}
+
+// Window edges are a start coordinate and an exclusive end; a start past the end wraps around.
+[[nodiscard]] bool InsideWindowRange(std::uint32_t position, std::uint32_t start, std::uint32_t end)
+{
+    return start <= end ? position >= start && position < end : position >= start || position < end;
+}
+} // namespace
+
 void EmulatorCore::RenderScanline(std::uint32_t line)
 {
     auto* const row = pixels_.data() + static_cast<std::size_t>(line) * screenWidth;
@@ -4431,211 +4486,333 @@ void EmulatorCore::RenderScanline(std::uint32_t line)
         std::fill(row, row + screenWidth, 0xFFFFFFFFU);
         return;
     }
+    const auto mode = displayControl_ & 7U;
+    if (mode > 5U)
+    {
+        std::fill(row, row + screenWidth, 0xFF000000U);
+        return;
+    }
     const auto paletteColor = [this](std::size_t index)
     {
         const auto offset = index * 2U;
-        return ExpandColor(static_cast<std::uint16_t>(
-            palette_[offset] | (static_cast<std::uint16_t>(palette_[offset + 1U]) << 8U)));
+        return static_cast<std::uint16_t>(
+            (static_cast<std::uint32_t>(palette_[offset]) |
+             (static_cast<std::uint32_t>(palette_[offset + 1U]) << 8U)) &
+            0x7FFFU);
     };
-    const auto mode = displayControl_ & 7U;
-    const auto backdrop = paletteColor(0U);
-    std::array<std::uint8_t, screenWidth> backgroundPriority{};
-    backgroundPriority.fill(4U);
-    if (mode >= 3U && mode <= 5U && (displayControl_ & (1U << 10U)) == 0U)
+    const auto videoColor = [this](std::size_t offset)
     {
-        // Bitmap modes still use BG2's display-enable bit; sprites can draw over the backdrop.
-        std::fill(row, row + screenWidth, backdrop);
-        RenderObjects(line, backgroundPriority);
-        return;
-    }
-    const auto bitmapPriority = static_cast<std::uint8_t>(Read16(ioBase + 0x0CU) & 3U);
-    const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
-    // Mode 3 is a full-screen 240x160 bitmap of direct 15-bit colors.
-    if (mode == 3U)
-    {
-        for (std::size_t x = 0U; x < screenWidth; ++x)
-        {
-            const auto byteOffset = (static_cast<std::size_t>(line) * screenWidth + x) * 2U;
-            row[x] = ExpandColor(static_cast<std::uint16_t>(
-                vram_[byteOffset] | (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U)));
-            backgroundPriority[x] = bitmapPriority;
-        }
-    }
-    // Mode 4 is an indexed 240x160 bitmap; DISPCNT selects one of two pages.
-    else if (mode == 4U)
-    {
-        std::fill(row, row + screenWidth, backdrop);
-        for (std::size_t x = 0U; x < screenWidth; ++x)
-        {
-            const auto colorIndex =
-                vram_[pageOffset + static_cast<std::size_t>(line) * screenWidth + x];
-            // Mode 4 palette index zero is transparent, so OBJ and backdrop remain visible.
-            if (colorIndex == 0U)
-            {
-                continue;
-            }
-            row[x] = paletteColor(colorIndex);
-            backgroundPriority[x] = bitmapPriority;
-        }
-    }
-    // Mode 5 pixels outside the 160x128 bitmap are transparent over palette entry zero.
-    else if (mode == 5U)
-    {
-        std::fill(row, row + screenWidth, backdrop);
-        if (line < 128U)
-        {
-            for (std::size_t x = 0U; x < 160U; ++x)
-            {
-                const auto byteOffset =
-                    pageOffset + (static_cast<std::size_t>(line) * 160U + x) * 2U;
-                row[x] = ExpandColor(static_cast<std::uint16_t>(
-                    vram_[byteOffset] |
-                    (static_cast<std::uint16_t>(vram_[byteOffset + 1U]) << 8U)));
-                backgroundPriority[x] = bitmapPriority;
-            }
-        }
-    }
-    // Text and affine backgrounds are layered by hardware priority.
-    else if (mode <= 2U)
-    {
-        std::array<std::uint8_t, screenWidth> bestBackground{};
-        bestBackground.fill(4U);
-        std::fill(row, row + screenWidth, backdrop);
-        const auto drawPixel = [&](std::size_t x, std::uint32_t background, std::uint8_t priority,
-                                   std::size_t colorIndex)
-        {
-            if (priority > backgroundPriority[x] ||
-                (priority == backgroundPriority[x] && background >= bestBackground[x]))
-            {
-                return;
-            }
-            row[x] = paletteColor(colorIndex);
-            backgroundPriority[x] = priority;
-            bestBackground[x] = static_cast<std::uint8_t>(background);
-        };
+        return static_cast<std::uint16_t>((static_cast<std::uint32_t>(vram_[offset]) |
+                                           (static_cast<std::uint32_t>(vram_[offset + 1U]) << 8U)) &
+                                          0x7FFFU);
+    };
 
-        const auto firstBackground = mode == 2U ? 2U : 0U;
-        const auto backgroundCount = mode == 1U ? 3U : 4U;
-        for (std::uint32_t background = firstBackground; background < backgroundCount; ++background)
+    const auto mosaic = RawIo16(mosaicOffset);
+    const auto mosaicWidth = static_cast<std::size_t>(mosaic & 15U) + 1U;
+    const auto mosaicHeight = static_cast<std::uint32_t>((mosaic >> 4U) & 15U) + 1U;
+    const auto pageOffset = (displayControl_ & (1U << 4U)) != 0U ? 0xA000U : 0U;
+
+    // Each enabled background is drawn into its own line, then the layers are combined.
+    std::array<std::array<std::uint16_t, screenWidth>, 4> layers{};
+    std::array<bool, 4> layerEnabled{};
+    std::array<std::uint8_t, 4> layerPriority{};
+    for (std::uint32_t background = 0U; background < 4U; ++background)
+    {
+        if ((displayControl_ & (1U << (8U + background))) == 0U)
         {
-            if ((displayControl_ & (1U << (8U + background))) == 0U)
-            {
-                continue;
-            }
-            const auto backgroundControl = Read16(ioBase + 0x08U + background * 2U);
-            const auto characterBase =
-                static_cast<std::size_t>((backgroundControl >> 2U) & 3U) * 0x4000U;
-            const auto screenBase =
-                static_cast<std::size_t>((backgroundControl >> 8U) & 31U) * 0x800U;
-            const auto priority = static_cast<std::uint8_t>(backgroundControl & 3U);
-            if (mode != 0U && background >= 2U)
-            {
-                const auto size = (backgroundControl >> 14U) & 3U;
-                const auto dimension = 128U << size;
-                const auto tilesAcross = dimension / 8U;
-                const auto matrixAddress = ioBase + 0x20U + (background - 2U) * 0x10U;
-                const auto pa = static_cast<std::int16_t>(Read16(matrixAddress));
-                const auto pc = static_cast<std::int16_t>(Read16(matrixAddress + 4U));
-                // The internal reference point already includes PB/PD for every earlier line.
-                const auto referenceX = affineReference_[background - 2U][0];
-                const auto referenceY = affineReference_[background - 2U][1];
-                const bool wrap = (backgroundControl & (1U << 13U)) != 0U;
-                for (std::size_t x = 0U; x < screenWidth; ++x)
-                {
-                    auto sourceX = (referenceX +
-                                    static_cast<std::int32_t>(pa) * static_cast<std::int32_t>(x)) >>
-                                   8;
-                    auto sourceY = (referenceY +
-                                    static_cast<std::int32_t>(pc) * static_cast<std::int32_t>(x)) >>
-                                   8;
-                    if (wrap)
-                    {
-                        sourceX = static_cast<std::int32_t>(static_cast<std::uint32_t>(sourceX) &
-                                                            (dimension - 1U));
-                        sourceY = static_cast<std::int32_t>(static_cast<std::uint32_t>(sourceY) &
-                                                            (dimension - 1U));
-                    }
-                    else if (sourceX < 0 || sourceY < 0 ||
-                             sourceX >= static_cast<std::int32_t>(dimension) ||
-                             sourceY >= static_cast<std::int32_t>(dimension))
-                    {
-                        continue;
-                    }
-                    const auto worldX = static_cast<std::uint32_t>(sourceX);
-                    const auto worldY = static_cast<std::uint32_t>(sourceY);
-                    const auto tileNumber =
-                        vram_[screenBase + (worldY / 8U) * tilesAcross + worldX / 8U];
-                    const auto colorIndex =
-                        vram_[characterBase + static_cast<std::size_t>(tileNumber) * 64U +
-                              (worldY & 7U) * 8U + (worldX & 7U)];
-                    if (colorIndex != 0U)
-                    {
-                        drawPixel(x, background, priority, colorIndex);
-                    }
-                }
-                continue;
-            }
-            const auto size = (backgroundControl >> 14U) & 3U;
-            const auto width = (size & 1U) != 0U ? 512U : 256U;
-            const auto height = (size & 2U) != 0U ? 512U : 256U;
-            const auto scrollAddress = ioBase + 0x10U + background * 4U;
-            const auto horizontalScroll = Read16(scrollAddress) & 0x1FFU;
-            const auto verticalScroll = Read16(scrollAddress + 2U) & 0x1FFU;
-            const bool eightBit = (backgroundControl & (1U << 7U)) != 0U;
-            const auto blocksAcross = width / 256U;
-            const auto worldY = (line + verticalScroll) % height;
-            const auto tileY = worldY / 8U;
+            continue;
+        }
+        const bool text = mode == 0U || (mode == 1U && background < 2U);
+        const bool affine = (mode == 1U && background == 2U) || (mode == 2U && background >= 2U);
+        const bool bitmap = mode >= 3U && background == 2U;
+        if (!text && !affine && !bitmap)
+        {
+            continue;
+        }
+        const auto backgroundControl = RawIo16(0x08U + background * 2U);
+        layerEnabled[background] = true;
+        layerPriority[background] = static_cast<std::uint8_t>(backgroundControl & 3U);
+        auto& layer = layers[background];
+        layer.fill(transparentPixel);
+
+        // Mosaic samples the top-left pixel of each block: earlier columns are already drawn.
+        const bool mosaicEnabled = (backgroundControl & (1U << 6U)) != 0U;
+        const auto sourceLine = mosaicEnabled ? line - line % mosaicHeight : line;
+        const auto mosaicSource = [&](std::size_t x) -> std::size_t
+        { return mosaicEnabled ? x - x % mosaicWidth : x; };
+
+        const auto characterBase =
+            static_cast<std::size_t>((backgroundControl >> 2U) & 3U) * 0x4000U;
+        const auto screenBase = static_cast<std::size_t>((backgroundControl >> 8U) & 31U) * 0x800U;
+        if (bitmap)
+        {
+            // Mode 3 is a full-screen bitmap of direct colors, mode 4 an indexed bitmap with two
+            // pages, and mode 5 a 160x128 direct-color bitmap with two pages.
             for (std::size_t x = 0U; x < screenWidth; ++x)
             {
-                const auto worldX = (x + horizontalScroll) % width;
-                const auto tileX = worldX / 8U;
-                const auto screenBlock = (tileY / 32U) * blocksAcross + tileX / 32U;
-                const auto mapOffset =
-                    screenBase + screenBlock * 0x800U + ((tileY & 31U) * 32U + (tileX & 31U)) * 2U;
-                const auto entry = static_cast<std::uint16_t>(
-                    vram_[mapOffset] | (static_cast<std::uint16_t>(vram_[mapOffset + 1U]) << 8U));
-                auto pixelX = worldX & 7U;
-                auto pixelY = worldY & 7U;
-                if ((entry & (1U << 10U)) != 0U)
+                const auto sourceX = mosaicSource(x);
+                if (sourceX != x)
                 {
-                    pixelX = 7U - pixelX;
+                    layer[x] = layer[sourceX];
+                    continue;
                 }
-                if ((entry & (1U << 11U)) != 0U)
+                if (mode == 3U)
                 {
-                    pixelY = 7U - pixelY;
+                    layer[x] =
+                        videoColor((static_cast<std::size_t>(sourceLine) * screenWidth + x) * 2U);
                 }
-                const auto tileNumber = static_cast<std::size_t>(entry & 0x3FFU);
-                std::size_t colorIndex = 0U;
-                if (eightBit)
+                else if (mode == 4U)
                 {
-                    colorIndex = vram_[characterBase + tileNumber * 64U + pixelY * 8U + pixelX];
+                    const auto colorIndex =
+                        vram_[pageOffset + static_cast<std::size_t>(sourceLine) * screenWidth + x];
+                    // Mode 4 palette index zero is transparent, so OBJ and backdrop remain visible.
+                    if (colorIndex != 0U)
+                    {
+                        layer[x] = paletteColor(colorIndex);
+                    }
                 }
-                else
+                else if (sourceLine < 128U && x < 160U)
                 {
-                    const auto packed =
-                        vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
-                    const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
-                    // Map entry bits 12-15 select the 16-color palette bank; bits 10-11 are
-                    // the flip flags and bits 0-9 the tile number.
-                    colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 12U) & 15U) * 16U;
+                    layer[x] = videoColor(pageOffset +
+                                          (static_cast<std::size_t>(sourceLine) * 160U + x) * 2U);
                 }
-                // Palette index zero is transparent for a tile layer, exposing layers below.
+            }
+            continue;
+        }
+        if (affine)
+        {
+            const auto size = (backgroundControl >> 14U) & 3U;
+            const auto dimension = 128U << size;
+            const auto tilesAcross = dimension / 8U;
+            const auto matrixOffset = 0x20U + (background - 2U) * 0x10U;
+            const auto pa =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(RawIo16(matrixOffset)));
+            const auto pb =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(RawIo16(matrixOffset + 2U)));
+            const auto pc =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(RawIo16(matrixOffset + 4U)));
+            const auto pd =
+                static_cast<std::int32_t>(static_cast<std::int16_t>(RawIo16(matrixOffset + 6U)));
+            // The internal reference point already includes PB/PD for every earlier line; a
+            // mosaic block steps back to its first line.
+            const auto linesBack = static_cast<std::int32_t>(line - sourceLine);
+            const auto referenceX = affineReference_[background - 2U][0] - pb * linesBack;
+            const auto referenceY = affineReference_[background - 2U][1] - pd * linesBack;
+            const bool wrap = (backgroundControl & (1U << 13U)) != 0U;
+            for (std::size_t x = 0U; x < screenWidth; ++x)
+            {
+                const auto sourceColumn = mosaicSource(x);
+                if (sourceColumn != x)
+                {
+                    layer[x] = layer[sourceColumn];
+                    continue;
+                }
+                auto sourceX = (referenceX + pa * static_cast<std::int32_t>(x)) >> 8;
+                auto sourceY = (referenceY + pc * static_cast<std::int32_t>(x)) >> 8;
+                if (wrap)
+                {
+                    sourceX = static_cast<std::int32_t>(static_cast<std::uint32_t>(sourceX) &
+                                                        (dimension - 1U));
+                    sourceY = static_cast<std::int32_t>(static_cast<std::uint32_t>(sourceY) &
+                                                        (dimension - 1U));
+                }
+                else if (sourceX < 0 || sourceY < 0 ||
+                         sourceX >= static_cast<std::int32_t>(dimension) ||
+                         sourceY >= static_cast<std::int32_t>(dimension))
+                {
+                    continue;
+                }
+                const auto worldX = static_cast<std::uint32_t>(sourceX);
+                const auto worldY = static_cast<std::uint32_t>(sourceY);
+                const auto tileNumber =
+                    vram_[screenBase + (worldY / 8U) * tilesAcross + worldX / 8U];
+                const auto colorIndex =
+                    vram_[characterBase + static_cast<std::size_t>(tileNumber) * 64U +
+                          (worldY & 7U) * 8U + (worldX & 7U)];
                 if (colorIndex != 0U)
                 {
-                    drawPixel(x, background, priority, colorIndex);
+                    layer[x] = paletteColor(colorIndex);
                 }
+            }
+            continue;
+        }
+        const auto size = (backgroundControl >> 14U) & 3U;
+        const auto width = (size & 1U) != 0U ? 512U : 256U;
+        const auto height = (size & 2U) != 0U ? 512U : 256U;
+        const auto scrollOffset = 0x10U + background * 4U;
+        const auto horizontalScroll = RawIo16(scrollOffset) & 0x1FFU;
+        const auto verticalScroll = RawIo16(scrollOffset + 2U) & 0x1FFU;
+        const bool eightBit = (backgroundControl & (1U << 7U)) != 0U;
+        const auto blocksAcross = width / 256U;
+        const auto worldY = (sourceLine + verticalScroll) % height;
+        const auto tileY = worldY / 8U;
+        for (std::size_t x = 0U; x < screenWidth; ++x)
+        {
+            const auto sourceColumn = mosaicSource(x);
+            if (sourceColumn != x)
+            {
+                layer[x] = layer[sourceColumn];
+                continue;
+            }
+            const auto worldX = (x + horizontalScroll) % width;
+            const auto tileX = worldX / 8U;
+            const auto screenBlock = (tileY / 32U) * blocksAcross + tileX / 32U;
+            const auto mapOffset =
+                screenBase + screenBlock * 0x800U + ((tileY & 31U) * 32U + (tileX & 31U)) * 2U;
+            const auto entry = static_cast<std::uint16_t>(
+                vram_[mapOffset] | (static_cast<std::uint16_t>(vram_[mapOffset + 1U]) << 8U));
+            auto pixelX = worldX & 7U;
+            auto pixelY = worldY & 7U;
+            if ((entry & (1U << 10U)) != 0U)
+            {
+                pixelX = 7U - pixelX;
+            }
+            if ((entry & (1U << 11U)) != 0U)
+            {
+                pixelY = 7U - pixelY;
+            }
+            const auto tileNumber = static_cast<std::size_t>(entry & 0x3FFU);
+            std::size_t colorIndex = 0U;
+            if (eightBit)
+            {
+                colorIndex = vram_[characterBase + tileNumber * 64U + pixelY * 8U + pixelX];
+            }
+            else
+            {
+                const auto packed =
+                    vram_[characterBase + tileNumber * 32U + pixelY * 4U + pixelX / 2U];
+                const auto nibble = (pixelX & 1U) == 0U ? packed & 15U : packed >> 4U;
+                // Map entry bits 12-15 select the 16-color palette bank; bits 10-11 are
+                // the flip flags and bits 0-9 the tile number.
+                colorIndex = nibble == 0U ? 0U : nibble + ((entry >> 12U) & 15U) * 16U;
+            }
+            // Palette index zero is transparent for a tile layer, exposing layers below.
+            if (colorIndex != 0U)
+            {
+                layer[x] = paletteColor(colorIndex);
             }
         }
     }
-    else
+
+    ObjectLine objects{};
+    objects.color.fill(transparentPixel);
+    objects.priority.fill(4U);
+    RenderObjects(line, objects);
+
+    // Windows choose which layers, and whether color effects, each pixel shows. WIN0 takes
+    // precedence over WIN1, which takes precedence over the object window.
+    std::array<std::uint8_t, screenWidth> windowMask{};
+    windowMask.fill(0x3FU);
+    const bool window0 = (displayControl_ & (1U << 13U)) != 0U;
+    const bool window1 = (displayControl_ & (1U << 14U)) != 0U;
+    const bool objectWindow = (displayControl_ & (1U << 15U)) != 0U;
+    if (window0 || window1 || objectWindow)
     {
-        std::fill(row, row + screenWidth, 0xFF000000U);
+        const auto windowInside = RawIo16(0x48U);
+        const auto windowOutside = RawIo16(0x4AU);
+        const auto windowVertical = [this, line](std::uint32_t window)
+        {
+            const auto bounds = RawIo16(0x44U + window * 2U);
+            return InsideWindowRange(line, bounds >> 8U, bounds & 0xFFU);
+        };
+        const bool window0Lines = window0 && windowVertical(0U);
+        const bool window1Lines = window1 && windowVertical(1U);
+        const auto window0Bounds = RawIo16(0x40U);
+        const auto window1Bounds = RawIo16(0x42U);
+        for (std::size_t x = 0U; x < screenWidth; ++x)
+        {
+            const auto column = static_cast<std::uint32_t>(x);
+            auto mask = windowOutside & 0x3FU;
+            if (window0Lines &&
+                InsideWindowRange(column, window0Bounds >> 8U, window0Bounds & 0xFFU))
+            {
+                mask = windowInside & 0x3FU;
+            }
+            else if (window1Lines &&
+                     InsideWindowRange(column, window1Bounds >> 8U, window1Bounds & 0xFFU))
+            {
+                mask = (windowInside >> 8U) & 0x3FU;
+            }
+            else if (objectWindow && objects.window[x])
+            {
+                mask = (windowOutside >> 8U) & 0x3FU;
+            }
+            windowMask[x] = static_cast<std::uint8_t>(mask);
+        }
     }
-    RenderObjects(line, backgroundPriority);
+
+    const auto blendControl = RawIo16(blendControlAddress - ioBase);
+    const auto blendAlpha = RawIo16(blendAlphaAddress - ioBase);
+    const auto effect = (blendControl >> 6U) & 3U;
+    const auto firstTargets = blendControl & 0x3FU;
+    const auto secondTargets = (blendControl >> 8U) & 0x3FU;
+    const auto topWeight = std::min<std::uint32_t>(blendAlpha & 31U, 16U);
+    const auto bottomWeight = std::min<std::uint32_t>((blendAlpha >> 8U) & 31U, 16U);
+    const auto brightness = std::min<std::uint32_t>(RawIo16(0x54U) & 31U, 16U);
+    const auto backdrop = paletteColor(0U);
+    for (std::size_t x = 0U; x < screenWidth; ++x)
+    {
+        const auto mask = static_cast<std::uint32_t>(windowMask[x]);
+        // Find the two front-most visible layers. Objects sit in front of backgrounds of the
+        // same priority, and lower-numbered backgrounds in front of higher-numbered ones.
+        std::array<std::uint32_t, 2> found{backdropLayer, noLayer};
+        std::array<std::uint16_t, 2> foundColor{backdrop, backdrop};
+        std::size_t count = 0U;
+        const auto take = [&](std::uint32_t layer, std::uint16_t color)
+        {
+            found[count] = layer;
+            foundColor[count] = color;
+            ++count;
+        };
+        for (std::uint8_t priority = 0U; priority < 4U && count < 2U; ++priority)
+        {
+            if ((mask & (1U << objectLayer)) != 0U && objects.color[x] != transparentPixel &&
+                objects.priority[x] == priority)
+            {
+                take(objectLayer, objects.color[x]);
+            }
+            for (std::uint32_t background = 0U; background < 4U && count < 2U; ++background)
+            {
+                if (layerEnabled[background] && layerPriority[background] == priority &&
+                    (mask & (1U << background)) != 0U && layers[background][x] != transparentPixel)
+                {
+                    take(background, layers[background][x]);
+                }
+            }
+        }
+        if (count == 1U)
+        {
+            found[1] = backdropLayer;
+            foundColor[1] = backdrop;
+        }
+
+        auto color = foundColor[0];
+        const bool secondIsTarget = found[1] != noLayer && (secondTargets & (1U << found[1])) != 0U;
+        // Semi-transparent objects blend with a second target whatever the effect setting.
+        if (found[0] == objectLayer && objects.semiTransparent[x] && secondIsTarget)
+        {
+            color = BlendColors(color, foundColor[1], topWeight, bottomWeight);
+        }
+        else if ((mask & effectsEnableBit) != 0U && (firstTargets & (1U << found[0])) != 0U)
+        {
+            if (effect == 1U && secondIsTarget)
+            {
+                color = BlendColors(color, foundColor[1], topWeight, bottomWeight);
+            }
+            else if (effect == 2U)
+            {
+                color = BrightenColor(color, brightness);
+            }
+            else if (effect == 3U)
+            {
+                color = DarkenColor(color, brightness);
+            }
+        }
+        row[x] = ExpandColor(color);
+    }
 }
 
-void EmulatorCore::RenderObjects(std::uint32_t line,
-                                 const std::array<std::uint8_t, screenWidth>& backgroundPriority)
+void EmulatorCore::RenderObjects(std::uint32_t line, ObjectLine& objects) const
 {
     constexpr std::uint32_t objectEnableBit = 1U << 12U;
     if ((displayControl_ & objectEnableBit) == 0U)
@@ -4648,12 +4825,12 @@ void EmulatorCore::RenderObjects(std::uint32_t line,
         {{{16U, 8U}, {32U, 8U}, {32U, 16U}, {64U, 32U}}},
         {{{8U, 16U}, {8U, 32U}, {16U, 32U}, {32U, 64U}}},
     }};
-    auto* const row = pixels_.data() + static_cast<std::size_t>(line) * screenWidth;
-    std::array<std::uint8_t, screenWidth> bestPriority{};
-    std::array<std::uint8_t, screenWidth> bestObject{};
-    bestPriority.fill(4U);
-    bestObject.fill(0xFFU);
     const bool oneDimensionalMapping = (displayControl_ & (1U << 6U)) != 0U;
+    const bool objectWindowEnabled = (displayControl_ & (1U << 15U)) != 0U;
+    const bool bitmapMode = (displayControl_ & 7U) >= 3U;
+    const auto mosaic = RawIo16(mosaicOffset);
+    const auto mosaicWidth = static_cast<int>((mosaic >> 8U) & 15U) + 1;
+    const auto mosaicHeight = static_cast<int>((mosaic >> 12U) & 15U) + 1;
 
     for (std::uint32_t object = 0; object < 128U; ++object)
     {
@@ -4670,10 +4847,14 @@ void EmulatorCore::RenderObjects(std::uint32_t line,
         const auto objectMode = (attribute0 >> 10U) & 3U;
         const bool affine = (attribute0 & (1U << 8U)) != 0U;
         const bool doubleSize = affine && (attribute0 & (1U << 9U)) != 0U;
-        if (shape == 3U || objectMode == 2U || objectMode == 3U ||
-            (!affine && (attribute0 & (1U << 9U)) != 0U))
+        if (shape == 3U || objectMode == 3U || (!affine && (attribute0 & (1U << 9U)) != 0U))
         {
-            // Object-window and reserved modes do not draw ordinary object pixels.
+            // Hidden objects and the reserved shape and mode draw nothing.
+            continue;
+        }
+        const bool windowObject = objectMode == 2U;
+        if (windowObject && !objectWindowEnabled)
+        {
             continue;
         }
         const auto size = (attribute1 >> 14U) & 3U;
@@ -4691,6 +4872,14 @@ void EmulatorCore::RenderObjects(std::uint32_t line,
         {
             originY -= 256;
         }
+
+        // Only the object row that intersects this scanline is drawn.
+        const auto lineOffset = static_cast<int>(line) - originY;
+        if (lineOffset < 0 || lineOffset >= static_cast<int>(destinationHeight))
+        {
+            continue;
+        }
+        const bool mosaicEnabled = (attribute0 & (1U << 12U)) != 0U;
         const bool eightBit = (attribute0 & (1U << 13U)) != 0U;
         const bool horizontalFlip = (attribute1 & (1U << 12U)) != 0U;
         const bool verticalFlip = (attribute1 & (1U << 13U)) != 0U;
@@ -4716,123 +4905,89 @@ void EmulatorCore::RenderObjects(std::uint32_t line,
             }
         }
 
-        // Only the object row that intersects this scanline is drawn.
-        const auto lineOffset = static_cast<int>(line) - originY;
-        if (lineOffset < 0 || lineOffset >= static_cast<int>(destinationHeight))
+        // Mosaic objects repeat the first row and column of each screen-aligned block.
+        const auto localY = static_cast<unsigned>(
+            mosaicEnabled ? std::max(lineOffset - static_cast<int>(line) % mosaicHeight, 0)
+                          : lineOffset);
+        for (unsigned column = 0; column < destinationWidth; ++column)
         {
-            continue;
-        }
-        {
-            const auto localY = static_cast<unsigned>(lineOffset);
-            for (unsigned localX = 0; localX < destinationWidth; ++localX)
+            const auto screenX = originX + static_cast<int>(column);
+            if (screenX < 0 || screenX >= static_cast<int>(screenWidth))
             {
-                const auto screenX = originX + static_cast<int>(localX);
-                if (screenX < 0 || screenX >= static_cast<int>(screenWidth))
-                {
-                    continue;
-                }
-                const auto index = static_cast<std::size_t>(screenX);
-                if (priority > backgroundPriority[index])
-                {
-                    continue;
-                }
-                if (priority > bestPriority[index] ||
-                    (priority == bestPriority[index] && object >= bestObject[index]))
-                {
-                    continue;
-                }
-                auto sourceX = horizontalFlip ? objectWidth - 1U - localX : localX;
-                auto sourceY = verticalFlip ? objectHeight - 1U - localY : localY;
-                if (affine)
-                {
-                    const auto centeredX = static_cast<std::int32_t>(localX) -
-                                           static_cast<std::int32_t>(destinationWidth / 2U);
-                    const auto centeredY = static_cast<std::int32_t>(localY) -
-                                           static_cast<std::int32_t>(destinationHeight / 2U);
-                    const auto transformedX =
-                        affineMatrix[0] * centeredX + affineMatrix[1] * centeredY;
-                    const auto transformedY =
-                        affineMatrix[2] * centeredX + affineMatrix[3] * centeredY;
-                    const auto sourceCenterX = static_cast<std::int32_t>(objectWidth / 2U);
-                    const auto sourceCenterY = static_cast<std::int32_t>(objectHeight / 2U);
-                    const auto affineX = transformedX / 0x100 + sourceCenterX;
-                    const auto affineY = transformedY / 0x100 + sourceCenterY;
-                    if (affineX < 0 || affineY < 0 ||
-                        affineX >= static_cast<std::int32_t>(objectWidth) ||
-                        affineY >= static_cast<std::int32_t>(objectHeight))
-                    {
-                        continue;
-                    }
-                    sourceX = static_cast<unsigned>(affineX);
-                    sourceY = static_cast<unsigned>(affineY);
-                }
-                const auto tileX = sourceX / 8U;
-                const auto tileY = sourceY / 8U;
-                const auto tileOffset =
-                    oneDimensionalMapping
-                        ? tileNumber * 32U + tileY * (objectWidth / 8U) * bytesPerTile +
-                              tileX * bytesPerTile
-                        : (tileNumber / 32U + tileY) * 1024U +
-                              ((tileNumber + tileX * (eightBit ? 2U : 1U)) % 32U) * 32U;
-                const auto pixelOffset = tileOffset + (sourceY & 7U) * (eightBit ? 8U : 4U) +
-                                         (eightBit ? sourceX & 7U : (sourceX & 7U) / 2U);
-                const auto vramOffset = 0x10000U + pixelOffset;
-                const bool bitmapMode = (displayControl_ & 7U) >= 3U;
-                // Bitmap modes reserve OBJ character units 0-511 for the bitmap itself.
-                if (vramOffset >= 0x18000U || (bitmapMode && vramOffset < 0x14000U))
-                {
-                    continue;
-                }
-                const auto packed = vram_[vramOffset];
-                const auto colorIndex = static_cast<std::uint8_t>(
-                    eightBit ? packed : ((sourceX & 1U) == 0U ? packed & 15U : packed >> 4U));
-                if (colorIndex == 0U)
-                {
-                    continue;
-                }
-                const auto paletteIndex =
-                    eightBit ? 256U + colorIndex : 256U + paletteBank * 16U + colorIndex;
-                const auto paletteOffset = paletteIndex * 2U;
-                const auto color = static_cast<std::uint16_t>(
-                    palette_[paletteOffset] |
-                    (static_cast<std::uint16_t>(palette_[paletteOffset + 1U]) << 8U));
-                if (objectMode == 1U)
-                {
-                    const auto blendControl = Read16(blendControlAddress);
-                    const auto firstTargets = blendControl & 0x003FU;
-                    const auto secondTargets = (blendControl >> 8U) & 0x003FU;
-                    const auto blendAlpha = Read16(blendAlphaAddress);
-                    if ((blendControl & (3U << 6U)) == (1U << 6U) &&
-                        (firstTargets & (1U << 4U)) != 0U && (secondTargets & (1U << 5U)) != 0U)
-                    {
-                        const auto eva = std::min<std::uint32_t>(blendAlpha & 31U, 16U);
-                        const auto evb = std::min<std::uint32_t>((blendAlpha >> 8U) & 31U, 16U);
-                        const auto backgroundColor = static_cast<std::uint16_t>(
-                            ((row[index] >> 19U) & 31U) | (((row[index] >> 11U) & 31U) << 5U) |
-                            (((row[index] >> 3U) & 31U) << 10U));
-                        const auto blendChannel =
-                            [eva, evb](std::uint32_t foreground, std::uint32_t background)
-                        { return std::min((foreground * eva + background * evb) / 16U, 31U); };
-                        const auto red = blendChannel(color & 31U, backgroundColor & 31U);
-                        const auto green =
-                            blendChannel((color >> 5U) & 31U, (backgroundColor >> 5U) & 31U);
-                        const auto blue =
-                            blendChannel((color >> 10U) & 31U, (backgroundColor >> 10U) & 31U);
-                        row[index] = ExpandColor(
-                            static_cast<std::uint16_t>(red | (green << 5U) | (blue << 10U)));
-                    }
-                    else
-                    {
-                        row[index] = ExpandColor(color);
-                    }
-                }
-                else
-                {
-                    row[index] = ExpandColor(color);
-                }
-                bestPriority[index] = priority;
-                bestObject[index] = static_cast<std::uint8_t>(object);
+                continue;
             }
+            const auto index = static_cast<std::size_t>(screenX);
+            // Lower priority numbers win; among equal priorities the lower OAM index, drawn
+            // first, stays in front.
+            if (!windowObject && objects.color[index] != transparentPixel &&
+                priority >= objects.priority[index])
+            {
+                continue;
+            }
+            const auto localX = static_cast<unsigned>(
+                mosaicEnabled ? std::max(static_cast<int>(column) - screenX % mosaicWidth, 0)
+                              : static_cast<int>(column));
+            auto sourceX = horizontalFlip ? objectWidth - 1U - localX : localX;
+            auto sourceY = verticalFlip ? objectHeight - 1U - localY : localY;
+            if (affine)
+            {
+                const auto centeredX = static_cast<std::int32_t>(localX) -
+                                       static_cast<std::int32_t>(destinationWidth / 2U);
+                const auto centeredY = static_cast<std::int32_t>(localY) -
+                                       static_cast<std::int32_t>(destinationHeight / 2U);
+                const auto transformedX = affineMatrix[0] * centeredX + affineMatrix[1] * centeredY;
+                const auto transformedY = affineMatrix[2] * centeredX + affineMatrix[3] * centeredY;
+                const auto sourceCenterX = static_cast<std::int32_t>(objectWidth / 2U);
+                const auto sourceCenterY = static_cast<std::int32_t>(objectHeight / 2U);
+                const auto affineX = transformedX / 0x100 + sourceCenterX;
+                const auto affineY = transformedY / 0x100 + sourceCenterY;
+                if (affineX < 0 || affineY < 0 ||
+                    affineX >= static_cast<std::int32_t>(objectWidth) ||
+                    affineY >= static_cast<std::int32_t>(objectHeight))
+                {
+                    continue;
+                }
+                sourceX = static_cast<unsigned>(affineX);
+                sourceY = static_cast<unsigned>(affineY);
+            }
+            const auto tileX = sourceX / 8U;
+            const auto tileY = sourceY / 8U;
+            const auto tileOffset =
+                oneDimensionalMapping
+                    ? tileNumber * 32U + tileY * (objectWidth / 8U) * bytesPerTile +
+                          tileX * bytesPerTile
+                    : (tileNumber / 32U + tileY) * 1024U +
+                          ((tileNumber + tileX * (eightBit ? 2U : 1U)) % 32U) * 32U;
+            const auto pixelOffset = tileOffset + (sourceY & 7U) * (eightBit ? 8U : 4U) +
+                                     (eightBit ? sourceX & 7U : (sourceX & 7U) / 2U);
+            const auto vramOffset = 0x10000U + pixelOffset;
+            // Bitmap modes reserve OBJ character units 0-511 for the bitmap itself.
+            if (vramOffset >= 0x18000U || (bitmapMode && vramOffset < 0x14000U))
+            {
+                continue;
+            }
+            const auto packed = vram_[vramOffset];
+            const auto colorIndex = static_cast<std::uint8_t>(
+                eightBit ? packed : ((sourceX & 1U) == 0U ? packed & 15U : packed >> 4U));
+            if (colorIndex == 0U)
+            {
+                continue;
+            }
+            if (windowObject)
+            {
+                // Object-window sprites shape the window and are never drawn themselves.
+                objects.window[index] = true;
+                continue;
+            }
+            const auto paletteIndex =
+                eightBit ? 256U + colorIndex : 256U + paletteBank * 16U + colorIndex;
+            const auto paletteOffset = paletteIndex * 2U;
+            objects.color[index] = static_cast<std::uint16_t>(
+                (static_cast<std::uint32_t>(palette_[paletteOffset]) |
+                 (static_cast<std::uint32_t>(palette_[paletteOffset + 1U]) << 8U)) &
+                0x7FFFU);
+            objects.priority[index] = priority;
+            objects.semiTransparent[index] = objectMode == 1U;
         }
     }
 }

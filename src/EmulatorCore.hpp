@@ -130,8 +130,17 @@ class EmulatorCore
     void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
     void ReloadAffineReference(std::size_t background, std::size_t coordinate);
     void RenderScanline(std::uint32_t line);
-    void RenderObjects(std::uint32_t line,
-                       const std::array<std::uint8_t, screenWidth>& backgroundPriority);
+    // One scanline of the object layer, before it is combined with the backgrounds.
+    struct ObjectLine
+    {
+        // 15-bit BGR colors; bit 15 marks pixels no object covers.
+        std::array<std::uint16_t, screenWidth> color{};
+        std::array<std::uint8_t, screenWidth> priority{};
+        std::array<bool, screenWidth> semiTransparent{};
+        // Pixels covered by an object-window sprite.
+        std::array<bool, screenWidth> window{};
+    };
+    void RenderObjects(std::uint32_t line, ObjectLine& objects) const;
     [[nodiscard]] std::uint16_t RawIo16(std::uint32_t offset) const;
     [[nodiscard]] std::uint32_t RawIo32(std::uint32_t offset) const;
     [[nodiscard]] bool IsEepromAddress(std::uint32_t address) const;

@@ -116,6 +116,10 @@ The CPU follows ARM7TDMI behavior that games and conformance tests depend on:
 - **Cycle costs:** execution is cycle-counted. Each instruction costs its opcode fetch, data accesses, and internal cycles, using the GBA memory wait states (including the cartridge `WAITCNT` setting).
 - **DMA:** DMA stalls the CPU.
 - **Scanlines:** a frame ends when the display enters VBlank. Each scanline is drawn at its HBlank, so register, palette, and OAM changes made by HBlank interrupts or DMA affect later lines.
+- **Layers:** each scanline draws every enabled background into its own line, and the objects into one more, then picks each pixel's two front-most layers. Objects sit in front of backgrounds of the same priority.
+- **Windows:** WIN0, WIN1, and the object window (shaped by object-window sprites, which are not drawn) choose which layers each pixel shows and whether color effects apply there, with WINOUT for the rest. WIN0 takes precedence over WIN1, then the object window. A window whose start is past its end wraps around the screen edge.
+- **Color effects:** `BLDCNT` alpha blending mixes a first-target layer with a second-target layer beneath it using `BLDALPHA`, and brightness increase and decrease use `BLDY`. Semi-transparent objects blend with any second target, whatever effect is selected. Games use these for lights, shadows, fades, and translucent overlays, which would otherwise draw as solid shapes.
+- **Mosaic:** backgrounds and objects with mosaic enabled repeat the top-left pixel of each `MOSAIC` block.
 - **Pacing:** the app paces emulated frames against a 59.73 Hz deadline, independent of the display refresh rate.
 
 ### Interrupts and BIOS
@@ -154,8 +158,6 @@ The sound unit follows GBATEK:
 - the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
 - some BIOS calls: SoftReset, Stop, ArcTan and ArcTan2, GetBiosChecksum, the Diff unfilters, MultiBoot, and the BIOS sound driver
 - the BIOS's open-bus value after a BIOS call
-- windows and mosaic
-- color effects other than semi-transparent objects
 - affine bitmap modes
 - sound edge cases, such as CPU access to the wave channel's sample memory in 64-digit wave mode
 

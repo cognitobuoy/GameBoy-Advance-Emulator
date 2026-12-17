@@ -71,6 +71,10 @@ Only one copy of the app runs at a time, and Debug and Release builds count as t
 - `GBA_EMULATOR_IPO`
   - Uses link-time optimization in Release, RelWithDebInfo, and MinSizeRel builds. Sanitizer builds never use it.
   - Defaults to `ON` for MSVC (`cl.exe`) and `OFF` for other compilers. Clang's ThinLTO on Windows currently crashes the test suite at startup, so check the tests pass before turning it on for Clang or GCC.
+- `GBA_EMULATOR_OPTIMIZE_CORE`
+  - Optimizes the emulator core (the `GbaEmulatorCore` library, `src/EmulatorCore.cpp`) in Debug builds too, with `/O2` for MSVC and clang-cl and `-O2` for GCC and Clang, while the rest of the app stays a normal Debug build.
+  - Defaults to `ON`. Without it, an MSVC Debug build runs demanding games such as Medal of Honor below full speed, and the sound breaks up.
+  - Pass `-DGBA_EMULATOR_OPTIMIZE_CORE=OFF` to step through the core in a debugger.
 - `GBA_EMULATOR_VERSION`
   - Embeds a numeric version (`major.minor`, optionally followed by patch and tweak numbers) and shows it in the app.
   - The default is `1.0.0`.
@@ -96,7 +100,7 @@ cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release \
 | clang-cl | The MSVC options except `/sdl` and the `/Zc` switches, plus the stricter Clang warnings used by the GNU-style build | Same as MSVC |
 | GCC and Clang | `-Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror` and related warnings, `-O1` in Debug, and section splitting in optimized builds. Hardening flags are added only when the compiler accepts them: `-fstack-protector-strong` and `-ftrivial-auto-var-init=zero` everywhere, `-fstack-clash-protection` and `-fcf-protection=full` outside Windows, and `-D_FORTIFY_SOURCE=3` on Linux without sanitizers | On Linux: position-independent executables, `-z relro -z now -z noexecstack`, `--as-needed`, and `--gc-sections -O1` in optimized builds. On macOS: `-dead_strip`. With Clang on Windows: lld-link with `/DYNAMICBASE /NXCOMPAT /CETCOMPAT`, and `/OPT:REF /OPT:ICF` in optimized builds |
 
-CMake supplies each build type's optimization and debug-information flags, such as `-O3 -DNDEBUG` or `/O2`. Release builds carry no debug information; use `RelWithDebInfo` to profile an optimized build.
+CMake supplies each build type's optimization and debug-information flags, such as `-O3 -DNDEBUG` or `/O2`. For MSVC-style compilers, the Debug flags `/Od /Ob0 /RTC1` move from CMake's global flags to each target, because `/RTC1` cannot be combined with `/O2`; a target whose `GBA_OPTIMIZE_IN_DEBUG` property is set gets `/O2 /Ob2` instead. Release builds carry no debug information; use `RelWithDebInfo` to profile an optimized build.
 
 The CMake executable targets are `GameBoyAdvanceEmulator`, plus `UIDemo`, `Renderer2DDemo`, `EmulatorRomDemo`, and `EmulatorRomTester` when examples are enabled. When testing is enabled, the `ProjectTests` target produces the `project-tests` binary and the `UIEndToEndTests` target produces `ui-e2e-tests`. Windows adds the `.exe` suffix.
 

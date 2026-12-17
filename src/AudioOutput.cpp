@@ -30,6 +30,10 @@ constexpr std::size_t targetQueuedFrames = outputSampleRate * 70U / 1000U;
 // Beyond this the emulator is far ahead of the device, for example after a stall, so a frame is
 // dropped instead of queued.
 constexpr std::size_t maximumQueuedFrames = outputSampleRate * 250U / 1000U;
+#if defined(_WIN32)
+// The silence queued after an underrun: about one emulated frame.
+constexpr std::size_t underrunSilenceFrames = outputSampleRate * 17U / 1000U;
+#endif
 } // namespace
 #endif
 
@@ -53,6 +57,8 @@ struct AudioOutput::Impl
     // Stereo frames written since the device position was last reset. It wraps like the device's
     // 32-bit sample position, so their difference stays correct.
     std::uint32_t framesWritten{0U};
+    // Whether audio has been queued since the device was opened or stopped.
+    bool playing{false};
 
     [[nodiscard]] bool BufferBusy(const Buffer& buffer) const
     {
@@ -265,10 +271,13 @@ void AudioOutput::Submit(std::span<const std::int16_t> interleavedStereoSamples)
     }
     if (impl_->QueuedBufferCount() == 0U)
     {
-        // Nothing is playing (start-up, a pause, or an underrun): start the queue at its target
-        // length so late frames have room before the device runs dry again.
+        // Nothing is queued. At the start, begin at the target length so late frames have room.
+        // After an underrun the emulator is behind, often because it runs slower than real time,
+        // so add only about a frame of silence: a long fill would turn each underrun into a long
+        // gap. Rate control rebuilds the rest of the queue.
         constexpr std::array<std::int16_t, 1536U> silence{};
-        auto silentFrames = targetQueuedFrames;
+        auto silentFrames = impl_->playing ? underrunSilenceFrames : targetQueuedFrames;
+        impl_->playing = true;
         while (silentFrames > 0U)
         {
             const auto frames = std::min(silentFrames, silence.size() / 2U);
@@ -395,6 +404,7 @@ void AudioOutput::Stop()
             }
             // waveOutReset returns the play position to zero.
             impl_->framesWritten = 0U;
+            impl_->playing = false;
         }
         else
         {

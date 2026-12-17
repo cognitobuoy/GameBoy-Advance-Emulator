@@ -25,6 +25,7 @@ endif()
 
 set(TEST_SOURCES
   TestMain.cpp
+  AudioRateControlTests.cpp
   EmulatorCoreTests.cpp
   EmulatorRomIntegrationTests.cpp
   RomLibraryTests.cpp
@@ -32,6 +33,7 @@ set(TEST_SOURCES
   GamepadTests.cpp
   MemoryArenaTests.cpp
   SingleInstanceTests.cpp
+  ../src/AudioRateControl.cpp
   ../src/Config.cpp
   ../src/Gamepad.cpp
   ../src/KeyBindings.cpp

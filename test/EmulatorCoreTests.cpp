@@ -1208,7 +1208,7 @@ TEST_CASE("Windows choose which layers and effects each pixel shows")
         builder.LoadLiteral(1U, 0x0008U); // WIN0 spans columns 0-7.
         builder.Emit(ArmRomBuilder::Strh(1U, 0U));
         builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U)); // And lines 0-7.
-        builder.LoadLiteral(1U, 0x3F00U); // Nothing inside WIN0; everything outside.
+        builder.LoadLiteral(1U, 0x3F00U);              // Nothing inside WIN0; everything outside.
         builder.Emit(ArmRomBuilder::Strh(1U, 0U, 8U));
         builder.LoadLiteral(1U, 0x003FU);
         builder.Emit(ArmRomBuilder::Strh(1U, 0U, 10U));
@@ -2072,6 +2072,58 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
 }
 
+TEST_CASE("Interrupts are taken on time during a long BIOS call")
+{
+    // A CpuFastSet fill of all of EWRAM takes longer than a frame. As on hardware, where the BIOS
+    // keeps the caller's interrupts enabled, the VBlank handler must run when VBlank starts, not
+    // after the copy.
+    constexpr std::uint32_t interruptHandlerPointerAddress = 0x03007FFCU;
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, 0x04000200U); // Enable the VBlank interrupt in IE.
+    builder.LoadLiteral(1, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, 0x04000004U); // Enable the VBlank interrupt in DISPSTAT.
+    builder.LoadLiteral(1, 8U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, 0x04000208U); // Enable interrupt delivery in IME.
+    builder.LoadLiteral(1, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, interruptHandlerPointerAddress);
+    builder.LoadLiteral(1, 0x08000200U); // The callback sits past the main code.
+    builder.Emit(ArmRomBuilder::StrWord(1, 0));
+    builder.LoadLiteral(0, 0x03000100U); // Fill from a zero word in IWRAM...
+    builder.LoadLiteral(1, 0x02000000U); // ...over EWRAM...
+    builder.LoadLiteral(2, 0x01010000U); // ...with a fixed source, 0x10000 words.
+    builder.Emit(0xEF0C0000U);           // SWI CpuFastSet.
+    builder.LoadLiteral(0, 0x04000208U); // Stop interrupts once the call returns.
+    builder.LoadLiteral(1, 0U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x200U, 0xE59F0018U);                 // IRQ callback: LDR r0, VCOUNT.
+    builder.WriteWord(0x204U, ArmRomBuilder::Ldrh(1U, 0U)); // Read the current line.
+    builder.WriteWord(0x208U, 0xE59F0014U);                 // LDR r0, VRAM.
+    builder.WriteWord(0x20CU, ArmRomBuilder::Strh(1U, 0U)); // Draw it as the first pixel.
+    builder.WriteWord(0x210U, 0xE59F0010U);                 // LDR r0, IF.
+    builder.WriteWord(0x214U, ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.WriteWord(0x218U, ArmRomBuilder::Strh(1U, 0U)); // Acknowledge VBlank.
+    builder.WriteWord(0x21CU, 0xE12FFF1EU);                 // BX lr.
+    builder.WriteWord(0x220U, 0x04000006U);
+    builder.WriteWord(0x224U, videoRamAddress);
+    builder.WriteWord(0x228U, 0x04000202U);
+
+    const TemporaryRom rom(builder, "gba-emulator-bios-call-interrupt.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        emulator.RunFrame();
+    }
+
+    // VBlank starts at line 160.
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(160U));
+}
+
 TEST_CASE("Keypad input services the registered ARM keypad interrupt handler")
 {
     constexpr std::uint32_t interruptHandlerPointerAddress = 0x03007FFCU;
@@ -2569,10 +2621,10 @@ TEST_CASE("Damaged or foreign save states leave the machine unchanged")
         CHECK(!emulator.LoadState(std::span(checkpoint).first(checkpoint.size() / 2U)));
         CHECK(!emulator.LoadState({}));
     }
-    SECTION("a state from another format version is refused")
+    SECTION("a state from a newer format version is refused")
     {
         auto otherVersion = checkpoint;
-        otherVersion[8U] = 2U; // The version follows the eight-byte magic text.
+        otherVersion[8U] = 0xFFU; // The version follows the eight-byte magic text.
         ResealState(otherVersion);
         CHECK(!emulator.LoadState(otherVersion));
     }
@@ -2599,6 +2651,28 @@ TEST_CASE("Damaged or foreign save states leave the machine unchanged")
         CHECK(!emulator.LoadState(other.SaveState()));
     }
     CHECK(emulator.SaveState() == current);
+}
+
+TEST_CASE("Version 1 save states still load")
+{
+    const TemporaryRom rom(CountingSaveRom(), "gba-emulator-save-state-version-1.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string(), {}, gba::SaveMode::Discard));
+    emulator.RunFrame();
+    const auto checkpoint = emulator.SaveState();
+    // Version 2 appended the BIOS busy wait (three words) before the checksum; a version 1
+    // state ends without them.
+    constexpr std::size_t checksumSize = 8U;
+    constexpr std::size_t versionTwoFieldsSize = 12U;
+    auto versionOne = checkpoint;
+    versionOne.erase(versionOne.end() -
+                         static_cast<std::ptrdiff_t>(checksumSize + versionTwoFieldsSize),
+                     versionOne.end() - static_cast<std::ptrdiff_t>(checksumSize));
+    versionOne[8U] = 1U;
+    ResealState(versionOne);
+    emulator.RunFrame();
+    REQUIRE(emulator.LoadState(versionOne));
+    CHECK(emulator.SaveState() == checkpoint);
 }
 
 TEST_CASE("Save state files round-trip and restore cartridge save memory")

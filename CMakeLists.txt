@@ -132,6 +132,7 @@ set(UI_LAYER_SOURCES
 set(APP_SOURCES
   src/Main.cpp
   src/AudioOutput.cpp
+  src/AudioRateControl.cpp
   src/EmulatorApp.cpp
   src/EmulatorCore.cpp
   src/GamepadInput.cpp

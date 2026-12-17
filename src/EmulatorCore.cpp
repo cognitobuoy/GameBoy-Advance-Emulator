@@ -440,7 +440,9 @@ namespace
 // A checkpoint is the magic text, format version, ROM size and hash, every field VisitState
 // lists, and a hash of all of that. Bump the version whenever VisitState changes.
 constexpr std::array<char, 8U> stateMagic{'G', 'B', 'A', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t stateVersion = 1U;
+// Version 2 adds the BIOS busy wait. Version 1 checkpoints still load, with no wait pending.
+constexpr std::uint32_t stateVersion = 2U;
+constexpr std::uint32_t oldestStateVersion = 1U;
 constexpr std::size_t stateChecksumSize = sizeof(std::uint64_t);
 constexpr std::size_t stateHeaderSize =
     stateMagic.size() + sizeof(std::uint32_t) * 2U + sizeof(std::uint64_t);
@@ -841,6 +843,9 @@ bool EmulatorCore::Load(std::string_view path, std::string_view saveDirectory, S
     intrWaitMask_ = 0U;
     intrWaitReturnAddress_ = 0U;
     intrWaitMode_ = 0U;
+    biosBusyCycles_ = 0U;
+    biosBusyReturnAddress_ = 0U;
+    biosBusyMode_ = 0U;
     intrWaitActive_ = false;
     halted_ = false;
     frameComplete_ = false;
@@ -928,6 +933,9 @@ bool EmulatorCore::Unload()
     intrWaitMask_ = 0U;
     intrWaitReturnAddress_ = 0U;
     intrWaitMode_ = 0U;
+    biosBusyCycles_ = 0U;
+    biosBusyReturnAddress_ = 0U;
+    biosBusyMode_ = 0U;
     intrWaitActive_ = false;
     halted_ = false;
     frameComplete_ = false;
@@ -977,7 +985,7 @@ void EmulatorCore::MarkSaveDirty()
 }
 
 template <typename Archive, typename Core>
-void EmulatorCore::VisitState(Archive& archive, Core& core)
+void EmulatorCore::VisitState(Archive& archive, Core& core, std::uint32_t version)
 {
     // The ROM, BIOS, and save path come from Load; audio samples and diagnostics are per frame.
     archive.Buffer(core.pixels_, static_cast<std::size_t>(screenWidth) * screenHeight);
@@ -1043,6 +1051,12 @@ void EmulatorCore::VisitState(Archive& archive, Core& core)
     archive.Field(core.intrWaitActive_);
     archive.Field(core.halted_);
     archive.Field(core.frameComplete_);
+    if (version >= 2U)
+    {
+        archive.Field(core.biosBusyCycles_);
+        archive.Field(core.biosBusyReturnAddress_);
+        archive.Field(core.biosBusyMode_);
+    }
 }
 
 bool EmulatorCore::StateIsConsistent() const
@@ -1092,7 +1106,7 @@ memory::Vector<std::uint8_t> EmulatorCore::SaveState() const
     writer.Field(stateVersion);
     writer.Field(static_cast<std::uint32_t>(rom_.size()));
     writer.Field(RomHash());
-    VisitState(writer, *this);
+    VisitState(writer, *this, stateVersion);
     const auto checksum = HashBytes(state);
     writer.Field(checksum);
     return state;
@@ -1121,8 +1135,8 @@ bool EmulatorCore::LoadState(std::span<const std::uint8_t> state)
     reader.Field(version);
     reader.Field(romSize);
     reader.Field(romHash);
-    if (magic != stateMagic || version != stateVersion || romSize != rom_.size() ||
-        romHash != RomHash())
+    if (magic != stateMagic || version < oldestStateVersion || version > stateVersion ||
+        romSize != rom_.size() || romHash != RomHash())
     {
         return false;
     }
@@ -1130,13 +1144,17 @@ bool EmulatorCore::LoadState(std::span<const std::uint8_t> state)
     // Keep the current machine so a state that does not fit can be undone.
     const auto previousState = SaveState();
     const auto previousSaveData = saveData_;
-    VisitState(reader, *this);
+    // Fields an older checkpoint does not hold take their reset values.
+    biosBusyCycles_ = 0U;
+    biosBusyReturnAddress_ = 0U;
+    biosBusyMode_ = 0U;
+    VisitState(reader, *this, version);
     if (!reader.Finished() || !StateIsConsistent())
     {
         StateReader restore(std::span<const std::uint8_t>(previousState)
                                 .subspan(stateHeaderSize, previousState.size() - stateHeaderSize -
                                                               stateChecksumSize));
-        VisitState(restore, *this);
+        VisitState(restore, *this, stateVersion);
         return false;
     }
     audioSamples_.clear();
@@ -2896,6 +2914,26 @@ void EmulatorCore::DecompressHuffman(std::uint32_t source, std::uint32_t destina
 
 void EmulatorCore::HandleSoftwareInterrupt(std::uint32_t number)
 {
+    const auto cyclesBefore = pendingCycles_;
+    RunSoftwareInterrupt(number);
+    // The BIOS runs its functions with the caller's IRQ-disable bit, so on hardware a game's
+    // VBlank, timer, and sound interrupts still fire during a long copy or decompression. The work
+    // here is done at once, but its time passes afterwards in small steps, with the CPU waiting at
+    // the return address, so interrupts, timers, sound, and video keep running. Charging it as one
+    // step held interrupts back for up to a frame, which made games' sound drivers stutter.
+    constexpr std::uint32_t biosBusyThreshold = 512U;
+    const auto cost = pendingCycles_ - cyclesBefore;
+    if (cost > biosBusyThreshold && biosBusyCycles_ == 0U && !halted_ && !intrWaitActive_)
+    {
+        pendingCycles_ = cyclesBefore;
+        biosBusyCycles_ = cost;
+        biosBusyReturnAddress_ = registers_[15];
+        biosBusyMode_ = cpsr_ & processorModeMask;
+    }
+}
+
+void EmulatorCore::RunSoftwareInterrupt(std::uint32_t number)
+{
     // BIOS calls are serviced in C++, so charge estimates of the real BIOS's entry, dispatch, and
     // return cost plus the per-unit work below. The costs are approximate, not cycle-exact.
     constexpr std::uint32_t softwareInterruptOverheadCycles = 40U;
@@ -4094,6 +4132,13 @@ std::uint32_t EmulatorCore::StepCpu()
             intrWaitActive_ = false;
         }
     }
+    else if (biosBusyCycles_ != 0U && registers_[15] == biosBusyReturnAddress_ &&
+             (cpsr_ & processorModeMask) == biosBusyMode_)
+    {
+        // Finish a long BIOS call's time up to the next event, where an interrupt may arrive.
+        cycles = std::min(biosBusyCycles_, CyclesUntilNextEvent());
+        biosBusyCycles_ -= cycles;
+    }
 
     if (cycles == 0U)
     {
@@ -4135,8 +4180,16 @@ void EmulatorCore::AdvanceVideoCycles(std::uint32_t cycles)
     }
     const auto previousCycle = videoCycles_;
     const auto currentCycle = videoCycles_ + cycles;
-    AdvanceTimers(cycles);
-    AdvanceAudio(cycles);
+    // Timers and sound advance together in short pieces, so a long DMA stall or BIOS wait plays
+    // each Direct Sound sample at its own time instead of skipping to the last one.
+    constexpr std::uint32_t soundStepCycles = 128U;
+    for (auto remaining = cycles; remaining != 0U;)
+    {
+        const auto piece = std::min(remaining, soundStepCycles);
+        AdvanceTimers(piece);
+        AdvanceAudio(piece);
+        remaining -= piece;
+    }
 
     const auto firstLine = previousCycle / cyclesPerScanline;
     const auto lastLine = currentCycle / cyclesPerScanline;

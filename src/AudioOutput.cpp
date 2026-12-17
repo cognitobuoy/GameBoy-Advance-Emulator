@@ -1,5 +1,6 @@
 #include "AudioOutput.hpp"
 
+#include "AudioRateControl.hpp"
 #include "Logger.hpp"
 
 #include <algorithm>
@@ -19,8 +20,23 @@
 
 namespace gba
 {
+#if defined(_WIN32) || defined(GBA_AUDIO_ALSA)
+namespace
+{
+constexpr std::size_t outputSampleRate = 44100U;
+// The host queue is kept near 70 ms: enough to ride out a slow frame or a late draw, short enough
+// that sound still follows the game closely.
+constexpr std::size_t targetQueuedFrames = outputSampleRate * 70U / 1000U;
+// Beyond this the emulator is far ahead of the device, for example after a stall, so a frame is
+// dropped instead of queued.
+constexpr std::size_t maximumQueuedFrames = outputSampleRate * 250U / 1000U;
+} // namespace
+#endif
+
 struct AudioOutput::Impl
 {
+    AudioResampler resampler{};
+    memory::Vector<std::int16_t> resampled{};
 #if defined(_WIN32)
     // Each buffer holds about one emulated frame of 44.1 kHz stereo audio.
     struct Buffer
@@ -32,8 +48,11 @@ struct AudioOutput::Impl
     };
 
     HWAVEOUT device{nullptr};
-    std::array<Buffer, 8U> buffers{};
+    std::array<Buffer, 16U> buffers{};
     std::size_t nextBuffer{0U};
+    // Stereo frames written since the device position was last reset. It wraps like the device's
+    // 32-bit sample position, so their difference stays correct.
+    std::uint32_t framesWritten{0U};
 
     [[nodiscard]] bool BufferBusy(const Buffer& buffer) const
     {
@@ -45,6 +64,41 @@ struct AudioOutput::Impl
         return static_cast<std::size_t>(std::count_if(buffers.begin(), buffers.end(),
                                                       [this](const Buffer& buffer)
                                                       { return BufferBusy(buffer); }));
+    }
+
+    // Stereo frames written but not yet played.
+    [[nodiscard]] std::size_t QueuedFrames() const
+    {
+        std::size_t busyFrames = 0U;
+        for (const auto& buffer : buffers)
+        {
+            if (BufferBusy(buffer))
+            {
+                busyFrames += buffer.header.dwBufferLength / (2U * sizeof(std::int16_t));
+            }
+        }
+        // The play position gives the exact count; the busy buffers bound it if the device
+        // reports something unexpected.
+        MMTIME position{};
+        position.wType = TIME_SAMPLES;
+        if (waveOutGetPosition(device, &position, sizeof(position)) != MMSYSERR_NOERROR)
+        {
+            return busyFrames;
+        }
+        std::uint32_t playedFrames = 0U;
+        if (position.wType == TIME_SAMPLES)
+        {
+            playedFrames = position.u.sample;
+        }
+        else if (position.wType == TIME_BYTES)
+        {
+            playedFrames = position.u.cb / (2U * sizeof(std::int16_t));
+        }
+        else
+        {
+            return busyFrames;
+        }
+        return std::min<std::size_t>(framesWritten - playedFrames, busyFrames);
     }
 
     // Queues up to one buffer of samples; returns how many samples were queued.
@@ -71,6 +125,7 @@ struct AudioOutput::Impl
         }
         buffer.queued = true;
         nextBuffer = (nextBuffer + 1U) % buffers.size();
+        framesWritten += static_cast<std::uint32_t>(sampleCount / 2U);
         return sampleCount;
     }
 
@@ -79,7 +134,7 @@ struct AudioOutput::Impl
         WAVEFORMATEX format{};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 2U;
-        format.nSamplesPerSec = 44100U;
+        format.nSamplesPerSec = static_cast<DWORD>(outputSampleRate);
         format.wBitsPerSample = 16U;
         format.nBlockAlign = static_cast<WORD>(format.nChannels * format.wBitsPerSample / 8U);
         format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
@@ -156,7 +211,7 @@ struct AudioOutput::Impl
     {
         if (snd_pcm_open(&device, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0 ||
             snd_pcm_set_params(device, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2U,
-                               44100U, 1, 40000U) < 0)
+                               static_cast<unsigned>(outputSampleRate), 1, 150000U) < 0)
         {
             if (device != nullptr)
             {
@@ -210,35 +265,67 @@ void AudioOutput::Submit(std::span<const std::int16_t> interleavedStereoSamples)
     }
     if (impl_->QueuedBufferCount() == 0U)
     {
-        // Nothing is playing (start-up or an underrun): queue two frames of silence first so
-        // small variations in frame timing do not starve the device again.
-        constexpr std::array<std::int16_t, 1470U> silence{};
-        for (int buffer = 0; buffer < 2; ++buffer)
+        // Nothing is playing (start-up, a pause, or an underrun): start the queue at its target
+        // length so late frames have room before the device runs dry again.
+        constexpr std::array<std::int16_t, 1536U> silence{};
+        auto silentFrames = targetQueuedFrames;
+        while (silentFrames > 0U)
         {
-            [[maybe_unused]] const auto queuedSilence = impl_->QueueSamples(silence);
+            const auto frames = std::min(silentFrames, silence.size() / 2U);
+            const auto queued =
+                impl_->QueueSamples(std::span<const std::int16_t>(silence).first(frames * 2U));
+            if (queued == 0U)
+            {
+                break;
+            }
+            silentFrames -= queued / 2U;
         }
     }
+    const auto queuedFrames = impl_->QueuedFrames();
+    if (queuedFrames > maximumQueuedFrames)
+    {
+        return;
+    }
+    impl_->resampled.clear();
+    impl_->resampler.Resample(interleavedStereoSamples,
+                              AudioRateFor(queuedFrames, targetQueuedFrames), impl_->resampled);
     // Spread the samples over as many free buffers as they need; if the device is full, the
     // rest is dropped rather than blocking the UI thread.
-    while (!interleavedStereoSamples.empty())
+    std::span<const std::int16_t> pending(impl_->resampled);
+    while (!pending.empty())
     {
-        const auto queued = impl_->QueueSamples(interleavedStereoSamples);
+        const auto queued = impl_->QueueSamples(pending);
         if (queued == 0U)
         {
             return;
         }
-        interleavedStereoSamples = interleavedStereoSamples.subspan(queued);
+        pending = pending.subspan(queued);
     }
 #elif defined(GBA_AUDIO_ALSA)
     if (impl_->device == nullptr)
     {
         return;
     }
-    const auto frameCount = static_cast<snd_pcm_uframes_t>(interleavedStereoSamples.size() / 2U);
+    // The delay is how many frames are waiting to be heard; after an underrun it reads as
+    // short, which speeds the stream up slightly until the queue refills.
+    snd_pcm_sframes_t delay = 0;
+    std::size_t queuedFrames = targetQueuedFrames;
+    if (snd_pcm_delay(impl_->device, &delay) == 0 && delay >= 0)
+    {
+        queuedFrames = static_cast<std::size_t>(delay);
+    }
+    if (queuedFrames > maximumQueuedFrames)
+    {
+        return;
+    }
+    impl_->resampled.clear();
+    impl_->resampler.Resample(interleavedStereoSamples,
+                              AudioRateFor(queuedFrames, targetQueuedFrames), impl_->resampled);
+    const auto frameCount = static_cast<snd_pcm_uframes_t>(impl_->resampled.size() / 2U);
     snd_pcm_uframes_t writtenFrames = 0U;
     while (writtenFrames < frameCount)
     {
-        const auto* samples = interleavedStereoSamples.data() + writtenFrames * 2U;
+        const auto* samples = impl_->resampled.data() + writtenFrames * 2U;
         const auto written = snd_pcm_writei(impl_->device, samples, frameCount - writtenFrames);
         if (written > 0)
         {
@@ -306,6 +393,8 @@ void AudioOutput::Stop()
             {
                 buffer.queued = false;
             }
+            // waveOutReset returns the play position to zero.
+            impl_->framesWritten = 0U;
         }
         else
         {

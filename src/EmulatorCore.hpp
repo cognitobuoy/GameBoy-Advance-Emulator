@@ -126,6 +126,8 @@ class EmulatorCore
     [[nodiscard]] bool InterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
+    // Does a BIOS call's work and adds its estimated cycle cost to pendingCycles_.
+    void RunSoftwareInterrupt(std::uint32_t number);
     void DecompressHuffman(std::uint32_t source, std::uint32_t destination);
     void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
     void ReloadAffineReference(std::size_t background, std::size_t coordinate);
@@ -146,8 +148,10 @@ class EmulatorCore
     [[nodiscard]] bool IsEepromAddress(std::uint32_t address) const;
     void MarkSaveDirty();
     // Visits every field a checkpoint holds, in file order, so saving and loading share one list.
-    // Core is EmulatorCore when loading and const EmulatorCore when saving.
-    template <typename Archive, typename Core> static void VisitState(Archive& archive, Core& core);
+    // Core is EmulatorCore when loading and const EmulatorCore when saving. Fields added in later
+    // format versions are visited only for checkpoints of those versions.
+    template <typename Archive, typename Core>
+    static void VisitState(Archive& archive, Core& core, std::uint32_t version);
     // Whether loaded state fits the machine: buffer sizes, save chip, and the indexes it uses.
     [[nodiscard]] bool StateIsConsistent() const;
     // Identifies the ROM a checkpoint belongs to. Computed on first use and kept until unload.
@@ -202,6 +206,11 @@ class EmulatorCore
     std::uint32_t dmaStallCycles_{0};
     std::uint32_t intrWaitReturnAddress_{0};
     std::uint32_t intrWaitMode_{0};
+    // Time a long BIOS call still takes after its work is done. It passes while the CPU waits at
+    // the call's return address in the call's mode; interrupts taken meanwhile resume it.
+    std::uint32_t biosBusyCycles_{0};
+    std::uint32_t biosBusyReturnAddress_{0};
+    std::uint32_t biosBusyMode_{0};
     std::uint32_t unimplementedInstructionAddress_{0};
     std::uint32_t unimplementedInstruction_{0};
     std::uint32_t unsupportedSoftwareInterruptAddress_{0};

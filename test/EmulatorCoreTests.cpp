@@ -2621,10 +2621,10 @@ TEST_CASE("Damaged or foreign save states leave the machine unchanged")
         CHECK(!emulator.LoadState(std::span(checkpoint).first(checkpoint.size() / 2U)));
         CHECK(!emulator.LoadState({}));
     }
-    SECTION("a state from a newer format version is refused")
+    SECTION("a state from another format version is refused")
     {
         auto otherVersion = checkpoint;
-        otherVersion[8U] = 0xFFU; // The version follows the eight-byte magic text.
+        otherVersion[8U] = 2U; // The version follows the eight-byte magic text.
         ResealState(otherVersion);
         CHECK(!emulator.LoadState(otherVersion));
     }
@@ -2651,28 +2651,6 @@ TEST_CASE("Damaged or foreign save states leave the machine unchanged")
         CHECK(!emulator.LoadState(other.SaveState()));
     }
     CHECK(emulator.SaveState() == current);
-}
-
-TEST_CASE("Version 1 save states still load")
-{
-    const TemporaryRom rom(CountingSaveRom(), "gba-emulator-save-state-version-1.gba");
-    gba::EmulatorCore emulator;
-    REQUIRE(emulator.Load(rom.Path().string(), {}, gba::SaveMode::Discard));
-    emulator.RunFrame();
-    const auto checkpoint = emulator.SaveState();
-    // Version 2 appended the BIOS busy wait (three words) before the checksum; a version 1
-    // state ends without them.
-    constexpr std::size_t checksumSize = 8U;
-    constexpr std::size_t versionTwoFieldsSize = 12U;
-    auto versionOne = checkpoint;
-    versionOne.erase(versionOne.end() -
-                         static_cast<std::ptrdiff_t>(checksumSize + versionTwoFieldsSize),
-                     versionOne.end() - static_cast<std::ptrdiff_t>(checksumSize));
-    versionOne[8U] = 1U;
-    ResealState(versionOne);
-    emulator.RunFrame();
-    REQUIRE(emulator.LoadState(versionOne));
-    CHECK(emulator.SaveState() == checkpoint);
 }
 
 TEST_CASE("Save state files round-trip and restore cartridge save memory")

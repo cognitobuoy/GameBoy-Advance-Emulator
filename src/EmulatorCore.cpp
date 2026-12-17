@@ -440,9 +440,8 @@ namespace
 // A checkpoint is the magic text, format version, ROM size and hash, every field VisitState
 // lists, and a hash of all of that. Bump the version whenever VisitState changes.
 constexpr std::array<char, 8U> stateMagic{'G', 'B', 'A', 'S', 'T', 'A', 'T', 'E'};
-// Version 2 adds the BIOS busy wait. Version 1 checkpoints still load, with no wait pending.
-constexpr std::uint32_t stateVersion = 2U;
-constexpr std::uint32_t oldestStateVersion = 1U;
+// Version 1 is the initial format. Checkpoints from other versions are refused.
+constexpr std::uint32_t stateVersion = 1U;
 constexpr std::size_t stateChecksumSize = sizeof(std::uint64_t);
 constexpr std::size_t stateHeaderSize =
     stateMagic.size() + sizeof(std::uint32_t) * 2U + sizeof(std::uint64_t);
@@ -985,7 +984,7 @@ void EmulatorCore::MarkSaveDirty()
 }
 
 template <typename Archive, typename Core>
-void EmulatorCore::VisitState(Archive& archive, Core& core, std::uint32_t version)
+void EmulatorCore::VisitState(Archive& archive, Core& core)
 {
     // The ROM, BIOS, and save path come from Load; audio samples and diagnostics are per frame.
     archive.Buffer(core.pixels_, static_cast<std::size_t>(screenWidth) * screenHeight);
@@ -1051,12 +1050,9 @@ void EmulatorCore::VisitState(Archive& archive, Core& core, std::uint32_t versio
     archive.Field(core.intrWaitActive_);
     archive.Field(core.halted_);
     archive.Field(core.frameComplete_);
-    if (version >= 2U)
-    {
-        archive.Field(core.biosBusyCycles_);
-        archive.Field(core.biosBusyReturnAddress_);
-        archive.Field(core.biosBusyMode_);
-    }
+    archive.Field(core.biosBusyCycles_);
+    archive.Field(core.biosBusyReturnAddress_);
+    archive.Field(core.biosBusyMode_);
 }
 
 bool EmulatorCore::StateIsConsistent() const
@@ -1106,7 +1102,7 @@ memory::Vector<std::uint8_t> EmulatorCore::SaveState() const
     writer.Field(stateVersion);
     writer.Field(static_cast<std::uint32_t>(rom_.size()));
     writer.Field(RomHash());
-    VisitState(writer, *this, stateVersion);
+    VisitState(writer, *this);
     const auto checksum = HashBytes(state);
     writer.Field(checksum);
     return state;
@@ -1135,8 +1131,8 @@ bool EmulatorCore::LoadState(std::span<const std::uint8_t> state)
     reader.Field(version);
     reader.Field(romSize);
     reader.Field(romHash);
-    if (magic != stateMagic || version < oldestStateVersion || version > stateVersion ||
-        romSize != rom_.size() || romHash != RomHash())
+    if (magic != stateMagic || version != stateVersion || romSize != rom_.size() ||
+        romHash != RomHash())
     {
         return false;
     }
@@ -1144,17 +1140,13 @@ bool EmulatorCore::LoadState(std::span<const std::uint8_t> state)
     // Keep the current machine so a state that does not fit can be undone.
     const auto previousState = SaveState();
     const auto previousSaveData = saveData_;
-    // Fields an older checkpoint does not hold take their reset values.
-    biosBusyCycles_ = 0U;
-    biosBusyReturnAddress_ = 0U;
-    biosBusyMode_ = 0U;
-    VisitState(reader, *this, version);
+    VisitState(reader, *this);
     if (!reader.Finished() || !StateIsConsistent())
     {
         StateReader restore(std::span<const std::uint8_t>(previousState)
                                 .subspan(stateHeaderSize, previousState.size() - stateHeaderSize -
                                                               stateChecksumSize));
-        VisitState(restore, *this, stateVersion);
+        VisitState(restore, *this);
         return false;
     }
     audioSamples_.clear();

@@ -148,10 +148,8 @@ class EmulatorCore
     [[nodiscard]] bool IsEepromAddress(std::uint32_t address) const;
     void MarkSaveDirty();
     // Visits every field a checkpoint holds, in file order, so saving and loading share one list.
-    // Core is EmulatorCore when loading and const EmulatorCore when saving. Fields added in later
-    // format versions are visited only for checkpoints of those versions.
-    template <typename Archive, typename Core>
-    static void VisitState(Archive& archive, Core& core, std::uint32_t version);
+    // Core is EmulatorCore when loading and const EmulatorCore when saving.
+    template <typename Archive, typename Core> static void VisitState(Archive& archive, Core& core);
     // Whether loaded state fits the machine: buffer sizes, save chip, and the indexes it uses.
     [[nodiscard]] bool StateIsConsistent() const;
     // Identifies the ROM a checkpoint belongs to. Computed on first use and kept until unload.

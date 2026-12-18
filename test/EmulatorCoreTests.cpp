@@ -1123,6 +1123,165 @@ TEST_CASE("Lower-priority objects render behind opaque backgrounds")
     REQUIRE(pixels.front() == ExpandedColor(static_cast<std::uint16_t>(31U << 5U)));
 }
 
+namespace
+{
+constexpr std::uint32_t windowRegistersAddress = 0x04000040U;
+constexpr std::uint32_t blendRegistersAddress = 0x04000050U;
+constexpr std::uint16_t blueColor = 31U << 10U;
+
+// Displays BG0 with a red pixel at the top-left corner over a blue backdrop.
+void EmitRedBackgroundPixelOverBlue(ArmRomBuilder& builder, std::uint32_t displayControl)
+{
+    builder.EmitMode(displayControl | 0x0100U);
+    builder.LoadLiteral(0U, backgroundControlAddress);
+    builder.LoadLiteral(1U, 4U); // BG0 uses character block 1 and priority 0.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, paletteAddress);
+    builder.LoadLiteral(1U, blueColor);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // The backdrop is blue.
+    builder.LoadLiteral(1U, 31U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U)); // BG palette index 1 is red.
+    builder.LoadLiteral(0U, videoRamAddress + 0x4000U);
+    builder.LoadLiteral(1U, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // The first BG0 tile pixel uses index 1.
+}
+} // namespace
+
+TEST_CASE("Color effects blend and brighten first-target backgrounds")
+{
+    SECTION("Alpha blending mixes BG0 with the backdrop")
+    {
+        ArmRomBuilder builder;
+        EmitRedBackgroundPixelOverBlue(builder, 0U);
+        builder.LoadLiteral(0U, blendRegistersAddress);
+        builder.LoadLiteral(1U, 0x2041U); // BG0 first target, alpha, backdrop second target.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.LoadLiteral(1U, 0x0808U); // Half of each layer.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 2U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-alpha-blend.gba");
+        REQUIRE(pixels.front() == ExpandedColor(static_cast<std::uint16_t>(15U | (15U << 10U))));
+        // Pixels without BG0 show the backdrop, which is not a first target.
+        REQUIRE(pixels[1] == ExpandedColor(blueColor));
+    }
+
+    SECTION("Brightness increase lightens BG0")
+    {
+        ArmRomBuilder builder;
+        EmitRedBackgroundPixelOverBlue(builder, 0U);
+        builder.LoadLiteral(0U, blendRegistersAddress);
+        builder.LoadLiteral(1U, 0x0081U); // BG0 first target, brightness increase.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.LoadLiteral(1U, 8U);
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U)); // Halfway to white.
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-brighten.gba");
+        REQUIRE(pixels.front() ==
+                ExpandedColor(static_cast<std::uint16_t>(31U | (15U << 5U) | (15U << 10U))));
+    }
+
+    SECTION("Brightness decrease darkens BG0")
+    {
+        ArmRomBuilder builder;
+        EmitRedBackgroundPixelOverBlue(builder, 0U);
+        builder.LoadLiteral(0U, blendRegistersAddress);
+        builder.LoadLiteral(1U, 0x00C1U); // BG0 first target, brightness decrease.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.LoadLiteral(1U, 8U);
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-darken.gba");
+        REQUIRE(pixels.front() == ExpandedColor(16U));
+    }
+}
+
+TEST_CASE("Windows choose which layers and effects each pixel shows")
+{
+    SECTION("A pixel inside WIN0 hides layers WININ leaves out")
+    {
+        ArmRomBuilder builder;
+        EmitRedBackgroundPixelOverBlue(builder, 1U << 13U);
+        builder.LoadLiteral(0U, windowRegistersAddress);
+        builder.LoadLiteral(1U, 0x0008U); // WIN0 spans columns 0-7.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U)); // And lines 0-7.
+        builder.LoadLiteral(1U, 0x3F00U);              // Nothing inside WIN0; everything outside.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 8U));
+        builder.LoadLiteral(1U, 0x003FU);
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 10U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-window-hides-background.gba");
+        REQUIRE(pixels.front() == ExpandedColor(blueColor));
+    }
+
+    SECTION("A window without the effect bit leaves its pixels unblended")
+    {
+        ArmRomBuilder builder;
+        EmitRedBackgroundPixelOverBlue(builder, 1U << 13U);
+        builder.LoadLiteral(0U, windowRegistersAddress);
+        builder.LoadLiteral(1U, 0x0008U);
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U));
+        builder.LoadLiteral(1U, 0x0001U); // BG0 inside WIN0, without color effects.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 8U));
+        builder.LoadLiteral(0U, blendRegistersAddress);
+        builder.LoadLiteral(1U, 0x00C1U); // BG0 first target, brightness decrease.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.LoadLiteral(1U, 16U);
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-window-effects-disabled.gba");
+        REQUIRE(pixels.front() == ExpandedColor(31U));
+    }
+
+    SECTION("Object-window sprites reveal layers through WINOUT's object field")
+    {
+        ArmRomBuilder builder;
+        EmitRedBackgroundPixelOverBlue(builder, (1U << 12U) | (1U << 15U));
+        builder.LoadLiteral(0U, windowRegistersAddress);
+        builder.LoadLiteral(1U, 0x0100U); // Outside shows nothing; the object window shows BG0.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 10U));
+        builder.LoadLiteral(0U, videoRamAddress + 0x10020U);
+        builder.LoadLiteral(1U, 1U);
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U)); // OBJ tile 1 has one opaque pixel.
+        builder.LoadLiteral(0U, 0x07000000U);
+        builder.LoadLiteral(1U, 0x0800U); // Object-window mode at the origin.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+        builder.LoadLiteral(1U, 1U); // Tile 1.
+        builder.Emit(ArmRomBuilder::Strh(1U, 0U, 4U));
+        builder.EmitSelfBranch();
+
+        const auto pixels = RunRom(builder, "gba-emulator-object-window.gba");
+        // The window sprite is not drawn: BG0 shows through it.
+        REQUIRE(pixels.front() == ExpandedColor(31U));
+        // A transparent window-sprite pixel falls outside the window, where BG0 is hidden.
+        REQUIRE(pixels[1] == ExpandedColor(blueColor));
+    }
+}
+
+TEST_CASE("Background mosaic repeats the first pixel of each block")
+{
+    ArmRomBuilder builder;
+    EmitRedBackgroundPixelOverBlue(builder, 0U);
+    builder.LoadLiteral(0U, backgroundControlAddress);
+    builder.LoadLiteral(1U, 0x0044U); // BG0 with mosaic enabled.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.LoadLiteral(0U, 0x0400004CU);
+    builder.LoadLiteral(1U, 0x0033U); // 4x4 blocks.
+    builder.Emit(ArmRomBuilder::Strh(1U, 0U));
+    builder.EmitSelfBranch();
+
+    const auto pixels = RunRom(builder, "gba-emulator-background-mosaic.gba");
+    REQUIRE(pixels[3] == ExpandedColor(31U));
+    REQUIRE(pixels[3U * 240U + 3U] == ExpandedColor(31U));
+    REQUIRE(pixels[4] == ExpandedColor(blueColor));
+}
+
 TEST_CASE("BIOS CpuSet copies words and reset applies forced blank")
 {
     SECTION("CpuSet copies a work RAM word into video memory")
@@ -1911,6 +2070,58 @@ TEST_CASE("BIOS Halt services the registered ARM VBlank interrupt handler")
     emulator.RunFrame();
 
     REQUIRE(emulator.Pixels().front() == ExpandedColor(1U));
+}
+
+TEST_CASE("Interrupts are taken on time during a long BIOS call")
+{
+    // A CpuFastSet fill of all of EWRAM takes longer than a frame. As on hardware, where the BIOS
+    // keeps the caller's interrupts enabled, the VBlank handler must run when VBlank starts, not
+    // after the copy.
+    constexpr std::uint32_t interruptHandlerPointerAddress = 0x03007FFCU;
+    ArmRomBuilder builder;
+    builder.EmitMode(3);
+    builder.LoadLiteral(0, 0x04000200U); // Enable the VBlank interrupt in IE.
+    builder.LoadLiteral(1, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, 0x04000004U); // Enable the VBlank interrupt in DISPSTAT.
+    builder.LoadLiteral(1, 8U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, 0x04000208U); // Enable interrupt delivery in IME.
+    builder.LoadLiteral(1, 1U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.LoadLiteral(0, interruptHandlerPointerAddress);
+    builder.LoadLiteral(1, 0x08000200U); // The callback sits past the main code.
+    builder.Emit(ArmRomBuilder::StrWord(1, 0));
+    builder.LoadLiteral(0, 0x03000100U); // Fill from a zero word in IWRAM...
+    builder.LoadLiteral(1, 0x02000000U); // ...over EWRAM...
+    builder.LoadLiteral(2, 0x01010000U); // ...with a fixed source, 0x10000 words.
+    builder.Emit(0xEF0C0000U);           // SWI CpuFastSet.
+    builder.LoadLiteral(0, 0x04000208U); // Stop interrupts once the call returns.
+    builder.LoadLiteral(1, 0U);
+    builder.Emit(ArmRomBuilder::Strh(1, 0));
+    builder.EmitSelfBranch();
+    builder.WriteWord(0x200U, 0xE59F0018U);                 // IRQ callback: LDR r0, VCOUNT.
+    builder.WriteWord(0x204U, ArmRomBuilder::Ldrh(1U, 0U)); // Read the current line.
+    builder.WriteWord(0x208U, 0xE59F0014U);                 // LDR r0, VRAM.
+    builder.WriteWord(0x20CU, ArmRomBuilder::Strh(1U, 0U)); // Draw it as the first pixel.
+    builder.WriteWord(0x210U, 0xE59F0010U);                 // LDR r0, IF.
+    builder.WriteWord(0x214U, ArmRomBuilder::MovImmediate(1U, 1U));
+    builder.WriteWord(0x218U, ArmRomBuilder::Strh(1U, 0U)); // Acknowledge VBlank.
+    builder.WriteWord(0x21CU, 0xE12FFF1EU);                 // BX lr.
+    builder.WriteWord(0x220U, 0x04000006U);
+    builder.WriteWord(0x224U, videoRamAddress);
+    builder.WriteWord(0x228U, 0x04000202U);
+
+    const TemporaryRom rom(builder, "gba-emulator-bios-call-interrupt.gba");
+    gba::EmulatorCore emulator;
+    REQUIRE(emulator.Load(rom.Path().string()));
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        emulator.RunFrame();
+    }
+
+    // VBlank starts at line 160.
+    REQUIRE(emulator.Pixels().front() == ExpandedColor(160U));
 }
 
 TEST_CASE("Keypad input services the registered ARM keypad interrupt handler")

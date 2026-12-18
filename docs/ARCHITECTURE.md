@@ -20,6 +20,7 @@
 | `src/UI/` | `Renderer2D`, the immediate-mode `UI` layout API, `Typography`, `AppIcon`, `Animation`, `TextEdit`, `Focus` (keyboard and controller navigation), and `Color`. |
 | `src/Window.*` | Win32/WGL on Windows and GLFW/X11 elsewhere, behind one interface. On Windows 11 it asks the compositor (`DwmSetWindowAttribute`) for rounded window corners. |
 | `src/AudioOutput.*` | waveOut on Windows, ALSA on Linux when available. |
+| `src/AudioRateControl.*` | Dynamic rate control for audio output: the rate rule and a linear-interpolating stereo resampler. |
 | `src/Config.*`, `src/Localization.*` | Configuration and translated strings. |
 | `src/MemoryArena.*` | The project allocator used by every container and executable. |
 
@@ -116,7 +117,12 @@ The CPU follows ARM7TDMI behavior that games and conformance tests depend on:
 - **Cycle costs:** execution is cycle-counted. Each instruction costs its opcode fetch, data accesses, and internal cycles, using the GBA memory wait states (including the cartridge `WAITCNT` setting).
 - **DMA:** DMA stalls the CPU.
 - **Scanlines:** a frame ends when the display enters VBlank. Each scanline is drawn at its HBlank, so register, palette, and OAM changes made by HBlank interrupts or DMA affect later lines.
+- **Layers:** each scanline draws every enabled background into its own line, and the objects into one more, then picks each pixel's two front-most layers. Objects sit in front of backgrounds of the same priority.
+- **Windows:** WIN0, WIN1, and the object window (shaped by object-window sprites, which are not drawn) choose which layers each pixel shows and whether color effects apply there, with WINOUT for the rest. WIN0 takes precedence over WIN1, then the object window. A window whose start is past its end wraps around the screen edge.
+- **Color effects:** `BLDCNT` alpha blending mixes a first-target layer with a second-target layer beneath it using `BLDALPHA`, and brightness increase and decrease use `BLDY`. Semi-transparent objects blend with any second target, whatever effect is selected. Games use these for lights, shadows, fades, and translucent overlays, which would otherwise draw as solid shapes.
+- **Mosaic:** backgrounds and objects with mosaic enabled repeat the top-left pixel of each `MOSAIC` block.
 - **Pacing:** the app paces emulated frames against a 59.73 Hz deadline, independent of the display refresh rate.
+- **Audio output:** the sound card's clock never matches the frame timer exactly, and frames arrive unevenly, so `AudioOutput` keeps about 70 ms queued with dynamic rate control. Before queuing a frame's samples, it measures the queue (the waveOut play position, or `snd_pcm_delay` on ALSA). `AudioRateFor` turns the shortfall or excess into a playback rate at most 0.5% from normal, too little to hear, and `AudioResampler` resamples the frame to that rate, joining chunks without clicks. When playback starts or resumes after a pause, Windows output first queues the target length of silence. After an underrun it queues only about one frame of silence, because an underrun usually means the emulator is running behind, and a long fill would turn each one into a long gap. A frame is dropped only when the queue is far over its target, for example after a stall.
 
 ### Interrupts and BIOS
 
@@ -124,6 +130,7 @@ The CPU follows ARM7TDMI behavior that games and conformance tests depend on:
 - **IRQ handling:** hardware interrupts are taken as real IRQ exceptions. No BIOS file is needed: a small built-in BIOS routine saves registers, calls the game's handler at `0x03007FFC`, and returns with `SUBS PC, LR, #4`.
 - **Halt and IntrWait:** both stop the CPU until an interrupt. IntrWait finishes only after the game's handler sets the requested bit in `0x03007FF8`, as on hardware.
 - **BIOS calls:** these are emulated in C++ with estimated cycle costs. The supported calls are RegisterRamReset, Halt, IntrWait, VBlankIntrWait, Div, DivArm, Sqrt, CpuSet, CpuFastSet, BgAffineSet, ObjAffineSet, BitUnPack, LZ77UnComp, HuffUnComp, and RLUnComp (each decompressor in its WRAM and VRAM forms where the BIOS has both). BgAffineSet and ObjAffineSet use a 256-step sine table in 1.14 fixed point, as the BIOS does. HuffUnComp accepts 4- and 8-bit data and stops at a bounded input length, so a broken tree cannot hang the emulator. Other calls return without effect; the first one a game makes is logged as a warning and reported in the core's diagnostics.
+- **Long BIOS calls:** the real BIOS runs its functions with the caller's IRQ-disable bit, so interrupts still fire during a long copy or decompression. A call whose estimated cost is over 512 cycles does its work at once, then spends its time waiting at the return address in steps that end at each timer, HBlank, or line event. Interrupts are taken during the wait, and the wait resumes when the handler returns. Games such as Medal of Honor copy a whole frame with CpuFastSet. Charging that as one step held VBlank and sound interrupts back for up to a frame, and the sound stuttered.
 
 ### Sound
 
@@ -132,6 +139,7 @@ The sound unit follows GBATEK:
 - **Channels:** the two square channels (with sweep on channel 1), the banked wave channel, and the noise channel's shift register all run with length counters and envelopes from a 512 Hz frame sequencer.
 - **Direct Sound:** each FIFO plays one byte per overflow of its selected timer and requests sound DMA when half empty.
 - **Mixing:** the mix uses `SOUNDCNT_L`/`SOUNDCNT_H` volumes and `SOUNDBIAS`, producing 44.1 kHz stereo in step with emulated time.
+- **Timing:** timers and sound advance together in pieces of at most 128 cycles, so a long DMA stall or BIOS wait still plays each Direct Sound sample at its own time.
 
 ### Saves
 
@@ -144,7 +152,7 @@ The sound unit follows GBATEK:
 ### Save states
 
 - **Contents:** `SaveState` captures everything that changes while a game runs: CPU registers and banks, memory, video, timers, DMA, sound, the current picture, and the cartridge save chip with its command state. The ROM, BIOS, and save path come from `Load` and are left out. `VisitState` lists the fields once, and saving and loading both walk that list, so the two cannot drift apart.
-- **Format:** a magic text and format version, the ROM's size and FNV-1a hash, the fields in little-endian order, and a hash of everything before it. Bump the version whenever the field list changes.
+- **Format:** a magic text and format version, the ROM's size and FNV-1a hash, the fields in little-endian order, and a hash of everything before it. This is version 1, the initial format, and the core loads only that version. Bump the version whenever the field list changes.
 - **Loading:** `LoadState` refuses damaged states and states from another ROM or version. It snapshots the machine first and restores it if the new state does not fit, for example a buffer of the wrong size. Restored save memory is marked dirty, so the `.sav` file follows the checkpoint.
 - **Files:** state files are written to a temporary file and swapped in, like cartridge saves. The app keeps one per game, at `RomStatePath()`: a `states` folder inside the save folder, with the ROM's name and a `.state` extension.
 - **Launching:** when the chosen game has a state file, the library asks whether to continue from it, start the game from scratch (a normal boot, with the cartridge save), or cancel. Starting from scratch keeps the state file, so <kbd>F8</kbd> can still load it.
@@ -154,8 +162,6 @@ The sound unit follows GBATEK:
 - the cartridge prefetch buffer, which is modeled as one cycle per sequential halfword
 - some BIOS calls: SoftReset, Stop, ArcTan and ArcTan2, GetBiosChecksum, the Diff unfilters, MultiBoot, and the BIOS sound driver
 - the BIOS's open-bus value after a BIOS call
-- windows and mosaic
-- color effects other than semi-transparent objects
 - affine bitmap modes
 - sound edge cases, such as CPU access to the wave channel's sample memory in 64-digit wave mode
 

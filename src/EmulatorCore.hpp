@@ -126,12 +126,23 @@ class EmulatorCore
     [[nodiscard]] bool InterruptPending() const;
     void LogUnimplementedInstruction(std::uint32_t address, std::uint32_t instruction, bool thumb);
     void HandleSoftwareInterrupt(std::uint32_t number);
+    // Does a BIOS call's work and adds its estimated cycle cost to pendingCycles_.
+    void RunSoftwareInterrupt(std::uint32_t number);
     void DecompressHuffman(std::uint32_t source, std::uint32_t destination);
     void TriggerDma(std::uint32_t channel, DmaEvent event = DmaEvent::Immediate);
     void ReloadAffineReference(std::size_t background, std::size_t coordinate);
     void RenderScanline(std::uint32_t line);
-    void RenderObjects(std::uint32_t line,
-                       const std::array<std::uint8_t, screenWidth>& backgroundPriority);
+    // One scanline of the object layer, before it is combined with the backgrounds.
+    struct ObjectLine
+    {
+        // 15-bit BGR colors; bit 15 marks pixels no object covers.
+        std::array<std::uint16_t, screenWidth> color{};
+        std::array<std::uint8_t, screenWidth> priority{};
+        std::array<bool, screenWidth> semiTransparent{};
+        // Pixels covered by an object-window sprite.
+        std::array<bool, screenWidth> window{};
+    };
+    void RenderObjects(std::uint32_t line, ObjectLine& objects) const;
     [[nodiscard]] std::uint16_t RawIo16(std::uint32_t offset) const;
     [[nodiscard]] std::uint32_t RawIo32(std::uint32_t offset) const;
     [[nodiscard]] bool IsEepromAddress(std::uint32_t address) const;
@@ -193,6 +204,11 @@ class EmulatorCore
     std::uint32_t dmaStallCycles_{0};
     std::uint32_t intrWaitReturnAddress_{0};
     std::uint32_t intrWaitMode_{0};
+    // Time a long BIOS call still takes after its work is done. It passes while the CPU waits at
+    // the call's return address in the call's mode; interrupts taken meanwhile resume it.
+    std::uint32_t biosBusyCycles_{0};
+    std::uint32_t biosBusyReturnAddress_{0};
+    std::uint32_t biosBusyMode_{0};
     std::uint32_t unimplementedInstructionAddress_{0};
     std::uint32_t unimplementedInstruction_{0};
     std::uint32_t unsupportedSoftwareInterruptAddress_{0};

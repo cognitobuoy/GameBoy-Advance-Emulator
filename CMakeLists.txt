@@ -129,11 +129,21 @@ set(UI_LAYER_SOURCES
   src/UI/Typography.cpp
   src/UI/UI.cpp
 )
+# The emulator core runs every emulated instruction, so it is built once as a library that is
+# optimized even in Debug builds (see GBA_OPTIMIZE_IN_DEBUG in cmake/ProjectOptions.cmake).
+option(GBA_EMULATOR_OPTIMIZE_CORE "Optimize the emulator core in Debug builds" ON)
+set(EMULATOR_CORE_TARGET GbaEmulatorCore)
+add_library(${EMULATOR_CORE_TARGET} STATIC src/EmulatorCore.cpp)
+target_include_directories(${EMULATOR_CORE_TARGET} PUBLIC ${PROJECT_INCLUDE_DIR})
+target_link_libraries(${EMULATOR_CORE_TARGET} PRIVATE ${PROJECT_OPTIONS_TARGET})
+set_target_properties(${EMULATOR_CORE_TARGET} PROPERTIES
+                      GBA_OPTIMIZE_IN_DEBUG ${GBA_EMULATOR_OPTIMIZE_CORE})
+
 set(APP_SOURCES
   src/Main.cpp
   src/AudioOutput.cpp
+  src/AudioRateControl.cpp
   src/EmulatorApp.cpp
-  src/EmulatorCore.cpp
   src/GamepadInput.cpp
   src/pages/ControllerPage.cpp
   src/pages/LibraryPage.cpp
@@ -192,7 +202,7 @@ endfunction()
 add_application_executable(${APP_TARGET} RunEmulatorApp ${APP_SOURCES})
 target_include_directories(${APP_TARGET} PRIVATE ${PROJECT_INCLUDE_DIR})
 target_include_directories(${APP_TARGET} PRIVATE ${GENERATED_INCLUDE_DIR})
-target_link_libraries(${APP_TARGET} PRIVATE ${PROJECT_LIBRARIES})
+target_link_libraries(${APP_TARGET} PRIVATE ${PROJECT_LIBRARIES} ${EMULATOR_CORE_TARGET})
 if(WIN32)
   # winmm plays audio; hid reads PlayStation and other HID controllers.
   target_link_libraries(${APP_TARGET} PRIVATE winmm hid)
@@ -224,21 +234,19 @@ if(GBA_EMULATOR_BUILD_EXAMPLES)
 
   add_executable(EmulatorRomDemo
     examples/EmulatorRomDemo.cpp
-    src/EmulatorCore.cpp
     src/Logger.cpp
     src/MemoryArena.cpp
   )
   target_include_directories(EmulatorRomDemo PRIVATE ${PROJECT_INCLUDE_DIR})
-  target_link_libraries(EmulatorRomDemo PRIVATE ${PROJECT_OPTIONS_TARGET})
+  target_link_libraries(EmulatorRomDemo PRIVATE ${PROJECT_OPTIONS_TARGET} ${EMULATOR_CORE_TARGET})
 
   add_executable(EmulatorRomTester
     examples/EmulatorRomTester.cpp
-    src/EmulatorCore.cpp
     src/Logger.cpp
     src/MemoryArena.cpp
   )
   target_include_directories(EmulatorRomTester PRIVATE ${PROJECT_INCLUDE_DIR})
-  target_link_libraries(EmulatorRomTester PRIVATE ${PROJECT_OPTIONS_TARGET})
+  target_link_libraries(EmulatorRomTester PRIVATE ${PROJECT_OPTIONS_TARGET} ${EMULATOR_CORE_TARGET})
 endif()
 
 if(LINUX_APP_ICON_PNG_PATH)

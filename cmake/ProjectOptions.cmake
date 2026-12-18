@@ -28,6 +28,13 @@ endif()
 # Optimized configurations: Release, RelWithDebInfo, and MinSizeRel.
 set(GBA_OPTIMIZED_CONFIG "$<NOT:$<CONFIG:Debug>>")
 
+# A target whose GBA_OPTIMIZE_IN_DEBUG property is true is optimized in Debug builds too. The
+# emulator core sets it: an unoptimized core runs demanding games below full speed, which also
+# starves the audio. Everything else keeps the unoptimized Debug build for debugging.
+set(GBA_FAST_DEBUG_TARGET "$<AND:$<CONFIG:Debug>,$<BOOL:$<TARGET_PROPERTY:GBA_OPTIMIZE_IN_DEBUG>>>")
+set(GBA_PLAIN_DEBUG_TARGET
+    "$<AND:$<CONFIG:Debug>,$<NOT:$<BOOL:$<TARGET_PROPERTY:GBA_OPTIMIZE_IN_DEBUG>>>>")
+
 # Adds each flag the C++ compiler accepts; unsupported hardening flags are skipped rather than
 # breaking older toolchains.
 function(gba_add_supported_compile_options)
@@ -129,6 +136,16 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 if(MSVC)
   # --- MSVC-style compilers: cl.exe and clang-cl ------------------------------------------------
+  # CMake's Debug flags disable optimization and add runtime checks, which cannot be combined
+  # with /O2. Move them from the global flags to each target, so one that is optimized in Debug
+  # can leave them out.
+  foreach(flag /Od /Ob0 /RTC1)
+    string(REPLACE "${flag}" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+  endforeach()
+  target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE
+    "$<${GBA_PLAIN_DEBUG_TARGET}:/Od;/Ob0;/RTC1>"
+    "$<${GBA_FAST_DEBUG_TARGET}:/O2;/Ob2>"
+  )
   target_compile_options(${PROJECT_OPTIONS_TARGET} INTERFACE
     /W4 /WX /permissive- /utf-8
     /GS          # Buffer security checks.
@@ -179,6 +196,7 @@ else()
     # Debug builds keep light optimization so the emulator runs at full speed and
     # _FORTIFY_SOURCE, which needs an optimizing build, stays active.
     "$<$<CONFIG:Debug>:-O1>"
+    "$<${GBA_FAST_DEBUG_TARGET}:-O2>"
     "$<${GBA_OPTIMIZED_CONFIG}:-ffunction-sections;-fdata-sections>"
   )
   if(NOT WIN32)

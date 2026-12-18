@@ -16,8 +16,9 @@ namespace gba
 {
 namespace
 {
-// Bump when the capture rules change so old cached images are regenerated.
-constexpr std::string_view thumbnailCacheVersion = "thumbnail-v3";
+// Bump when the capture rules or the emulator's picture change, so old cached images are
+// regenerated. Version 4 follows the renderer gaining windows, color effects, and mosaic.
+constexpr std::string_view thumbnailCacheVersion = "thumbnail-v4";
 
 [[nodiscard]] std::uint64_t Fnv1a(std::string_view value, std::uint64_t hash)
 {
